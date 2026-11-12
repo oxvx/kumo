@@ -1,1 +1,7 @@
 mod cli;
+
+/// Tests use scrypt `log_n` values below the production minimum, which needs `insecure-test-kdf`.
+#[test]
+fn test_builds_lower_the_kdf_minimum() {
+    const { assert!(kumo::crypto::kdf::MIN_LOG_N < 17) }
+}
