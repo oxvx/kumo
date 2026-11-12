@@ -5,13 +5,15 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::random;
+use crate::crypto::{hex_decode, hex_encode, random};
 use crate::data::syntax::{Secrets, Syntax};
+use crate::fs::Permissions;
+use crate::fs::home::HomePath;
 use crate::{Error, Result};
 
 /// Names an entry: 6 random bytes written as 12 lowercase hex digits. Both `entries/<id>.toml`
 /// and `store/<id>` use it as their file name.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct EntryId([u8; 6]);
 
@@ -25,23 +27,9 @@ impl FromStr for EntryId {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self> {
-        let invalid = || Error::InvalidEntryId(s.to_owned());
-        let digits = s.as_bytes();
-        if digits.len() != 12 {
-            return Err(invalid());
-        }
-        let nibble = |c: u8| match c {
-            b'0'..=b'9' => Some(c - b'0'),
-            b'a'..=b'f' => Some(c - b'a' + 10),
-            _ => None,
-        };
-        let mut bytes = [0u8; 6];
-        let (pairs, _) = digits.as_chunks::<2>();
-        for (byte, pair) in bytes.iter_mut().zip(pairs) {
-            *byte = (nibble(pair[0]).ok_or_else(invalid)? << 4)
-                | nibble(pair[1]).ok_or_else(invalid)?;
-        }
-        Ok(Self(bytes))
+        hex_decode(s)
+            .map(Self)
+            .ok_or_else(|| Error::InvalidEntryId(s.to_owned()))
     }
 }
 
@@ -55,129 +43,19 @@ impl TryFrom<String> for EntryId {
 
 impl fmt::Display for EntryId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
+        f.write_str(&hex_encode(&self.0))
+    }
+}
+
+impl fmt::Debug for EntryId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "EntryId({self})")
     }
 }
 
 impl From<EntryId> for String {
     fn from(id: EntryId) -> Self {
         id.to_string()
-    }
-}
-
-/// A path under the home directory in `~/...` form.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct HomePath(String);
-
-impl HomePath {
-    /// The part after `~/`.
-    pub fn relative(&self) -> &str {
-        &self.0[2..]
-    }
-}
-
-impl FromStr for HomePath {
-    type Err = Error;
-
-    fn from_str(path: &str) -> Result<Self> {
-        let reason = match path.strip_prefix("~/") {
-            None => Some("must start with ~/"),
-            Some(rest) if rest.contains('\0') => Some("contains NUL"),
-            Some(rest) if rest.split('/').any(|s| matches!(s, "" | "." | "..")) => {
-                Some("has an empty, '.' or '..' segment")
-            }
-            Some(rest)
-                if rest
-                    .split('/')
-                    .next()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(".kumo")) =>
-            {
-                Some("is inside the data repository")
-            }
-            Some(_) => None,
-        };
-        match reason {
-            Some(reason) => Err(Error::InvalidHomePath {
-                path: path.to_owned(),
-                reason,
-            }),
-            None => Ok(Self(path.to_owned())),
-        }
-    }
-}
-
-impl TryFrom<String> for HomePath {
-    type Error = Error;
-
-    fn try_from(path: String) -> Result<Self> {
-        path.parse()
-    }
-}
-
-impl From<HomePath> for String {
-    fn from(path: HomePath) -> Self {
-        path.0
-    }
-}
-
-impl fmt::Display for HomePath {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Unix permission bits, at most `0777`. Written as 4 octal digits.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Permissions(u16);
-
-impl Permissions {
-    pub fn new(mode: u16) -> Result<Self> {
-        if mode > 0o777 {
-            return Err(Error::InvalidPermissions(format!("{mode:o}")));
-        }
-        Ok(Self(mode))
-    }
-
-    pub fn mode(&self) -> u16 {
-        self.0
-    }
-}
-
-impl FromStr for Permissions {
-    type Err = Error;
-
-    fn from_str(s: &str) -> Result<Self> {
-        let invalid = || Error::InvalidPermissions(s.to_owned());
-        if !(3..=4).contains(&s.len()) || !s.bytes().all(|b| matches!(b, b'0'..=b'7')) {
-            return Err(invalid());
-        }
-        let mode = u16::from_str_radix(s, 8).map_err(|_| invalid())?;
-        Self::new(mode).map_err(|_| invalid())
-    }
-}
-
-impl TryFrom<String> for Permissions {
-    type Error = Error;
-
-    fn try_from(s: String) -> Result<Self> {
-        s.parse()
-    }
-}
-
-impl From<Permissions> for String {
-    fn from(p: Permissions) -> Self {
-        p.to_string()
-    }
-}
-
-impl fmt::Display for Permissions {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:04o}", self.0)
     }
 }
 
@@ -289,6 +167,7 @@ mod tests {
     fn entry_id_parses_only_lowercase_hex() {
         let id: EntryId = "00ff10a0b0c0".parse().unwrap();
         assert_eq!(id.to_string(), "00ff10a0b0c0");
+        assert_eq!(format!("{id:?}"), "EntryId(00ff10a0b0c0)");
         for bad in [
             "00FF10A0B0C0",
             "00ff10a0b0c",
@@ -300,51 +179,6 @@ mod tests {
         }
         let generated = EntryId::generate().unwrap();
         assert_eq!(generated.to_string().parse::<EntryId>().unwrap(), generated);
-    }
-
-    #[test]
-    fn home_path_rules() {
-        for ok in [
-            "~/a",
-            "~/.ssh/config",
-            "~/dir/.env",
-            "~/.kumorc",
-            "~/a/.kumo",
-        ] {
-            assert!(ok.parse::<HomePath>().is_ok(), "{ok}");
-        }
-        for bad in [
-            "~",
-            "~/",
-            "/abs",
-            "a",
-            "~/a//b",
-            "~/a/",
-            "~/./a",
-            "~/a/../b",
-            "~/..",
-            "~/a\0b",
-            "~/.kumo",
-            "~/.kumo/x",
-            "~/.KUMO/x",
-            "~/.Kumo",
-        ] {
-            assert!(bad.parse::<HomePath>().is_err(), "{bad:?}");
-        }
-        assert_eq!(
-            "~/.ssh/config".parse::<HomePath>().unwrap().relative(),
-            ".ssh/config"
-        );
-    }
-
-    #[test]
-    fn permissions_rules() {
-        assert_eq!("644".parse::<Permissions>().unwrap().to_string(), "0644");
-        assert_eq!("0600".parse::<Permissions>().unwrap().mode(), 0o600);
-        for bad in ["0888", "12", "01777", "4755", "0o644", "+644", ""] {
-            assert!(bad.parse::<Permissions>().is_err(), "{bad}");
-        }
-        assert!(Permissions::new(0o1000).is_err());
     }
 
     fn entry(encryption: Encryption) -> Entry {

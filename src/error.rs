@@ -1,5 +1,7 @@
 //! The crate error type. No variant holds a secret or a decrypted value.
 
+use std::path::{Path, PathBuf};
+
 /// Errors returned by the kumo library.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -71,6 +73,48 @@ pub enum Error {
 
     #[error("cannot encrypt")]
     Encrypt,
+
+    #[error("cannot {action} '{}'", .path.display())]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("'{}' is locked; another kumo is running", .path.display())]
+    Locked { path: PathBuf },
+
+    #[error("'{}' is not a regular file", .path.display())]
+    NotAFile { path: PathBuf },
+
+    #[error("too many levels of symbolic links at '{}'", .path.display())]
+    SymlinkLoop { path: PathBuf },
+
+    #[error("invalid machine name '{}': {reason}", .name.escape_debug())]
+    InvalidMachineName { name: String, reason: &'static str },
+
+    #[error("invalid content hash '{0}'")]
+    InvalidContentHash(String),
+
+    #[error("'{}' is corrupt; delete it and kumo will rebuild it", .path.display())]
+    CorruptState {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+}
+
+impl Error {
+    /// Builds a `map_err` adapter that turns an I/O error on `path` into [`Error::Io`].
+    pub(crate) fn io(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Self {
+        let path = path.to_path_buf();
+        move |source| Self::Io {
+            action,
+            path,
+            source,
+        }
+    }
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

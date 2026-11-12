@@ -1,0 +1,320 @@
+//! Atomic file replacement.
+
+use std::fs::{File, OpenOptions};
+use std::io::{ErrorKind, Write as _};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use crate::fs::{Permissions, create_private_dirs, parent, sync_dir};
+use crate::{Error, Result};
+
+/// Most symlinks followed from `path` before giving up.
+const MAX_SYMLINK_HOPS: usize = 32;
+
+/// Replaces the file at `path` with `contents` and mode `permissions`. Readers see either the old
+/// file or the new one.
+///
+/// When `path` is a symlink, even a broken one, the file it finally points to is replaced and the
+/// links are kept. Missing directories above that file are created with mode 0700. The new file is
+/// a new inode, so hard links to the old file keep the old contents. When syncing the directory
+/// fails after the replacement, the error is returned but the new contents are already in place.
+pub fn write(path: &Path, contents: &[u8], permissions: Permissions) -> Result<()> {
+    let target = resolve_target(path)?;
+    let dir = parent(&target);
+    create_private_dirs(dir)?;
+    TempFile::create(dir)?.write_and_replace(contents, permissions, &target)
+}
+
+/// [`write`] with mode 0600, except that a missing directory above `path` is an [`Error::Io`]
+/// instead of being created.
+pub fn write_private_in_existing_dir(path: &Path, contents: &[u8]) -> Result<()> {
+    let dir = parent(path);
+    if !dir.is_dir() {
+        return Err(Error::io("find directory", dir)(ErrorKind::NotFound.into()));
+    }
+    write(path, contents, Permissions::PRIVATE)
+}
+
+/// Follows symlinks from `path` to the file to write. The result may not exist yet.
+fn resolve_target(path: &Path) -> Result<PathBuf> {
+    let mut current = path.to_path_buf();
+    for _ in 0..=MAX_SYMLINK_HOPS {
+        let metadata = match std::fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(current),
+            Err(e) => return Err(Error::io("inspect", &current)(e)),
+        };
+        if metadata.is_file() {
+            return Ok(current);
+        }
+        if !metadata.file_type().is_symlink() {
+            return Err(Error::NotAFile { path: current });
+        }
+        let link = std::fs::read_link(&current).map_err(Error::io("read link", &current))?;
+        current = parent(&current).join(link);
+    }
+    Err(Error::SymlinkLoop {
+        path: path.to_path_buf(),
+    })
+}
+
+/// A temporary file that is deleted when dropped unless it has replaced its target.
+struct TempFile {
+    path: PathBuf,
+    file: File,
+    replaced: bool,
+}
+
+impl TempFile {
+    /// Creates `.kumo-<16 hex>.tmp` in `dir` with mode 0600.
+    fn create(dir: &Path) -> Result<Self> {
+        let random = getrandom::u64().map_err(Error::Random)?;
+        let path = dir.join(format!(".kumo-{random:016x}.tmp"));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(Error::io("create", &path))?;
+        Ok(Self {
+            path,
+            file,
+            replaced: false,
+        })
+    }
+
+    /// Writes `contents`, sets the final mode and renames the file to `target`.
+    fn write_and_replace(
+        mut self,
+        contents: &[u8],
+        permissions: Permissions,
+        target: &Path,
+    ) -> Result<()> {
+        self.file
+            .write_all(contents)
+            .map_err(Error::io("write", &self.path))?;
+        self.file
+            .set_permissions(permissions.to_std())
+            .map_err(Error::io("set permissions on", &self.path))?;
+        self.file
+            .sync_all()
+            .map_err(Error::io("sync", &self.path))?;
+        std::fs::rename(&self.path, target).map_err(Error::io("replace", target))?;
+        self.replaced = true;
+        sync_dir(parent(target))
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if !self.replaced {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+    use crate::fs::file_mode;
+
+    fn perms(mode: u16) -> Permissions {
+        Permissions::new(mode).unwrap()
+    }
+
+    fn names(dir: &Path) -> Vec<OsString> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn read(path: &Path) -> Vec<u8> {
+        std::fs::read(path).unwrap()
+    }
+
+    fn is_symlink(path: &Path) -> bool {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    }
+
+    #[test]
+    fn temp_file_is_private_and_removed_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = TempFile::create(dir.path()).unwrap();
+        let name = temp.path.file_name().unwrap().to_str().unwrap();
+        let hex = name
+            .strip_prefix(".kumo-")
+            .and_then(|rest| rest.strip_suffix(".tmp"));
+        assert!(
+            hex.is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit())),
+            "{name}"
+        );
+        assert_eq!(file_mode(&temp.path), 0o600);
+        drop(temp);
+        assert_eq!(names(dir.path()), Vec::<OsString>::new());
+    }
+
+    #[test]
+    fn writes_the_requested_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        for m in [0o600, 0o644, 0o755, 0o400, 0o777, 0o000] {
+            let file = dir.path().join(format!("f{m:o}"));
+            write(&file, b"data", perms(m)).unwrap();
+            assert_eq!(file_mode(&file), m, "{m:o}");
+            if m & 0o400 != 0 {
+                assert_eq!(read(&file), b"data");
+            }
+        }
+    }
+
+    #[test]
+    fn replaces_contents_and_mode_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        write(&file, b"old", perms(0o644)).unwrap();
+        write(&file, b"new", perms(0o600)).unwrap();
+        assert_eq!(read(&file), b"new");
+        assert_eq!(file_mode(&file), 0o600);
+        assert_eq!(names(dir.path()), ["file"]);
+    }
+
+    #[test]
+    fn failed_rename_removes_the_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let busy = dir.path().join("busy");
+        std::fs::create_dir(&busy).unwrap();
+        std::fs::write(busy.join("inside"), b"").unwrap();
+        let temp = TempFile::create(dir.path()).unwrap();
+        assert!(matches!(
+            temp.write_and_replace(b"x", perms(0o600), &busy),
+            Err(Error::Io {
+                action: "replace",
+                ..
+            })
+        ));
+        assert_eq!(names(dir.path()), ["busy"]);
+    }
+
+    #[test]
+    fn write_private_in_existing_dir_never_creates_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            write_private_in_existing_dir(&dir.path().join("missing/file"), b"x"),
+            Err(Error::Io {
+                action: "find directory",
+                ..
+            })
+        ));
+        assert!(!dir.path().join("missing").exists());
+        let file = dir.path().join("file");
+        write_private_in_existing_dir(&file, b"x").unwrap();
+        assert_eq!(file_mode(&file), 0o600);
+    }
+
+    #[test]
+    fn creates_missing_parents_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a/b/file");
+        write(&file, b"x", perms(0o644)).unwrap();
+        assert_eq!(file_mode(&dir.path().join("a")), 0o700);
+        assert_eq!(file_mode(&dir.path().join("a/b")), 0o700);
+        assert_eq!(file_mode(&file), 0o644);
+    }
+
+    #[test]
+    fn writes_through_symlinks_and_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        for target in ["real", "sub/real"] {
+            std::fs::write(root.join(target), b"old").unwrap();
+        }
+        let links = [
+            ("absolute", root.join("real")),
+            ("relative", PathBuf::from("real")),
+            ("into_sub", PathBuf::from("sub/real")),
+            ("sub/up", PathBuf::from("../real")),
+        ];
+        for (link, target) in &links {
+            symlink(target, root.join(link)).unwrap();
+        }
+        for (link, target) in links {
+            let link = root.join(link);
+            write(&link, b"new", perms(0o600)).unwrap();
+            assert!(is_symlink(&link));
+            assert_eq!(std::fs::read_link(&link).unwrap(), target);
+            assert_eq!(read(&link), b"new");
+            std::fs::write(&link, b"old").unwrap();
+        }
+        assert_eq!(
+            names(root),
+            ["absolute", "into_sub", "real", "relative", "sub"]
+        );
+        assert_eq!(names(&root.join("sub")), ["real", "up"]);
+    }
+
+    #[test]
+    fn follows_a_chain_of_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("real"), b"old").unwrap();
+        symlink("real", root.join("l2")).unwrap();
+        symlink("l2", root.join("l1")).unwrap();
+        write(&root.join("l1"), b"new", perms(0o640)).unwrap();
+        assert!(is_symlink(&root.join("l1")) && is_symlink(&root.join("l2")));
+        assert_eq!(read(&root.join("real")), b"new");
+        assert_eq!(file_mode(&root.join("real")), 0o640);
+    }
+
+    #[test]
+    fn creates_the_target_of_a_broken_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        symlink("missing", root.join("link")).unwrap();
+        symlink("x/y/file", root.join("deep")).unwrap();
+        symlink("link", root.join("chain")).unwrap();
+
+        write(&root.join("chain"), b"a", perms(0o600)).unwrap();
+        assert!(is_symlink(&root.join("chain")) && is_symlink(&root.join("link")));
+        assert_eq!(read(&root.join("missing")), b"a");
+
+        write(&root.join("deep"), b"b", perms(0o600)).unwrap();
+        assert_eq!(read(&root.join("x/y/file")), b"b");
+        assert_eq!(file_mode(&root.join("x")), 0o700);
+        assert_eq!(file_mode(&root.join("x/y")), 0o700);
+    }
+
+    #[test]
+    fn rejects_symlink_loops_and_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        symlink("b", root.join("a")).unwrap();
+        symlink("a", root.join("b")).unwrap();
+        symlink("self", root.join("self")).unwrap();
+        std::fs::create_dir(root.join("dir")).unwrap();
+        symlink("dir", root.join("to_dir")).unwrap();
+
+        for looped in ["a", "self"] {
+            assert!(matches!(
+                write(&root.join(looped), b"x", perms(0o600)),
+                Err(Error::SymlinkLoop { .. })
+            ));
+        }
+        for not_file in ["dir", "to_dir"] {
+            assert!(matches!(
+                write(&root.join(not_file), b"x", perms(0o600)),
+                Err(Error::NotAFile { .. })
+            ));
+        }
+        assert_eq!(names(&root.join("dir")), Vec::<OsString>::new());
+        assert_eq!(names(root), ["a", "b", "dir", "self", "to_dir"]);
+    }
+}

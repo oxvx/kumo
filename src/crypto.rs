@@ -1,4 +1,4 @@
-//! Key types and the primitives shared by the sealed key and store encryption.
+//! Key types, content hashes and the primitives shared by the sealed key and store encryption.
 //!
 //! Every function here takes associated data as plain bytes; callers decide what it binds to.
 
@@ -7,14 +7,16 @@ pub mod kdf;
 pub mod sealed;
 pub(crate) mod values;
 
-use std::fmt;
+use std::fmt::{self, Write as _};
+use std::str::FromStr;
 
 use aes_gcm_siv::aead::{Aead, KeyInit, Payload};
 use aes_gcm_siv::{Aes256GcmSiv, Nonce};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hkdf::Hkdf;
-use sha2::Sha256;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 pub use secrecy::SecretString;
@@ -108,6 +110,80 @@ impl fmt::Debug for StoreKeys {
     }
 }
 
+/// SHA-256 of a file's decrypted content. Written as 64 lowercase hex digits.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ContentHash([u8; 32]);
+
+impl ContentHash {
+    pub fn of(content: &[u8]) -> Self {
+        Self(Sha256::digest(content).into())
+    }
+}
+
+impl FromStr for ContentHash {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        hex_decode(s)
+            .map(Self)
+            .ok_or_else(|| Error::InvalidContentHash(s.to_owned()))
+    }
+}
+
+impl TryFrom<String> for ContentHash {
+    type Error = Error;
+
+    fn try_from(s: String) -> Result<Self> {
+        s.parse()
+    }
+}
+
+impl From<ContentHash> for String {
+    fn from(hash: ContentHash) -> Self {
+        hash.to_string()
+    }
+}
+
+impl fmt::Display for ContentHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&hex_encode(&self.0))
+    }
+}
+
+impl fmt::Debug for ContentHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ContentHash({self})")
+    }
+}
+
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Decodes exactly `2 * N` lowercase hex digits.
+pub(crate) fn hex_decode<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let digits = text.as_bytes();
+    if digits.len() != 2 * N {
+        return None;
+    }
+    let nibble = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let mut bytes = [0u8; N];
+    let (pairs, _) = digits.as_chunks::<2>();
+    for (byte, pair) in bytes.iter_mut().zip(pairs) {
+        *byte = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+    }
+    Some(bytes)
+}
+
 pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0u8; N];
     getrandom::fill(&mut bytes).map_err(Error::Random)?;
@@ -193,6 +269,36 @@ mod tests {
         );
         assert_eq!(siv_open(&key, &FIXED_NONCE, b"other", &sealed), None);
         assert_eq!(siv_open(&[2; 32], &FIXED_NONCE, b"aad", &sealed), None);
+    }
+
+    #[test]
+    fn content_hash_is_sha256_in_lowercase_hex() {
+        let empty = ContentHash::of(b"");
+        assert_eq!(
+            empty.to_string(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(empty.to_string().parse::<ContentHash>().unwrap(), empty);
+        assert_eq!(
+            format!("{empty:?}"),
+            "ContentHash(e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855)"
+        );
+        for bad in [
+            "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+            "e3b0c442",
+            "",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b85g",
+        ] {
+            assert!(bad.parse::<ContentHash>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn hex_round_trips() {
+        assert_eq!(hex_encode(&[0x00, 0xab, 0xff]), "00abff");
+        assert_eq!(hex_decode::<3>("00abff"), Some([0x00, 0xab, 0xff]));
+        assert_eq!(hex_decode::<3>("00ABFF"), None);
+        assert_eq!(hex_decode::<3>("00abf"), None);
     }
 
     #[test]

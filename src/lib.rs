@@ -3,6 +3,8 @@
 
 pub mod crypto;
 pub mod data;
+pub mod env;
 mod error;
+pub mod fs;
 
 pub use error::{Error, Result};
