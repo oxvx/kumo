@@ -120,10 +120,18 @@ mod tests {
     #[test]
     fn machine_name_rules() {
         let longest = "a".repeat(64);
-        for ok in ["a", "My Mac", "작업용 맥", longest.as_str()] {
+        let longest_hangul = "가".repeat(64);
+        for ok in [
+            "a",
+            "My Mac",
+            "작업용 맥",
+            longest.as_str(),
+            longest_hangul.as_str(),
+        ] {
             assert!(ok.parse::<MachineName>().is_ok(), "{ok}");
         }
         let too_long = "a".repeat(65);
+        let too_long_hangul = "가".repeat(65);
         for bad in [
             "",
             " a",
@@ -133,6 +141,7 @@ mod tests {
             "a\u{7f}",
             "a\u{85}",
             too_long.as_str(),
+            too_long_hangul.as_str(),
         ] {
             assert!(
                 matches!(
@@ -155,8 +164,21 @@ mod tests {
         let text = config("a").to_toml().unwrap();
         assert_eq!(text, "machine = \"a\"\n");
         assert_eq!(Config::from_toml(&text).unwrap(), config("a"));
+    }
+
+    #[test]
+    fn rejects_invalid_config_text() {
         for bad in ["", "machine = \"a\"\nextra = 1\n", "machine = \"\"\n"] {
-            assert!(Config::from_toml(bad).is_err(), "{bad:?}");
+            assert!(
+                matches!(
+                    Config::from_toml(bad),
+                    Err(Error::Parse {
+                        file: "config.toml",
+                        ..
+                    })
+                ),
+                "{bad:?}"
+            );
         }
     }
 

@@ -131,6 +131,19 @@ mod tests {
     }
 
     #[test]
+    fn every_seal_uses_fresh_randomness() {
+        let (a, key_a) = SealedKey::create(&pass("p"), test_params()).unwrap();
+        let (b, key_b) = SealedKey::create(&pass("p"), test_params()).unwrap();
+        assert_ne!(a.key_id, b.key_id);
+        assert_ne!(a.salt, b.salt);
+        assert_ne!(a.nonce, b.nonce);
+        assert_ne!(key_a.as_bytes(), key_b.as_bytes());
+
+        let again = SealedKey::seal(a.key_id, &key_a, &pass("p"), test_params()).unwrap();
+        assert_ne!(again.nonce, a.nonce);
+    }
+
+    #[test]
     fn resealing_changes_the_passphrase_but_keeps_the_key() {
         let (sealed, key) = SealedKey::create(&pass("old"), test_params()).unwrap();
         let resealed = SealedKey::seal(sealed.key_id, &key, &pass("new"), test_params()).unwrap();

@@ -77,7 +77,7 @@ mod tests {
 
     use super::*;
     use crate::crypto::DataKey;
-    use crate::data::syntax::dotenv::{self, LineKind};
+    use crate::crypto::values::is_token;
     use crate::data::syntax::{Secrets, Syntax};
 
     fn id() -> EntryId {
@@ -206,9 +206,22 @@ mod tests {
 
     const VARS: [&str; 3] = ["A", "SECRET", "PLAIN"];
 
-    fn env_line() -> impl Strategy<Value = String> {
-        let blank = "[ \t]{0,3}";
-        let comment = "[ \t]{0,2}#[a-zA-Z0-9 =\"']{0,12}";
+    /// A generated line. `assigns` is set for an assignment: the variable and the byte length of
+    /// the text up to and including `=`.
+    #[derive(Clone, Debug)]
+    struct EnvLine {
+        text: String,
+        assigns: Option<(&'static str, usize)>,
+    }
+
+    fn env_line() -> impl Strategy<Value = EnvLine> {
+        let other =
+            prop_oneof!["[ \t]{0,3}", "[ \t]{0,2}#[a-zA-Z0-9 =\"']{0,12}"].prop_map(|text| {
+                EnvLine {
+                    text,
+                    assigns: None,
+                }
+            });
         let assignment = (
             "[ \t]{0,2}",
             prop_oneof![Just(""), Just("export "), Just("export\t")],
@@ -220,15 +233,36 @@ mod tests {
                 "'[a-z #\"]{0,8}'",
                 "[a-z]{0,4}\r[a-z]{0,4}",
                 "[가-힣]{0,4}",
+                "ENC\\[[A-Za-z0-9+/=]{0,8}\\]",
             ],
         )
             .prop_map(|(indent, export, var, space, value)| {
-                format!("{indent}{export}{var}{space}={value}")
+                let prefix = format!("{indent}{export}{var}{space}=");
+                EnvLine {
+                    assigns: Some((var, prefix.len())),
+                    text: prefix + &value,
+                }
             });
-        prop_oneof![1 => blank, 1 => comment, 4 => assignment]
+        prop_oneof![2 => other, 4 => assignment]
     }
 
-    fn env_text() -> impl Strategy<Value = String> {
+    /// Text that is mostly dotenv-shaped, so encode accepts it often enough for decode to run.
+    fn messy_text() -> impl Strategy<Value = String> {
+        let line = prop_oneof![
+            // Anything from an awkward alphabet; usually rejected.
+            1 => "[A-Z_= \t#\"'\\\\\r\u{feff}가]{0,12}",
+            // An assignment, to the secret `A` or not, with an awkward value.
+            3 => "[ \t]{0,2}(export[ \t])?(A|B|AB)[ \t]?=[A-Z가=#\"' \t\\\\\r\u{feff}]{0,10}",
+            // A value that already looks like a token.
+            1 => "(A|B)=ENC\\[[A-Za-z0-9+/=]{0,8}\\]\r?",
+            // Blank and comment lines.
+            1 => "[ \t]{0,2}(#[A-Z \"']{0,6})?\r?",
+        ];
+        prop::collection::vec(line, 0..6).prop_map(|lines| lines.join("\n"))
+    }
+
+    /// The text and its generated lines, in order.
+    fn env_text() -> impl Strategy<Value = (String, Vec<EnvLine>)> {
         (
             prop::collection::vec((env_line(), prop_oneof![Just("\n"), Just("\r\n")]), 0..12),
             any::<bool>(),
@@ -236,16 +270,14 @@ mod tests {
             .prop_map(|(lines, final_newline)| {
                 let mut text = String::new();
                 for (line, end) in &lines {
-                    text.push_str(line);
+                    text.push_str(&line.text);
                     text.push_str(end);
                 }
-                if !final_newline && text.ends_with('\n') {
-                    text.pop();
-                    if text.ends_with('\r') {
-                        text.pop();
-                    }
+                if !final_newline {
+                    let end = lines.last().map_or("", |(_, end)| *end);
+                    text.truncate(text.len() - end.len());
                 }
-                text
+                (text, lines.into_iter().map(|(line, _)| line).collect())
             })
     }
 
@@ -254,7 +286,7 @@ mod tests {
 
         #[test]
         fn values_encryption_round_trips_and_changes_only_secret_values(
-            text in env_text(),
+            (text, lines) in env_text(),
             secret in prop::sample::subsequence(VARS[..2].to_vec(), 1..=2),
         ) {
             let keys = keys();
@@ -268,15 +300,25 @@ mod tests {
             let before: Vec<&str> = text.split('\n').collect();
             let after: Vec<&str> = stored.split('\n').collect();
             prop_assert_eq!(before.len(), after.len());
-            for (line, (old, new)) in dotenv::lines(&text).zip(before.iter().zip(&after)) {
-                let secret_line =
-                    matches!(line.kind, LineKind::Assignment { var, .. } if secret.contains(&var));
-                if secret_line {
-                    prop_assert_ne!(old, new);
-                    prop_assert!(new.contains("ENC["), "{new:?}");
-                } else {
-                    prop_assert_eq!(old, new);
+            for (i, (old, new)) in before.iter().zip(&after).enumerate() {
+                match lines.get(i).and_then(|line| line.assigns) {
+                    Some((var, prefix)) if secret.contains(&var) => {
+                        prop_assert_eq!(&new[..prefix], &old[..prefix]);
+                        // A `\r` at the end of the line stays outside the token.
+                        prop_assert!(is_token(new[prefix..].trim_end_matches('\r')), "{new:?}");
+                    }
+                    _ => prop_assert_eq!(old, new),
                 }
+            }
+        }
+
+        #[test]
+        fn messy_text_is_rejected_or_round_trips(text in messy_text()) {
+            let keys = keys();
+            let encryption = values_encryption(&["A"]);
+            if let Ok(stored) = encode(id(), &encryption, Some(&keys), text.as_bytes()) {
+                let decoded = decode(id(), &encryption, Some(&keys), &stored).unwrap();
+                prop_assert_eq!(decoded, text.as_bytes());
             }
         }
     }

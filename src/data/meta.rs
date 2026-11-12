@@ -175,6 +175,18 @@ mod tests {
     }
 
     #[test]
+    fn other_formats_are_unsupported_with_a_hint() {
+        for format in [0, 2] {
+            let err = Meta::from_toml(&format!("format = {format}\n")).unwrap_err();
+            assert!(
+                matches!(err, Error::UnsupportedFormat { found } if found == format),
+                "{format}"
+            );
+            assert!(err.to_string().contains("update kumo"), "{err}");
+        }
+    }
+
+    #[test]
     fn read_format_ignores_other_fields() {
         let text = "format = 99\nfuture = true\n[new_table]\nx = 1\n";
         assert_eq!(read_format(text).unwrap(), 99);
@@ -222,7 +234,10 @@ mod tests {
             Err(Error::Parse { .. })
         ));
         let no_scrypt = text.split("[sealed_key.scrypt]").next().unwrap();
-        assert!(Meta::from_toml(no_scrypt).is_err());
+        assert!(matches!(
+            Meta::from_toml(no_scrypt),
+            Err(Error::Parse { .. })
+        ));
         let weak = text.replace("log_n = 4", "log_n = 0");
         assert!(matches!(
             Meta::from_toml(&weak),

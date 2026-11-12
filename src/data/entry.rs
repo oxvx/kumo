@@ -225,13 +225,27 @@ mod tests {
             "encryption = \"file\"\nextra = 1\n",
             "mode = \"file\"\n",
         ] {
-            assert!(Entry::from_toml(&format!("{base}{bad}")).is_err(), "{bad}");
+            assert!(
+                matches!(
+                    Entry::from_toml(&format!("{base}{bad}")),
+                    Err(Error::Parse { file: "entry", .. })
+                ),
+                "{bad}"
+            );
         }
         for bad in [
             "path = \"/etc/hosts\"\npermissions = \"0644\"\nencryption = \"file\"\n",
             "source = \"~/.env\"\npermissions = \"0644\"\nencryption = \"file\"\n",
+            "path = \"~/.env\"\npermissions = \"0888\"\nencryption = \"file\"\n",
+            "path = \"~/.env\"\npermissions = 600\nencryption = \"file\"\n",
         ] {
-            assert!(Entry::from_toml(bad).is_err(), "{bad}");
+            assert!(
+                matches!(
+                    Entry::from_toml(bad),
+                    Err(Error::Parse { file: "entry", .. })
+                ),
+                "{bad}"
+            );
         }
     }
 

@@ -142,4 +142,13 @@ mod tests {
         let path = write_state_file(dir.path(), r#"{"hashes": {}}"#);
         assert_eq!(State::load(&path).unwrap(), State::default());
     }
+
+    #[test]
+    fn read_errors_are_not_reported_as_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            State::load(dir.path()),
+            Err(Error::Io { action: "read", .. })
+        ));
+    }
 }

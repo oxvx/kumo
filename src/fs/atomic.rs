@@ -292,6 +292,38 @@ mod tests {
         assert_eq!(file_mode(&root.join("x/y")), 0o700);
     }
 
+    /// Builds `l0 -> l1 -> ... -> real` with `links` links in `root` and returns the path of `l0`.
+    fn symlink_chain(root: &Path, links: usize) -> PathBuf {
+        std::fs::write(root.join("real"), b"old").unwrap();
+        let mut target = PathBuf::from("real");
+        for i in (0..links).rev() {
+            let link = PathBuf::from(format!("l{i}"));
+            symlink(&target, root.join(&link)).unwrap();
+            target = link;
+        }
+        root.join(target)
+    }
+
+    #[test]
+    fn follows_max_symlink_hops_but_no_more() {
+        let ok = tempfile::tempdir().unwrap();
+        write(
+            &symlink_chain(ok.path(), MAX_SYMLINK_HOPS),
+            b"new",
+            perms(0o600),
+        )
+        .unwrap();
+        assert_eq!(read(&ok.path().join("real")), b"new");
+
+        let too_long = tempfile::tempdir().unwrap();
+        let start = symlink_chain(too_long.path(), MAX_SYMLINK_HOPS + 1);
+        assert!(matches!(
+            write(&start, b"new", perms(0o600)),
+            Err(Error::SymlinkLoop { path }) if path == start
+        ));
+        assert_eq!(read(&too_long.path().join("real")), b"old");
+    }
+
     #[test]
     fn rejects_symlink_loops_and_directories() {
         let dir = tempfile::tempdir().unwrap();

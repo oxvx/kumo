@@ -49,8 +49,8 @@ mod tests {
         let first = Lock::acquire(&path).unwrap();
         assert!(matches!(Lock::acquire(&path), Err(Error::Locked { .. })));
         drop(first);
-        let _again = Lock::acquire(&path).unwrap();
         assert!(path.exists());
+        let _again = Lock::acquire(&path).unwrap();
     }
 
     #[test]

@@ -398,6 +398,23 @@ mod tests {
         assert!(!err.to_string().contains("sec"));
 
         assert!(encode("B='open\n", &vars(&["A"]), fake_seal()).is_ok());
+
+        assert!(matches!(
+            encode("\u{feff}A=1", &vars(&["A"]), fake_seal()),
+            Err(Error::UnparseableLine { line: 1 })
+        ));
+    }
+
+    #[test]
+    fn unparseable_lines_take_precedence_over_open_quotes() {
+        assert!(matches!(
+            encode("A=\"l1\nl2\"\n", &vars(&["A"]), fake_seal()),
+            Err(Error::UnparseableLine { line: 2 })
+        ));
+        assert!(matches!(
+            encode("A=\"l1\n#l2\"\n", &vars(&["A"]), fake_seal()),
+            Err(Error::UnclosedQuote { line: 1, .. })
+        ));
     }
 
     #[test]

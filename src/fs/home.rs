@@ -110,6 +110,18 @@ mod tests {
         ] {
             assert!(bad.parse::<HomePath>().is_err(), "{bad:?}");
         }
+        for (path, expected) in [
+            ("~/.KUMO/x", "is inside the data repository"),
+            ("~/a/../b", "has an empty, '.' or '..' segment"),
+        ] {
+            assert!(
+                matches!(
+                    path.parse::<HomePath>(),
+                    Err(Error::InvalidHomePath { reason, .. }) if reason == expected
+                ),
+                "{path}"
+            );
+        }
     }
 
     #[test]

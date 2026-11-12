@@ -95,6 +95,12 @@ fn sealed_key_opens_only_with_its_passphrase() {
 }
 
 #[test]
+fn kumo_toml_round_trips_byte_for_byte() {
+    let text = read_text("kumo.toml");
+    assert_eq!(Meta::from_toml(&text).unwrap().to_toml().unwrap(), text);
+}
+
+#[test]
 fn stored_files_decode_and_encode_byte_for_byte() {
     let data_key = sealed_key().open(&SecretString::from(PASSPHRASE)).unwrap();
     let keys = StoreKeys::derive(&data_key);
