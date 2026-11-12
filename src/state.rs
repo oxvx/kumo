@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::crypto::ContentHash;
 use crate::data::entry::EntryId;
 use crate::fs::{self, atomic};
+use crate::git::CommitId;
 use crate::{Error, Result};
 
 /// The recorded state of this machine. A missing file means an empty state.
@@ -18,7 +19,7 @@ pub struct State {
     /// Hash of each entry's decrypted content as last written to or read from its home file.
     pub hashes: BTreeMap<EntryId, ContentHash>,
     /// The commit the recorded hashes belong to.
-    pub base_commit: Option<String>,
+    pub base_commit: Option<CommitId>,
     /// When the last sync finished, in seconds since the Unix epoch.
     pub last_sync: Option<u64>,
 }
@@ -62,10 +63,11 @@ mod tests {
     use crate::fs::file_mode;
 
     const ID: &str = "0123456789ab";
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
     fn state() -> State {
         let mut state = State {
-            base_commit: Some("abc123".to_owned()),
+            base_commit: Some(COMMIT.parse().unwrap()),
             ..State::default()
         };
         state
@@ -87,7 +89,8 @@ mod tests {
             state().to_json(),
             "{\n  \"hashes\": {\n    \"0123456789ab\": \
              \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n  },\n  \
-             \"base_commit\": \"abc123\",\n  \"last_sync\": 1700000000\n}\n"
+             \"base_commit\": \"0123456789abcdef0123456789abcdef01234567\",\n  \
+             \"last_sync\": 1700000000\n}\n"
         );
         assert_eq!(
             State::default().to_json(),
@@ -124,6 +127,11 @@ mod tests {
             format!(r#"{{"hashes": {{"{ID}": "{}"}}}}"#, hash.to_uppercase()),
             format!(r#"{{"hashes": {{"{ID}": "{}"}}}}"#, &hash[..8]),
             format!(r#"{{"hashes": {{"0123": "{hash}"}}}}"#),
+            r#"{"hashes": {}, "base_commit": "abc123"}"#.to_owned(),
+            format!(
+                r#"{{"hashes": {{}}, "base_commit": "{}"}}"#,
+                COMMIT.to_uppercase()
+            ),
         ] {
             let path = write_state_file(dir.path(), &bad);
             let err = State::load(&path).unwrap_err();
