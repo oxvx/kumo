@@ -16,16 +16,17 @@ enum Cli {
 #[derive(Debug, PartialEq, Eq)]
 struct UnknownArg(String);
 
-fn parse(mut args: impl Iterator<Item = String>) -> Result<Cli, UnknownArg> {
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Cli, UnknownArg> {
+    let unknown = |arg: OsString| UnknownArg(arg.to_string_lossy().into_owned());
     let Some(first) = args.next() else {
         return Ok(Cli::Run);
     };
     if first != "--version" && first != "-v" {
-        return Err(UnknownArg(first));
+        return Err(unknown(first));
     }
     match args.next() {
         None => Ok(Cli::Version),
-        Some(extra) => Err(UnknownArg(extra)),
+        Some(extra) => Err(unknown(extra)),
     }
 }
 
@@ -40,7 +41,7 @@ fn env_from(home: Option<OsString>) -> Option<Env> {
 }
 
 fn main() -> ExitCode {
-    match parse(std::env::args().skip(1)) {
+    match parse(std::env::args_os().skip(1)) {
         Ok(Cli::Version) => {
             println!("kumo {VERSION}");
             ExitCode::SUCCESS
@@ -64,8 +65,8 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    fn run(args: &[&str]) -> Result<Cli, UnknownArg> {
-        parse(args.iter().map(|s| (*s).to_owned()))
+    fn parsed(args: &[&str]) -> Result<Cli, UnknownArg> {
+        parse(args.iter().map(OsString::from))
     }
 
     fn unknown(arg: &str) -> Result<Cli, UnknownArg> {
@@ -74,12 +75,19 @@ mod tests {
 
     #[test]
     fn parses_arguments() {
-        assert_eq!(run(&[]), Ok(Cli::Run));
-        assert_eq!(run(&["--version"]), Ok(Cli::Version));
-        assert_eq!(run(&["-v"]), Ok(Cli::Version));
-        assert_eq!(run(&["--help"]), unknown("--help"));
-        assert_eq!(run(&["--version", "x"]), unknown("x"));
-        assert_eq!(run(&["sync"]), unknown("sync"));
+        assert_eq!(parsed(&[]), Ok(Cli::Run));
+        assert_eq!(parsed(&["--version"]), Ok(Cli::Version));
+        assert_eq!(parsed(&["-v"]), Ok(Cli::Version));
+        assert_eq!(parsed(&["--help"]), unknown("--help"));
+        assert_eq!(parsed(&["--version", "x"]), unknown("x"));
+        assert_eq!(parsed(&["sync"]), unknown("sync"));
+    }
+
+    #[test]
+    fn arguments_that_are_not_utf8_are_unknown() {
+        use std::os::unix::ffi::OsStringExt;
+        let arg = OsString::from_vec(vec![b'-', 0xff]);
+        assert_eq!(parse([arg].into_iter()), unknown("-\u{fffd}"));
     }
 
     #[test]

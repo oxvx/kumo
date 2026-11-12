@@ -1,4 +1,5 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStringExt;
 use std::process::{Command, Output};
 
 fn kumo(args: &[&str]) -> Output {
@@ -45,4 +46,16 @@ fn rejects_unknown_arguments() {
     let out = kumo(&["--bogus"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--bogus"));
+}
+
+#[test]
+fn rejects_arguments_that_are_not_utf8() {
+    let arg = OsString::from_vec(vec![b'-', 0xff]);
+    let out = Command::new(env!("CARGO_BIN_EXE_kumo"))
+        .arg(arg)
+        .env_clear()
+        .output()
+        .expect("run kumo");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("-\u{fffd}"));
 }
