@@ -1,6 +1,6 @@
 //! Converts between a home file's bytes and the bytes stored in `store/<id>`.
 
-use crate::crypto::{StoreKeys, file, value};
+use crate::crypto::{StoreKeys, file, values};
 use crate::data::entry::{Encryption, EntryId};
 use crate::{Error, Result};
 
@@ -18,7 +18,7 @@ pub fn encode(
             let keys = required(keys)?;
             let text = std::str::from_utf8(plaintext).map_err(|_| Error::NotUtf8)?;
             let encoded = secrets.encode(text, |var, value| {
-                value::seal_token(keys, &value_aad(id, var), value)
+                values::seal_token(keys, &value_aad(id, var), value)
             })?;
             Ok(encoded.into_bytes())
         }
@@ -42,7 +42,7 @@ pub fn decode(
             }
             let text = std::str::from_utf8(stored).map_err(|_| Error::NotUtf8)?;
             let decoded = secrets.decode(text, |var, token, line| {
-                value::open_token(keys, &value_aad(id, var), token).ok_or_else(|| {
+                values::open_token(keys, &value_aad(id, var), token).ok_or_else(|| {
                     Error::CorruptToken {
                         var: var.to_owned(),
                         line,
@@ -88,9 +88,9 @@ mod tests {
         StoreKeys::derive(&DataKey::from_bytes([5; 32]))
     }
 
-    fn values(names: &[&str]) -> Encryption {
+    fn values_encryption(names: &[&str]) -> Encryption {
         let names = names.iter().map(|&n| n.to_owned()).collect();
-        Encryption::Values(Secrets::parse(Syntax::Dotenv, names).unwrap())
+        Encryption::Values(Secrets::new(Syntax::Dotenv, names).unwrap())
     }
 
     #[test]
@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn aad_binds_entry_id_and_var_name() {
         let keys = keys();
-        let encryption = values(&["A", "B"]);
+        let encryption = values_encryption(&["A", "B"]);
         let stored = encode(id(), &encryption, Some(&keys), b"A=x\nB=y\n").unwrap();
         let stored = String::from_utf8(stored).unwrap();
         let a_token = stored.lines().next().unwrap().strip_prefix("A=").unwrap();
@@ -142,7 +142,7 @@ mod tests {
         let keys = keys();
         for (encryption, input) in [
             (Encryption::File, &b"\0binary\xff"[..]),
-            (values(&["A"]), b"A=secret\r\nB=open\n"),
+            (values_encryption(&["A"]), b"A=secret\r\nB=open\n"),
         ] {
             let stored = encode(id(), &encryption, Some(&keys), input).unwrap();
             assert_ne!(stored, input);
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn needs_store_keys_and_utf8() {
         let keys = keys();
-        for encryption in [Encryption::File, values(&["A"])] {
+        for encryption in [Encryption::File, values_encryption(&["A"])] {
             assert!(matches!(
                 encode(id(), &encryption, None, b"A=1\n"),
                 Err(Error::StoreKeysRequired)
@@ -167,11 +167,11 @@ mod tests {
             ));
         }
         assert!(matches!(
-            encode(id(), &values(&["A"]), Some(&keys), b"A=\xff"),
+            encode(id(), &values_encryption(&["A"]), Some(&keys), b"A=\xff"),
             Err(Error::NotUtf8)
         ));
         assert!(matches!(
-            decode(id(), &values(&["A"]), Some(&keys), b"A=\xff"),
+            decode(id(), &values_encryption(&["A"]), Some(&keys), b"A=\xff"),
             Err(Error::NotUtf8)
         ));
     }
@@ -179,18 +179,23 @@ mod tests {
     #[test]
     fn reports_corrupt_tokens_and_encryption_mismatch() {
         let keys = keys();
-        let stored = encode(id(), &values(&["A"]), Some(&keys), b"X=1\nA=s\n").unwrap();
+        let stored = encode(id(), &values_encryption(&["A"]), Some(&keys), b"X=1\nA=s\n").unwrap();
         let tampered = String::from_utf8(stored)
             .unwrap()
             .replace("ENC[", "ENC[AAAA");
         assert!(matches!(
-            decode(id(), &values(&["A"]), Some(&keys), tampered.as_bytes()),
+            decode(
+                id(),
+                &values_encryption(&["A"]),
+                Some(&keys),
+                tampered.as_bytes()
+            ),
             Err(Error::CorruptToken { line: 2, .. })
         ));
 
         let file = encode(id(), &Encryption::File, Some(&keys), b"A=1\n").unwrap();
         assert!(matches!(
-            decode(id(), &values(&["A"]), Some(&keys), &file),
+            decode(id(), &values_encryption(&["A"]), Some(&keys), &file),
             Err(Error::EncryptionMismatch)
         ));
         assert!(matches!(
@@ -253,7 +258,7 @@ mod tests {
             secret in prop::sample::subsequence(VARS[..2].to_vec(), 1..=2),
         ) {
             let keys = keys();
-            let encryption = values(&secret);
+            let encryption = values_encryption(&secret);
 
             let stored = encode(id(), &encryption, Some(&keys), text.as_bytes()).unwrap();
             let decoded = decode(id(), &encryption, Some(&keys), &stored).unwrap();

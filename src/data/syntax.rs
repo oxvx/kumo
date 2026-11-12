@@ -27,7 +27,7 @@ impl Secrets {
     }
 
     /// Fails on an empty list, a duplicate or a name the syntax does not allow.
-    pub fn parse(syntax: Syntax, names: Vec<String>) -> Result<Self> {
+    pub fn new(syntax: Syntax, names: Vec<String>) -> Result<Self> {
         match syntax {
             Syntax::Dotenv => {
                 let vars = names
@@ -74,8 +74,8 @@ mod tests {
     use super::*;
     use crate::Error;
 
-    fn parse(names: &[&str]) -> Result<Secrets> {
-        Secrets::parse(
+    fn dotenv_secrets(names: &[&str]) -> Result<Secrets> {
+        Secrets::new(
             Syntax::Dotenv,
             names.iter().map(|&n| n.to_owned()).collect(),
         )
@@ -83,11 +83,17 @@ mod tests {
 
     #[test]
     fn dotenv_names_are_checked_and_sorted() {
-        let secrets = parse(&["B", "A"]).unwrap();
+        let secrets = dotenv_secrets(&["B", "A"]).unwrap();
         assert_eq!(secrets.syntax(), Syntax::Dotenv);
         assert_eq!(secrets.into_names(), ["A", "B"]);
-        assert!(matches!(parse(&[]), Err(Error::InvalidEntry(_))));
-        assert!(matches!(parse(&["A", "A"]), Err(Error::DuplicateSecret(_))));
-        assert!(matches!(parse(&["1A"]), Err(Error::InvalidVarName(_))));
+        assert!(matches!(dotenv_secrets(&[]), Err(Error::InvalidEntry(_))));
+        assert!(matches!(
+            dotenv_secrets(&["A", "A"]),
+            Err(Error::DuplicateSecret(_))
+        ));
+        assert!(matches!(
+            dotenv_secrets(&["1A"]),
+            Err(Error::InvalidVarName(_))
+        ));
     }
 }

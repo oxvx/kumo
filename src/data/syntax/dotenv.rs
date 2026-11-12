@@ -12,7 +12,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::value::is_token;
+use crate::crypto::values::is_token;
 use crate::{Error, Result};
 
 /// A variable name: `[A-Za-z_][A-Za-z0-9_]*`.
@@ -107,7 +107,7 @@ impl IntoIterator for SecretVars {
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub enum LineKind<'a> {
+pub(crate) enum LineKind<'a> {
     Blank,
     Comment,
     /// `value` is a byte range into the whole text.
@@ -119,14 +119,14 @@ pub enum LineKind<'a> {
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Line<'a> {
+pub(crate) struct Line<'a> {
     /// 1-based.
-    pub number: usize,
-    pub kind: LineKind<'a>,
+    pub(crate) number: usize,
+    pub(crate) kind: LineKind<'a>,
 }
 
 /// Classifies every line. Text after the last `\n` is a line only when it is not empty.
-pub fn lines(text: &str) -> impl Iterator<Item = Line<'_>> {
+pub(crate) fn lines(text: &str) -> impl Iterator<Item = Line<'_>> {
     let mut start = 0;
     text.split_inclusive('\n').enumerate().map(move |(i, raw)| {
         let content = raw.strip_suffix('\n').unwrap_or(raw);

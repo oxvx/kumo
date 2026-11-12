@@ -237,7 +237,7 @@ impl TryFrom<EntryToml> for Entry {
     fn try_from(raw: EntryToml) -> Result<Self> {
         let encryption = match (raw.encryption, raw.syntax, raw.secrets) {
             (EncryptionName::Values, Some(syntax), Some(names)) => {
-                Encryption::Values(Secrets::parse(syntax, names)?)
+                Encryption::Values(Secrets::new(syntax, names)?)
             }
             (EncryptionName::Values, _, _) => {
                 return Err(Error::InvalidEntry(
@@ -357,7 +357,7 @@ mod tests {
 
     fn dotenv(names: &[&str]) -> Encryption {
         let names = names.iter().map(|&n| n.to_owned()).collect();
-        Encryption::Values(Secrets::parse(Syntax::Dotenv, names).unwrap())
+        Encryption::Values(Secrets::new(Syntax::Dotenv, names).unwrap())
     }
 
     #[test]

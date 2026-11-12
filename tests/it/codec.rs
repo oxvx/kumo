@@ -27,7 +27,7 @@ fn passphrase_to_stored_content_and_back() {
 
     let id = EntryId::generate().unwrap();
     let encryption =
-        Encryption::Values(Secrets::parse(Syntax::Dotenv, vec!["TOKEN".to_owned()]).unwrap());
+        Encryption::Values(Secrets::new(Syntax::Dotenv, vec!["TOKEN".to_owned()]).unwrap());
     let content = b"TOKEN=abc\nNAME=kumo\n";
     let stored = codec::encode(id, &encryption, Some(&keys), content).unwrap();
     assert_eq!(

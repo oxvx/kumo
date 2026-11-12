@@ -2,10 +2,10 @@
 //!
 //! Every function here takes associated data as plain bytes; callers decide what it binds to.
 
-pub mod file;
+pub(crate) mod file;
 pub mod kdf;
 pub mod sealed;
-pub mod value;
+pub(crate) mod values;
 
 use std::fmt;
 

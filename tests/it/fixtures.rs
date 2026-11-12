@@ -53,7 +53,7 @@ fn fixtures() -> [Fixture; 3] {
             id: "000000000002",
             entry: entry(
                 "~/.config/example/.env",
-                Encryption::Values(Secrets::parse(Syntax::Dotenv, secrets).unwrap()),
+                Encryption::Values(Secrets::new(Syntax::Dotenv, secrets).unwrap()),
             ),
             content: VALUES_CONTENT,
         },
