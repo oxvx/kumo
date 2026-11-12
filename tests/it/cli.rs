@@ -1,11 +1,33 @@
+use std::ffi::OsStr;
 use std::process::{Command, Output};
 
 fn kumo(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_kumo"))
-        .args(args)
-        .env_clear()
-        .output()
-        .expect("run kumo")
+    kumo_with_home(args, None)
+}
+
+fn kumo_with_home(args: &[&str], home: Option<&OsStr>) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_kumo"));
+    cmd.args(args).env_clear();
+    if let Some(home) = home {
+        cmd.env("HOME", home);
+    }
+    cmd.output().expect("run kumo")
+}
+
+#[test]
+fn needs_an_absolute_home() {
+    for home in [None, Some(OsStr::new("relative"))] {
+        let out = kumo_with_home(&[], home);
+        assert_eq!(out.status.code(), Some(1), "{home:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("HOME"));
+    }
+}
+
+#[test]
+fn runs_with_an_absolute_home() {
+    let home = tempfile::tempdir().unwrap();
+    let out = kumo_with_home(&[], Some(home.path().as_os_str()));
+    assert!(out.status.success());
 }
 
 #[test]
