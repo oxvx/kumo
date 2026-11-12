@@ -12,6 +12,9 @@ const MAX_R: u32 = 16;
 const MAX_P: u32 = 4;
 const MAX_MEMORY_BYTES: u64 = 1 << 30;
 
+#[cfg(all(feature = "insecure-test-kdf", not(debug_assertions)))]
+compile_error!("insecure-test-kdf is only for test builds");
+
 /// Smallest scrypt `log_n` accepted. Only builds with the `insecure-test-kdf` feature go lower.
 pub const MIN_LOG_N: u8 = if cfg!(feature = "insecure-test-kdf") {
     1
