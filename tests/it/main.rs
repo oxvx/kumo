@@ -1,7 +1,9 @@
 mod cli;
 mod codec;
 mod fixtures;
+mod git;
 mod local;
+mod support;
 
 /// Tests use scrypt `log_n` values below the production minimum, which needs `insecure-test-kdf`.
 #[test]

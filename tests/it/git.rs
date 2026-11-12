@@ -1,0 +1,380 @@
+use std::os::unix::fs::PermissionsExt;
+
+use kumo::Error;
+use kumo::git::{CommitId, Divergence, Git, MergeOutcome};
+
+use crate::support::{Machine, Remote, run_git};
+
+/// Writes, stages and commits one file.
+fn commit_file(machine: &Machine, git: &Git, rel: &str, bytes: &[u8], message: &str) -> CommitId {
+    machine.write(rel, bytes);
+    git.stage(&[rel]).unwrap();
+    git.commit(message).unwrap().unwrap()
+}
+
+/// Two machines that cloned the same remote.
+struct Pair {
+    a: Machine,
+    a_git: Git,
+    b: Machine,
+    b_git: Git,
+}
+
+/// A remote holding one commit by A, cloned by A and B.
+fn shared(remote: &Remote) -> Pair {
+    let a = Machine::new("Test A");
+    let a_git = a.clone_remote(remote);
+    commit_file(&a, &a_git, "base", b"base\n", "Base");
+    a_git.push().unwrap();
+    let b = Machine::new("Test B");
+    let b_git = b.clone_remote(remote);
+    Pair { a, a_git, b, b_git }
+}
+
+#[test]
+fn an_empty_remote_clones_onto_its_unborn_branch() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    assert_eq!(git.head().unwrap(), None);
+    assert_eq!(git.branch().unwrap(), "main");
+    assert_eq!(git.remote_head().unwrap(), None);
+    assert_eq!(git.status().unwrap(), []);
+}
+
+#[test]
+fn committing_with_nothing_staged_makes_no_commit() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    assert_eq!(git.commit("Empty").unwrap(), None);
+
+    let id = commit_file(&a, &git, "a", b"1\n", "First");
+    assert_eq!(git.head().unwrap(), Some(id.clone()));
+
+    a.write("a", b"1\n");
+    git.stage(&["a"]).unwrap();
+    assert_eq!(git.commit("Same").unwrap(), None);
+    assert_eq!(git.head().unwrap(), Some(id));
+}
+
+#[test]
+fn commits_keep_the_message_and_use_the_configured_author() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    commit_file(&a, &git, "a", b"1\n", "Add file\n\nMachine: Test A");
+    assert_eq!(
+        a.run_git(&["log", "-1", "--format=%B"]).trim_end(),
+        "Add file\n\nMachine: Test A"
+    );
+    assert_eq!(
+        a.run_git(&["log", "-1", "--format=%an <%ae>|%cn <%ce>"])
+            .trim_end(),
+        "Test A <test.a@example.com>|Test A <test.a@example.com>"
+    );
+}
+
+#[test]
+fn pushed_commits_reach_another_machine() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let a_git = a.clone_remote(&remote);
+    let b = Machine::new("Test B");
+    let b_git = b.clone_remote(&remote);
+
+    let first = commit_file(&a, &a_git, "a", b"1\n", "First");
+    a_git.push().unwrap();
+    assert_eq!(remote.branch_tip("main"), first);
+
+    b_git.fetch().unwrap();
+    assert_eq!(b_git.remote_head().unwrap(), Some(first.clone()));
+    assert_eq!(b_git.merge(&first, "Merge").unwrap(), MergeOutcome::Merged);
+    assert_eq!(b_git.head().unwrap(), Some(first));
+    assert_eq!(std::fs::read(b.repo().join("a")).unwrap(), b"1\n");
+
+    let second = commit_file(&a, &a_git, "a", b"2\n", "Second");
+    a_git.push().unwrap();
+    b_git.fetch().unwrap();
+    assert_eq!(b_git.remote_head().unwrap(), Some(second));
+}
+
+#[test]
+fn show_file_returns_the_exact_bytes_of_any_commit() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    let bytes = [0, 0xff, b'\r', b'\n', b'x', b'\r'];
+    a.write(".gitattributes", b"store/* binary\n");
+    a.write("store/x", &bytes);
+    git.stage(&[".gitattributes", "store/x"]).unwrap();
+    let old = git.commit("Store").unwrap().unwrap();
+    let new = commit_file(&a, &git, "store/x", b"new", "Change");
+
+    assert_eq!(
+        git.show_file(&old, "store/x").unwrap(),
+        Some(bytes.to_vec())
+    );
+    assert_eq!(
+        git.show_file(&new, "store/x").unwrap(),
+        Some(b"new".to_vec())
+    );
+    assert_eq!(git.show_file(&new, "store/missing").unwrap(), None);
+}
+
+#[test]
+fn show_file_rejects_a_commit_the_repository_lacks() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    commit_file(&a, &git, "a", b"1\n", "First");
+    let absent: CommitId = "0123456789abcdef0123456789abcdef01234567".parse().unwrap();
+    let err = git.show_file(&absent, "a").unwrap_err();
+    assert!(matches!(err, Error::MissingCommit(_)), "{err}");
+}
+
+#[test]
+fn changed_paths_lists_additions_changes_and_deletions() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    a.write("a", b"1\n");
+    a.write("b", b"1\n");
+    git.stage(&["a", "b"]).unwrap();
+    let first = git.commit("First").unwrap().unwrap();
+
+    a.write("a", b"2\n");
+    std::fs::remove_file(a.repo().join("b")).unwrap();
+    a.write("c", b"1\n");
+    git.stage(&["a", "b", "c"]).unwrap();
+    let second = git.commit("Second").unwrap().unwrap();
+
+    assert_eq!(git.changed_paths(&first, &second).unwrap(), ["a", "b", "c"]);
+    assert_eq!(
+        git.changed_paths(&second, &second).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn status_reports_each_kind_of_change() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    a.write("kept", b"1\n");
+    a.write("gone", b"1\n");
+    git.stage(&["kept", "gone"]).unwrap();
+    git.commit("First").unwrap();
+    assert_eq!(git.status().unwrap(), []);
+
+    a.write("kept", b"2\n");
+    a.write("dir/with space", b"new\n");
+    std::fs::remove_file(a.repo().join("gone")).unwrap();
+    git.stage(&["gone"]).unwrap();
+    let mut seen: Vec<(char, char, String)> = git
+        .status()
+        .unwrap()
+        .into_iter()
+        .map(|e| (char::from(e.index), char::from(e.worktree), e.path))
+        .collect();
+    seen.sort_by(|x, y| x.2.cmp(&y.2));
+    assert_eq!(
+        seen,
+        [
+            ('?', '?', "dir/with space".to_owned()),
+            ('D', ' ', "gone".to_owned()),
+            (' ', 'M', "kept".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn divergence_counts_both_sides() {
+    let remote = Remote::new();
+    let p = shared(&remote);
+    commit_file(&p.b, &p.b_git, "b", b"1\n", "B1");
+    p.b_git.push().unwrap();
+    commit_file(&p.a, &p.a_git, "a1", b"1\n", "A1");
+    commit_file(&p.a, &p.a_git, "a2", b"1\n", "A2");
+
+    p.a_git.fetch().unwrap();
+    let theirs = p.a_git.remote_head().unwrap().unwrap();
+    assert_eq!(
+        p.a_git.divergence(&theirs).unwrap(),
+        Divergence {
+            ahead: 2,
+            behind: 1
+        }
+    );
+}
+
+#[test]
+fn a_clean_merge_of_divergent_history_commits_with_the_message() {
+    let remote = Remote::new();
+    let p = shared(&remote);
+    commit_file(&p.b, &p.b_git, "b", b"1\n", "B1");
+    p.b_git.push().unwrap();
+    commit_file(&p.a, &p.a_git, "a", b"1\n", "A1");
+
+    p.a_git.fetch().unwrap();
+    let theirs = p.a_git.remote_head().unwrap().unwrap();
+    let message = "Merge\n\nMachine: Test A";
+    assert_eq!(
+        p.a_git.merge(&theirs, message).unwrap(),
+        MergeOutcome::Merged
+    );
+    let parents = p.a.run_git(&["log", "-1", "--format=%P"]);
+    assert_eq!(parents.split_whitespace().count(), 2);
+    assert_eq!(
+        p.a.run_git(&["log", "-1", "--format=%B"]).trim_end(),
+        message
+    );
+    assert!(p.a.repo().join("b").exists());
+}
+
+#[test]
+fn a_conflicting_merge_can_be_aborted() {
+    let remote = Remote::new();
+    let p = shared(&remote);
+    commit_file(&p.b, &p.b_git, "base", b"theirs\n", "B1");
+    p.b_git.push().unwrap();
+    let mine = commit_file(&p.a, &p.a_git, "base", b"mine\n", "A1");
+
+    p.a_git.fetch().unwrap();
+    let theirs = p.a_git.remote_head().unwrap().unwrap();
+    assert_eq!(
+        p.a_git.merge(&theirs, "Merge").unwrap(),
+        MergeOutcome::Conflicted
+    );
+    assert!(p.a_git.merge_in_progress().unwrap());
+
+    p.a_git.merge_abort().unwrap();
+    assert!(!p.a_git.merge_in_progress().unwrap());
+    assert_eq!(p.a_git.head().unwrap(), Some(mine));
+    assert_eq!(std::fs::read(p.a.repo().join("base")).unwrap(), b"mine\n");
+    assert_eq!(p.a_git.status().unwrap(), []);
+}
+
+#[test]
+fn a_missing_author_is_reported_with_the_setup_command() {
+    let remote = Remote::new();
+    let m = Machine::new("Test A");
+    m.clone_remote(&remote);
+    let git = m.git_without_identity();
+    m.write("a", b"1\n");
+    git.stage(&["a"]).unwrap();
+    let err = git.commit("First").unwrap_err();
+    assert!(matches!(err, Error::GitIdentityMissing), "{err}");
+    assert!(err.to_string().contains("git config --global user.email"));
+}
+
+#[test]
+fn a_merge_commit_without_an_author_is_reported_and_leaves_no_merge() {
+    let remote = Remote::new();
+    let p = shared(&remote);
+    commit_file(&p.b, &p.b_git, "b", b"1\n", "B1");
+    p.b_git.push().unwrap();
+    let mine = commit_file(&p.a, &p.a_git, "a", b"1\n", "A1");
+
+    p.a_git.fetch().unwrap();
+    let theirs = p.a_git.remote_head().unwrap().unwrap();
+    let git = p.a.git_without_identity();
+    let err = git.merge(&theirs, "Merge").unwrap_err();
+    assert!(matches!(err, Error::GitIdentityMissing), "{err}");
+    assert!(!git.merge_in_progress().unwrap());
+    assert_eq!(git.head().unwrap(), Some(mine));
+    assert_eq!(git.status().unwrap(), []);
+}
+
+#[test]
+fn a_missing_work_tree_is_reported_as_a_git_error() {
+    let m = Machine::new("Test A");
+    let err = m.git().head().unwrap_err();
+    assert!(matches!(err, Error::Git { .. }), "{err}");
+}
+
+#[test]
+fn a_missing_repository_is_not_found_in_parent_directories() {
+    let m = Machine::new("Test A");
+    run_git(m.home(), &m.env.git_env, &["init", "--quiet"]);
+    run_git(
+        m.home(),
+        &m.env.git_env,
+        &["commit", "--quiet", "--allow-empty", "-m", "Home"],
+    );
+    std::fs::create_dir(m.repo()).unwrap();
+    assert!(matches!(m.git().head(), Err(Error::Git { .. })));
+}
+
+#[test]
+fn clone_failure_is_a_git_error_and_leaves_no_directory() {
+    let m = Machine::new("Test A");
+    let err = Git::clone_repo(
+        "https://user:s3cret@127.0.0.1:1/x.git",
+        &m.repo(),
+        &m.env.git_env,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Git {
+                command: "clone",
+                ..
+            }
+        ),
+        "{err}"
+    );
+    assert!(!err.to_string().contains("s3cret"), "{err}");
+    assert!(!m.repo().exists());
+}
+
+#[test]
+fn repository_settings_cannot_sign_hook_or_change_merges() {
+    let remote = Remote::new();
+    let p = shared(&remote);
+    let hooks = p.a.home().join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    for hook in ["pre-commit", "commit-msg", "pre-merge-commit", "pre-push"] {
+        let path = hooks.join(hook);
+        std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for (key, value) in [
+        ("commit.gpgsign", "true"),
+        ("gpg.program", "/nonexistent"),
+        ("core.hooksPath", hooks.to_str().unwrap()),
+        ("merge.ff", "only"),
+        ("merge.verifySignatures", "true"),
+        ("commit.cleanup", "strip"),
+        ("push.gpgSign", "true"),
+    ] {
+        p.a.run_git(&["config", key, value]);
+    }
+
+    commit_file(&p.b, &p.b_git, "b", b"1\n", "B1");
+    p.b_git.push().unwrap();
+    commit_file(&p.a, &p.a_git, "a", b"1\n", "A1\n\n# kept");
+    assert!(
+        p.a.run_git(&["log", "-1", "--format=%B"])
+            .contains("# kept")
+    );
+
+    p.a_git.fetch().unwrap();
+    let theirs = p.a_git.remote_head().unwrap().unwrap();
+    assert_eq!(
+        p.a_git.merge(&theirs, "Merge").unwrap(),
+        MergeOutcome::Merged
+    );
+    p.a_git.push().unwrap();
+}
+
+#[test]
+fn a_missing_git_program_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = [("PATH".into(), dir.path().into())];
+    assert!(matches!(
+        Git::new(dir.path(), &env).head(),
+        Err(Error::GitSpawn(_))
+    ));
+}
