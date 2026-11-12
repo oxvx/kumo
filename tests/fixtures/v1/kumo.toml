@@ -1,0 +1,12 @@
+format = 1
+
+[sealed_key]
+key_id = "XSWG8pKLYhQ5sUwBFjxk/Q=="
+nonce = "9GOo7Pj+Szik4sge"
+ciphertext = "gWqzf8KMnSZw9r25pop9CjWF91mPfSLwyYAknqa6FJgtQFkqc1qNVr/vnK3AJM5ow836qjT07Q=="
+
+[sealed_key.scrypt]
+log_n = 8
+r = 8
+p = 1
+salt = "eKSIT0YZR32d6/wLsWvr3Ue/gCvOmfb2u+lgtNhNmwM="

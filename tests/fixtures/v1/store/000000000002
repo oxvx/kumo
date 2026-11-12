@@ -1,0 +1,9 @@
+# Example service settings
+
+export API_TOKEN=ENC[Ozga3/mW0dnitmzwzJa/RDkIgJydx50c/DiS9om5lg==]
+APP_NAME = example
+DB_PASSWORD=ENC[ClEqgHWy7YCwYqomulZxMlMc8v3wWwfWq5/cIiooSuNTwp4iJTLqZg==]
+API_TOKEN=ENC[yIiIXWyFrlHD3gkFdEj5qEIStR+l3UFfPRq35O4cdw==]
+EMPTY_SECRET=ENC[ssERHZi0yO9MxdZQYd4jOQ==]
+GREETING=안녕
+DB_PASSWORD=ENC[hJvNnISlcOZHM2Et/KY+8bjM4IJTrWoM]

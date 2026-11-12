@@ -2,6 +2,7 @@
 //! are committed.
 
 pub mod crypto;
+pub mod data;
 mod error;
 
 pub use error::{Error, Result};

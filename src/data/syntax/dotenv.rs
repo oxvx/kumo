@@ -1,0 +1,412 @@
+//! The dotenv syntax: variable names, the line scanner and value rewriting.
+//!
+//! Lines are split on `\n`. One `\r` at the end of a line is kept in place and is not part of the
+//! value; a `\r` anywhere else is ordinary content. An assignment is
+//! `[ \t]*(export[ \t]+)?NAME[ \t]*=VALUE`, and VALUE is everything up to the end of the line,
+//! quotes, inline comments and spaces included.
+
+use std::borrow::Borrow;
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::crypto::value::is_token;
+use crate::{Error, Result};
+
+/// A variable name: `[A-Za-z_][A-Za-z0-9_]*`.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct VarName(String);
+
+impl VarName {
+    fn is_start(b: u8) -> bool {
+        b.is_ascii_alphabetic() || b == b'_'
+    }
+
+    fn is_continue(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_'
+    }
+}
+
+impl FromStr for VarName {
+    type Err = Error;
+
+    fn from_str(name: &str) -> Result<Self> {
+        let valid = match name.as_bytes().split_first() {
+            Some((&first, rest)) => {
+                Self::is_start(first) && rest.iter().all(|&b| Self::is_continue(b))
+            }
+            None => false,
+        };
+        if valid {
+            Ok(Self(name.to_owned()))
+        } else {
+            Err(Error::InvalidVarName(name.to_owned()))
+        }
+    }
+}
+
+impl TryFrom<String> for VarName {
+    type Error = Error;
+
+    fn try_from(name: String) -> Result<Self> {
+        name.parse()
+    }
+}
+
+impl From<VarName> for String {
+    fn from(name: VarName) -> Self {
+        name.0
+    }
+}
+
+impl Borrow<str> for VarName {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The variables whose values are encrypted. Never empty.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SecretVars(BTreeSet<VarName>);
+
+impl SecretVars {
+    pub fn contains(&self, var: &str) -> bool {
+        self.0.contains(var)
+    }
+}
+
+impl TryFrom<Vec<VarName>> for SecretVars {
+    type Error = Error;
+
+    fn try_from(vars: Vec<VarName>) -> Result<Self> {
+        if vars.is_empty() {
+            return Err(Error::InvalidEntry("secrets is empty"));
+        }
+        let mut set = BTreeSet::new();
+        for var in vars {
+            if set.contains(&var) {
+                return Err(Error::DuplicateSecret(var.into()));
+            }
+            set.insert(var);
+        }
+        Ok(Self(set))
+    }
+}
+
+/// Yields the names in sorted order.
+impl IntoIterator for SecretVars {
+    type Item = VarName;
+    type IntoIter = std::collections::btree_set::IntoIter<VarName>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum LineKind<'a> {
+    Blank,
+    Comment,
+    /// `value` is a byte range into the whole text.
+    Assignment {
+        var: &'a str,
+        value: Range<usize>,
+    },
+    Unparseable,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Line<'a> {
+    /// 1-based.
+    pub number: usize,
+    pub kind: LineKind<'a>,
+}
+
+/// Classifies every line. Text after the last `\n` is a line only when it is not empty.
+pub fn lines(text: &str) -> impl Iterator<Item = Line<'_>> {
+    let mut start = 0;
+    text.split_inclusive('\n').enumerate().map(move |(i, raw)| {
+        let content = raw.strip_suffix('\n').unwrap_or(raw);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        let line = Line {
+            number: i + 1,
+            kind: classify(content, start),
+        };
+        start += raw.len();
+        line
+    })
+}
+
+/// The number of the first line that is not blank, a comment or an assignment.
+fn first_unparseable_line(text: &str) -> Option<usize> {
+    lines(text)
+        .find(|line| line.kind == LineKind::Unparseable)
+        .map(|line| line.number)
+}
+
+/// Whether a value leaves a quote open at its end. Inside `"`, a backslash escapes the next
+/// character; inside `'` nothing is escaped. Quotes may open anywhere in the value.
+fn ends_inside_quote(value: &str) -> bool {
+    let mut quote = None;
+    let mut bytes = value.bytes();
+    while let Some(b) = bytes.next() {
+        match (quote, b) {
+            (Some(b'"'), b'\\') => {
+                bytes.next();
+            }
+            (Some(q), _) if b == q => quote = None,
+            (None, b'"' | b'\'') => quote = Some(b),
+            _ => {}
+        }
+    }
+    quote.is_some()
+}
+
+/// Replaces every value of a secret variable with `seal(var, value)`. Every other byte is kept.
+pub(crate) fn encode(
+    text: &str,
+    vars: &SecretVars,
+    mut seal: impl FnMut(&str, &str) -> Result<String>,
+) -> Result<String> {
+    if let Some(line) = first_unparseable_line(text) {
+        return Err(Error::UnparseableLine { line });
+    }
+    rewrite(text, vars, |var, value, line| {
+        if ends_inside_quote(value) {
+            return Err(Error::UnclosedQuote {
+                var: var.to_owned(),
+                line,
+            });
+        }
+        seal(var, value).map(Some)
+    })
+}
+
+/// Replaces every secret variable's value that is a token with `open(var, token, line)`.
+pub(crate) fn decode(
+    text: &str,
+    vars: &SecretVars,
+    mut open: impl FnMut(&str, &str, usize) -> Result<String>,
+) -> Result<String> {
+    rewrite(text, vars, |var, value, line| {
+        if is_token(value) {
+            open(var, value, line).map(Some)
+        } else {
+            Ok(None)
+        }
+    })
+}
+
+/// Calls `replace(var, value, line)` for each assignment to a secret variable; `Some` replaces the
+/// value.
+fn rewrite(
+    text: &str,
+    vars: &SecretVars,
+    mut replace: impl FnMut(&str, &str, usize) -> Result<Option<String>>,
+) -> Result<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for line in lines(text) {
+        let LineKind::Assignment { var, value } = line.kind else {
+            continue;
+        };
+        if !vars.contains(var) {
+            continue;
+        }
+        if let Some(new) = replace(var, &text[value.clone()], line.number)? {
+            out.push_str(&text[copied..value.start]);
+            out.push_str(&new);
+            copied = value.end;
+        }
+    }
+    out.push_str(&text[copied..]);
+    Ok(out)
+}
+
+/// `start` is the byte offset of `content` in the whole text.
+fn classify(content: &str, start: usize) -> LineKind<'_> {
+    let rest = content.trim_start_matches([' ', '\t']);
+    if rest.is_empty() {
+        return LineKind::Blank;
+    }
+    if rest.starts_with('#') {
+        return LineKind::Comment;
+    }
+    let after_export = rest
+        .strip_prefix("export")
+        .filter(|s| s.starts_with([' ', '\t']))
+        .map(|s| s.trim_start_matches([' ', '\t']));
+    // `export=1` and `export =1` assign to a variable named `export`.
+    let assignment = after_export
+        .and_then(assignment)
+        .or_else(|| assignment(rest));
+    match assignment {
+        Some((var, value)) => {
+            let value_start = start + content.len() - value.len();
+            LineKind::Assignment {
+                var,
+                value: value_start..start + content.len(),
+            }
+        }
+        None => LineKind::Unparseable,
+    }
+}
+
+/// Splits `NAME[ \t]*=VALUE` into the variable name and the value.
+fn assignment(text: &str) -> Option<(&str, &str)> {
+    let bytes = text.as_bytes();
+    if !VarName::is_start(*bytes.first()?) {
+        return None;
+    }
+    let name_len = bytes
+        .iter()
+        .take_while(|&&b| VarName::is_continue(b))
+        .count();
+    let (var, rest) = text.split_at(name_len);
+    let value = rest.trim_start_matches([' ', '\t']).strip_prefix('=')?;
+    Some((var, value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(text: &str) -> Vec<LineKind<'_>> {
+        lines(text).map(|line| line.kind).collect()
+    }
+
+    fn assignment_of(line: &str) -> Option<(&str, &str)> {
+        match kinds(line).pop()? {
+            LineKind::Assignment { var, value } => Some((var, &line[value])),
+            _ => None,
+        }
+    }
+
+    fn vars(names: &[&str]) -> SecretVars {
+        let names: Vec<VarName> = names.iter().map(|n| n.parse().unwrap()).collect();
+        SecretVars::try_from(names).unwrap()
+    }
+
+    #[test]
+    fn var_name_rules() {
+        for ok in ["A", "_", "API_KEY", "a1"] {
+            assert!(ok.parse::<VarName>().is_ok(), "{ok}");
+        }
+        for bad in ["", "1A", "A-B", "A B", "é"] {
+            assert!(bad.parse::<VarName>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn classifies_assignments() {
+        assert_eq!(assignment_of("FOO=1"), Some(("FOO", "1")));
+        assert_eq!(assignment_of("export FOO=1"), Some(("FOO", "1")));
+        assert_eq!(assignment_of("export\t FOO=1"), Some(("FOO", "1")));
+        assert_eq!(assignment_of("export=1"), Some(("export", "1")));
+        assert_eq!(assignment_of("export =1"), Some(("export", "1")));
+        assert_eq!(assignment_of("exportFOO=1"), Some(("exportFOO", "1")));
+        assert_eq!(assignment_of("  FOO  =  v "), Some(("FOO", "  v ")));
+        assert_eq!(assignment_of("FOO="), Some(("FOO", "")));
+        assert_eq!(
+            assignment_of("FOO=\"a b\" # c"),
+            Some(("FOO", "\"a b\" # c"))
+        );
+        assert_eq!(assignment_of("FOO=a\rb\r\n"), Some(("FOO", "a\rb")));
+        assert_eq!(assignment_of("FOO=a=b"), Some(("FOO", "a=b")));
+    }
+
+    #[test]
+    fn classifies_blank_comment_and_unparseable_lines() {
+        assert_eq!(kinds("#x\n  # x\n"), [LineKind::Comment, LineKind::Comment]);
+        assert_eq!(
+            kinds("\n \t\n\r\n"),
+            [LineKind::Blank, LineKind::Blank, LineKind::Blank]
+        );
+        for unparseable in [
+            "export FOO",
+            "1FOO=x",
+            "FOO-BAR=x",
+            "FOO",
+            "\u{feff}FOO=1",
+            "=1",
+        ] {
+            assert_eq!(
+                kinds(unparseable),
+                [LineKind::Unparseable],
+                "{unparseable:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn numbers_lines_from_one() {
+        let numbers = |t| lines(t).map(|l| l.number).collect::<Vec<_>>();
+        assert_eq!(numbers(""), Vec::<usize>::new());
+        assert_eq!(numbers("A=1\n"), [1]);
+        assert_eq!(numbers("A=1\nB=2"), [1, 2]);
+        assert_eq!(numbers("A=1\n\n"), [1, 2]);
+    }
+
+    #[test]
+    fn finds_first_unparseable_line() {
+        assert_eq!(first_unparseable_line("A=1\n# c\nbad\nworse\n"), Some(3));
+        assert_eq!(first_unparseable_line("A=1\n"), None);
+    }
+
+    #[test]
+    fn detects_open_quotes() {
+        for open in ["\"abc", "'abc", "O'Brien", "\"a\\\"", "'a\\'b'", "x \"y"] {
+            assert!(ends_inside_quote(open), "{open}");
+        }
+        for closed in [
+            "abc",
+            "\"a b\"",
+            "'a'",
+            "\"a\\\"b\"",
+            "'a\\'",
+            "\"a\" 'b'",
+            "\"\\\\\"",
+            "\"it's\"",
+        ] {
+            assert!(!ends_inside_quote(closed), "{closed}");
+        }
+    }
+
+    /// Stands in for encryption: `<NAME:value length>`.
+    fn fake_seal() -> impl FnMut(&str, &str) -> Result<String> {
+        |var, value| Ok(format!("<{var}:{}>", value.len()))
+    }
+
+    #[test]
+    fn encode_replaces_only_secret_values() {
+        let text = "# c\r\nexport A=one\r\nB = two\nA=three\n\nC=\"x\" # y";
+        let out = encode(text, &vars(&["A", "C"]), fake_seal()).unwrap();
+        assert_eq!(out, "# c\r\nexport A=<A:3>\r\nB = two\nA=<A:5>\n\nC=<C:7>");
+    }
+
+    #[test]
+    fn encode_rejects_without_echoing_values() {
+        let err = encode("A=1\nsecret garbage\n", &vars(&["A"]), fake_seal()).unwrap_err();
+        assert!(matches!(err, Error::UnparseableLine { line: 2 }));
+        assert!(!err.to_string().contains("garbage"));
+
+        let err = encode("A='sec\n", &vars(&["A"]), fake_seal()).unwrap_err();
+        assert!(matches!(err, Error::UnclosedQuote { line: 1, .. }));
+        assert!(!err.to_string().contains("sec"));
+
+        assert!(encode("B='open\n", &vars(&["A"]), fake_seal()).is_ok());
+    }
+
+    #[test]
+    fn decode_opens_only_tokens_of_secret_vars() {
+        let text = "A=ENC[AA==]\nB=ENC[AA==]\nA=plain\nA= ENC[AA==]\nbad line\n";
+        let out = decode(text, &vars(&["A"]), |var, token, line| {
+            Ok(format!("{var}{line}{}", token.len()))
+        })
+        .unwrap();
+        assert_eq!(out, "A=A19\nB=ENC[AA==]\nA=plain\nA= ENC[AA==]\nbad line\n");
+    }
+}

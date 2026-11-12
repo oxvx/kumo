@@ -1,0 +1,5 @@
+path = "~/.config/example/.env"
+permissions = "0600"
+encryption = "values"
+syntax = "dotenv"
+secrets = ["API_TOKEN", "DB_PASSWORD", "EMPTY_SECRET"]

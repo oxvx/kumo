@@ -1,0 +1,3 @@
+path = "~/.gitconfig"
+permissions = "0600"
+encryption = "none"

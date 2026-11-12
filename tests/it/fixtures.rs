@@ -1,0 +1,155 @@
+//! Golden files for data format v1, under `tests/fixtures/v1/`, built from the synthetic contents
+//! below by [`generate_v1_fixtures`].
+//!
+//! Regenerate only while no real data repository exists:
+//! `rm -r tests/fixtures/v1 && cargo test --test it -- --ignored --exact fixtures::generate_v1_fixtures`.
+//! After real data exists, a format change gets a new `v2/` folder and `v1/` stays.
+
+use std::path::PathBuf;
+
+use kumo::crypto::kdf::KdfParams;
+use kumo::crypto::sealed::SealedKey;
+use kumo::crypto::{SecretString, StoreKeys};
+use kumo::data::codec;
+use kumo::data::entry::{Encryption, Entry, EntryId};
+use kumo::data::meta::Meta;
+use kumo::data::syntax::{Secrets, Syntax};
+
+const PASSPHRASE: &str = "kumo-fixture-passphrase";
+
+const VALUES_CONTENT: &[u8] = b"# Example service settings\n\
+\n\
+export API_TOKEN=tok_example_123\n\
+APP_NAME = example\n\
+DB_PASSWORD=\"pa ss\" # inline comment\r\n\
+API_TOKEN=tok_example_456\n\
+EMPTY_SECRET=\n\
+GREETING=\xec\x95\x88\xeb\x85\x95\n\
+DB_PASSWORD='single'";
+
+struct Fixture {
+    id: &'static str,
+    entry: Entry,
+    content: &'static [u8],
+}
+
+fn fixtures() -> [Fixture; 3] {
+    let entry = |path: &str, encryption| Entry {
+        path: path.parse().unwrap(),
+        permissions: "0600".parse().unwrap(),
+        encryption,
+    };
+    let secrets = ["API_TOKEN", "DB_PASSWORD", "EMPTY_SECRET"]
+        .iter()
+        .map(|&name| name.to_owned())
+        .collect();
+    [
+        Fixture {
+            id: "000000000001",
+            entry: entry("~/.gitconfig", Encryption::None),
+            content: b"[user]\n\tname = Example User\n\temail = user@example.com\n",
+        },
+        Fixture {
+            id: "000000000002",
+            entry: entry(
+                "~/.config/example/.env",
+                Encryption::Values(Secrets::parse(Syntax::Dotenv, secrets).unwrap()),
+            ),
+            content: VALUES_CONTENT,
+        },
+        Fixture {
+            id: "000000000003",
+            entry: entry("~/.ssh/keys/example", Encryption::File),
+            content: b"\0binary\xff\xfe\nkey material\0",
+        },
+    ]
+}
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1")
+}
+
+fn read(path: &str) -> Vec<u8> {
+    std::fs::read(root().join(path)).unwrap()
+}
+
+fn read_text(path: &str) -> String {
+    String::from_utf8(read(path)).unwrap()
+}
+
+fn sealed_key() -> SealedKey {
+    Meta::from_toml(&read_text("kumo.toml"))
+        .unwrap()
+        .sealed_key
+        .unwrap()
+}
+
+#[test]
+fn sealed_key_opens_only_with_its_passphrase() {
+    let sealed = sealed_key();
+    assert!(sealed.open(&SecretString::from(PASSPHRASE)).is_ok());
+    assert!(matches!(
+        sealed.open(&SecretString::from("wrong")),
+        Err(kumo::Error::WrongPassphrase)
+    ));
+}
+
+#[test]
+fn stored_files_decode_and_encode_byte_for_byte() {
+    let data_key = sealed_key().open(&SecretString::from(PASSPHRASE)).unwrap();
+    let keys = StoreKeys::derive(&data_key);
+    for fixture in fixtures() {
+        let id = fixture.id;
+        let entry = read_text(&format!("entries/{id}.toml"));
+        let stored = read(&format!("store/{id}"));
+        assert_eq!(Entry::from_toml(&entry).unwrap(), fixture.entry, "{id}");
+        assert_eq!(fixture.entry.to_toml().unwrap(), entry, "{id}");
+        let id: EntryId = id.parse().unwrap();
+        let encryption = &fixture.entry.encryption;
+        assert_eq!(
+            codec::decode(id, encryption, Some(&keys), &stored).unwrap(),
+            fixture.content,
+            "{id}"
+        );
+        assert_eq!(
+            codec::encode(id, encryption, Some(&keys), fixture.content).unwrap(),
+            stored,
+            "{id}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "writes tests/fixtures/v1"]
+fn generate_v1_fixtures() {
+    let root = root();
+    assert!(!root.exists(), "{} already exists", root.display());
+    for dir in ["entries", "store"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+
+    let params = KdfParams::new(8, 8, 1).unwrap();
+    let (sealed, data_key) = SealedKey::create(&SecretString::from(PASSPHRASE), params).unwrap();
+    let keys = StoreKeys::derive(&data_key);
+    let meta = Meta {
+        sealed_key: Some(sealed),
+    };
+    std::fs::write(root.join("kumo.toml"), meta.to_toml().unwrap()).unwrap();
+
+    for fixture in fixtures() {
+        let id = fixture.id;
+        let stored = codec::encode(
+            id.parse().unwrap(),
+            &fixture.entry.encryption,
+            Some(&keys),
+            fixture.content,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(format!("entries/{id}.toml")),
+            fixture.entry.to_toml().unwrap(),
+        )
+        .unwrap();
+        std::fs::write(root.join(format!("store/{id}")), stored).unwrap();
+    }
+}

@@ -1,0 +1,3 @@
+path = "~/.ssh/keys/example"
+permissions = "0600"
+encryption = "file"
