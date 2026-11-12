@@ -1,0 +1,497 @@
+//! Runs git commands on the data repository.
+//!
+//! Every command removes the variables that would point git at another repository, turns off
+//! terminal prompts, then applies `Env::git_env`. Commit signing and hooks are always off.
+
+pub(crate) mod parse;
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result};
+
+/// Variables listed by `git rev-parse --local-env-vars`.
+const LOCAL_ENV_VARS: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
+const FIXED_CONFIG: [&str; 4] = [
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+];
+
+/// A commit id: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CommitId(String);
+
+impl CommitId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CommitId {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let hex = s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if matches!(s.len(), 40 | 64) && hex {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(Error::InvalidCommitId(s.to_owned()))
+        }
+    }
+}
+
+impl TryFrom<String> for CommitId {
+    type Error = Error;
+
+    fn try_from(s: String) -> Result<Self> {
+        s.parse()
+    }
+}
+
+impl From<CommitId> for String {
+    fn from(id: CommitId) -> Self {
+        id.0
+    }
+}
+
+impl fmt::Display for CommitId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Result of a merge. Already up to date and fast-forward count as merged.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MergeOutcome {
+    Merged,
+    /// The merge stopped with conflicts and is still in progress.
+    Conflicted,
+}
+
+/// Commits on each side of `HEAD...<other>`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Divergence {
+    /// Commits only in `HEAD`.
+    pub ahead: u32,
+    /// Commits only in the other commit.
+    pub behind: u32,
+}
+
+/// One line of `git status --porcelain=v1`: the `XY` codes and the path.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StatusEntry {
+    pub index: u8,
+    pub worktree: u8,
+    pub path: String,
+}
+
+/// A git working tree whose `.git` directory is directly inside it.
+#[derive(Clone, Debug)]
+pub struct Git {
+    work_tree: PathBuf,
+    env: Vec<(OsString, OsString)>,
+}
+
+impl Git {
+    pub fn new(work_tree: &Path, env: &[(OsString, OsString)]) -> Self {
+        Self {
+            work_tree: work_tree.to_path_buf(),
+            env: env.to_vec(),
+        }
+    }
+
+    /// Clones `url` into `dest`, naming the remote `origin`. `dest` must be absolute.
+    pub fn clone_repo(url: &str, dest: &Path, env: &[(OsString, OsString)]) -> Result<Self> {
+        let parent = dest.parent().unwrap_or(dest);
+        let mut cmd = base_command(env);
+        cmd.arg("-C").arg(parent).args([
+            "clone",
+            "--quiet",
+            "--no-tags",
+            "--origin=origin",
+            "--no-recurse-submodules",
+            "--",
+            url,
+        ]);
+        let out = output(cmd.arg(dest))?;
+        if !out.status.success() {
+            return Err(failure("clone", &out));
+        }
+        Ok(Self::new(dest, env))
+    }
+
+    pub fn work_tree(&self) -> &Path {
+        &self.work_tree
+    }
+
+    /// `None` on a branch with no commits yet.
+    pub fn head(&self) -> Result<Option<CommitId>> {
+        self.verify_commit("HEAD")
+    }
+
+    /// The current branch, even before its first commit.
+    pub fn branch(&self) -> Result<String> {
+        let out = self.output(&["symbolic-ref", "-q", "HEAD"])?;
+        if !exit_status("symbolic-ref", &out)? {
+            return Err(Error::DetachedHead);
+        }
+        std::str::from_utf8(&out.stdout)
+            .ok()
+            .and_then(|s| s.strip_suffix('\n'))
+            .and_then(|s| s.strip_prefix("refs/heads/"))
+            .map(str::to_owned)
+            .ok_or(Error::GitOutput {
+                command: "symbolic-ref",
+            })
+    }
+
+    /// The last fetched commit of `origin/<current branch>`.
+    pub fn remote_head(&self) -> Result<Option<CommitId>> {
+        self.verify_commit(&format!("refs/remotes/origin/{}", self.branch()?))
+    }
+
+    pub fn contains(&self, id: &CommitId) -> Result<bool> {
+        Ok(self.verify_commit(id.as_str())?.is_some())
+    }
+
+    pub fn fetch(&self) -> Result<()> {
+        self.run("fetch", &["fetch", "--quiet", "--no-tags", "origin"])
+            .map(drop)
+    }
+
+    /// Stages additions, changes and deletions of `paths`.
+    pub fn stage(&self, paths: &[&str]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut args = vec!["add", "-A", "--"];
+        args.extend_from_slice(paths);
+        self.run("add", &args).map(drop)
+    }
+
+    /// Commits what is staged. `None` when nothing is staged.
+    pub fn commit(&self, message: &str) -> Result<Option<CommitId>> {
+        let staged = self.output(&["diff", "--cached", "--quiet"])?;
+        let nothing_staged = exit_status("diff", &staged)?;
+        if nothing_staged {
+            return Ok(None);
+        }
+        let args = [
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "--cleanup=whitespace",
+            "-m",
+            message,
+        ];
+        let out = self.output(&args)?;
+        if !out.status.success() {
+            if !self.has_identity()? {
+                return Err(Error::GitIdentityMissing);
+            }
+            return Err(failure("commit", &out));
+        }
+        self.head()?
+            .map(Some)
+            .ok_or(Error::GitOutput { command: "commit" })
+    }
+
+    /// Merges `id` into the current branch, committing with `message` unless it fast-forwards.
+    /// No merge may be in progress. A merge that cannot be committed for lack of an author is
+    /// aborted.
+    pub fn merge(&self, id: &CommitId, message: &str) -> Result<MergeOutcome> {
+        let args = [
+            "merge",
+            "--quiet",
+            "--no-edit",
+            "--ff",
+            "--no-squash",
+            "--no-log",
+            "--no-autostash",
+            "--no-verify",
+            "--no-verify-signatures",
+            "-m",
+            message,
+            id.as_str(),
+        ];
+        let out = self.output(&args)?;
+        if out.status.success() {
+            return Ok(MergeOutcome::Merged);
+        }
+        let in_progress = self.merge_in_progress()?;
+        if !self.has_identity()? {
+            if in_progress {
+                self.merge_abort()?;
+            }
+            return Err(Error::GitIdentityMissing);
+        }
+        if in_progress {
+            Ok(MergeOutcome::Conflicted)
+        } else {
+            Err(failure("merge", &out))
+        }
+    }
+
+    pub fn merge_in_progress(&self) -> Result<bool> {
+        Ok(self.verify_commit("MERGE_HEAD")?.is_some())
+    }
+
+    pub fn merge_abort(&self) -> Result<()> {
+        self.run("merge --abort", &["merge", "--abort"]).map(drop)
+    }
+
+    /// Pushes the current branch to `origin` and records it as the upstream.
+    pub fn push(&self) -> Result<()> {
+        let args = ["push", "--quiet", "--no-signed", "-u", "origin", "HEAD"];
+        self.run("push", &args).map(drop)
+    }
+
+    /// The bytes of `path` in commit `id`. `None` when the commit has no such path.
+    pub fn show_file(&self, id: &CommitId, path: &str) -> Result<Option<Vec<u8>>> {
+        if !self.contains(id)? {
+            return Err(Error::MissingCommit(id.to_string()));
+        }
+        let out = self.output(&["rev-parse", "-q", "--verify", &format!("{id}:{path}")])?;
+        if !exit_status("rev-parse", &out)? {
+            return Ok(None);
+        }
+        let object = std::str::from_utf8(&out.stdout).map_err(|_| Error::GitOutput {
+            command: "rev-parse",
+        })?;
+        self.run("cat-file", &["cat-file", "blob", object.trim_end()])
+            .map(Some)
+    }
+
+    /// Paths that differ between two commits.
+    pub fn changed_paths(&self, from: &CommitId, to: &CommitId) -> Result<Vec<String>> {
+        let args = [
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            from.as_str(),
+            to.as_str(),
+            "--",
+        ];
+        Ok(parse::nul_separated(&self.run("diff", &args)?))
+    }
+
+    pub fn status(&self) -> Result<Vec<StatusEntry>> {
+        let args = [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ];
+        parse::status_z(&self.run("status", &args)?).ok_or(Error::GitOutput { command: "status" })
+    }
+
+    /// How far `HEAD` and `other` have moved apart.
+    pub fn divergence(&self, other: &CommitId) -> Result<Divergence> {
+        let range = format!("HEAD...{other}");
+        let args = ["rev-list", "--left-right", "--count", range.as_str()];
+        parse::left_right_counts(&self.run("rev-list", &args)?).ok_or(Error::GitOutput {
+            command: "rev-list",
+        })
+    }
+
+    /// `None` when `rev` does not name a commit.
+    fn verify_commit(&self, rev: &str) -> Result<Option<CommitId>> {
+        let out = self.output(&["rev-parse", "-q", "--verify", &format!("{rev}^{{commit}}")])?;
+        if !exit_status("rev-parse", &out)? {
+            return Ok(None);
+        }
+        parse::commit_id_line(&out.stdout)
+            .map(Some)
+            .ok_or(Error::GitOutput {
+                command: "rev-parse",
+            })
+    }
+
+    /// Whether git has a committer name and email to commit with.
+    fn has_identity(&self) -> Result<bool> {
+        Ok(self
+            .output(&["var", "GIT_COMMITTER_IDENT"])?
+            .status
+            .success())
+    }
+
+    fn run(&self, name: &'static str, args: &[&str]) -> Result<Vec<u8>> {
+        let out = self.output(args)?;
+        if out.status.success() {
+            Ok(out.stdout)
+        } else {
+            Err(failure(name, &out))
+        }
+    }
+
+    fn output(&self, args: &[&str]) -> Result<Output> {
+        output(&mut self.command(args))
+    }
+
+    /// A command on exactly this repository; git does not search parent directories for one.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = base_command(&self.env);
+        cmd.arg("-C")
+            .arg(&self.work_tree)
+            .arg("--git-dir")
+            .arg(self.work_tree.join(".git"))
+            .arg("--work-tree")
+            .arg(&self.work_tree)
+            .args(args);
+        cmd
+    }
+}
+
+/// A git command with the fixed environment and configuration, before its arguments.
+fn base_command(env: &[(OsString, OsString)]) -> Command {
+    let mut cmd = Command::new("git");
+    for var in LOCAL_ENV_VARS {
+        cmd.env_remove(var);
+    }
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .args(FIXED_CONFIG)
+        .stdin(Stdio::null());
+    cmd
+}
+
+fn output(cmd: &mut Command) -> Result<Output> {
+    cmd.output().map_err(Error::GitSpawn)
+}
+
+/// `true` for exit 0, `false` for exit 1, an error for any other exit.
+fn exit_status(command: &'static str, out: &Output) -> Result<bool> {
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(failure(command, out)),
+    }
+}
+
+fn failure(command: &'static str, out: &Output) -> Error {
+    Error::Git {
+        command,
+        code: out.status.code(),
+        stderr: parse::sanitize_stderr(&out.stderr),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_id_rules() {
+        let sha1 = "0123456789abcdef0123456789abcdef01234567";
+        let sha256 = "a".repeat(64);
+        for ok in [sha1, sha256.as_str()] {
+            assert_eq!(ok.parse::<CommitId>().unwrap().as_str(), ok);
+        }
+        for bad in [
+            &sha1[..39],
+            &format!("{sha1}0"),
+            &sha256[..63],
+            &sha1.to_uppercase(),
+            &format!("{}g", &sha1[..39]),
+            "",
+        ] {
+            assert!(
+                matches!(bad.parse::<CommitId>(), Err(Error::InvalidCommitId(_))),
+                "{bad}"
+            );
+        }
+        let id: CommitId = sha1.parse().unwrap();
+        let json = serde_json::to_string(&id).unwrap();
+        assert_eq!(serde_json::from_str::<CommitId>(&json).unwrap(), id);
+    }
+
+    fn args(cmd: &Command) -> Vec<String> {
+        cmd.get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// The environment changes of `cmd`; `None` means the variable is removed.
+    fn envs(cmd: &Command) -> Vec<(String, Option<String>)> {
+        cmd.get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn commands_fix_the_environment_and_config() {
+        let env = [(OsString::from("GIT_CONFIG_COUNT"), OsString::from("2"))];
+        let cmd = base_command(&env);
+        assert_eq!(
+            args(&cmd),
+            [
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null"
+            ]
+        );
+        assert_eq!(cmd.get_current_dir(), None);
+        let envs = envs(&cmd);
+        for var in LOCAL_ENV_VARS.iter().filter(|&&v| v != "GIT_CONFIG_COUNT") {
+            assert!(envs.contains(&((*var).to_owned(), None)), "{var}");
+        }
+        for set in [("GIT_CONFIG_COUNT", "2"), ("GIT_TERMINAL_PROMPT", "0")] {
+            assert!(
+                envs.contains(&(set.0.to_owned(), Some(set.1.to_owned()))),
+                "{set:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn repository_commands_name_the_repository() {
+        let git = Git::new(Path::new("/r"), &[]);
+        let cmd = git.command(&["status"]);
+        assert_eq!(
+            args(&cmd)[4..],
+            [
+                "-C",
+                "/r",
+                "--git-dir",
+                "/r/.git",
+                "--work-tree",
+                "/r",
+                "status"
+            ]
+        );
+    }
+}

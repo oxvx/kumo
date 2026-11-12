@@ -103,6 +103,50 @@ pub enum Error {
         #[source]
         source: serde_json::Error,
     },
+
+    #[error("cannot run git; is it installed?")]
+    GitSpawn(#[source] std::io::Error),
+
+    /// `stderr` has already been through `git::parse::sanitize_stderr`.
+    #[error("git {command} failed ({}){}", exit_text(*code), detail_text(stderr))]
+    Git {
+        command: &'static str,
+        code: Option<i32>,
+        stderr: String,
+    },
+
+    #[error("unexpected output from git {command}")]
+    GitOutput { command: &'static str },
+
+    #[error("invalid commit id '{0}'")]
+    InvalidCommitId(String),
+
+    #[error(
+        "git does not know who you are; run: git config --global user.name \"Your Name\" \
+         and git config --global user.email \"you@example.com\""
+    )]
+    GitIdentityMissing,
+
+    #[error("the data repository is not on a branch")]
+    DetachedHead,
+
+    #[error("commit {0} is not in the data repository")]
+    MissingCommit(String),
+}
+
+fn exit_text(code: Option<i32>) -> String {
+    code.map_or_else(
+        || "killed by a signal".to_owned(),
+        |code| format!("exit {code}"),
+    )
+}
+
+fn detail_text(stderr: &str) -> String {
+    if stderr.is_empty() {
+        String::new()
+    } else {
+        format!(": {stderr}")
+    }
 }
 
 impl Error {

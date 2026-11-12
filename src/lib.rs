@@ -7,6 +7,7 @@ pub mod data;
 pub mod env;
 mod error;
 pub mod fs;
+pub mod git;
 pub mod state;
 
 pub use error::{Error, Result};
