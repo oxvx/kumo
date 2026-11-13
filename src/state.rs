@@ -42,6 +42,14 @@ impl State {
         atomic::write_private_in_existing_dir(path, self.to_json().as_bytes())
     }
 
+    /// Moves `base_commit` to `new`, the commit just made on top of `parent`, when the base was
+    /// `parent`. Any other base stays.
+    pub fn advance_base(&mut self, parent: Option<&CommitId>, new: CommitId) {
+        if self.base_commit.as_ref() == parent {
+            self.base_commit = Some(new);
+        }
+    }
+
     pub fn set_last_sync(&mut self, at: SystemTime) {
         self.last_sync = Some(at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
     }
@@ -96,6 +104,27 @@ mod tests {
             State::default().to_json(),
             "{\n  \"hashes\": {},\n  \"base_commit\": null,\n  \"last_sync\": null\n}\n"
         );
+    }
+
+    #[test]
+    fn base_advances_only_from_the_parent() {
+        let old: CommitId = COMMIT.parse().unwrap();
+        let other: CommitId = "1".repeat(40).parse().unwrap();
+        let new: CommitId = "2".repeat(40).parse().unwrap();
+        for (base, parent, expected) in [
+            (Some(&old), Some(&old), Some(&new)),
+            (Some(&other), Some(&old), Some(&other)),
+            (None, None, Some(&new)),
+            (None, Some(&old), None),
+            (Some(&old), None, Some(&old)),
+        ] {
+            let mut state = State {
+                base_commit: base.cloned(),
+                ..State::default()
+            };
+            state.advance_base(parent, new.clone());
+            assert_eq!(state.base_commit.as_ref(), expected, "{base:?} {parent:?}");
+        }
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! `kumo.toml`: the format version and the sealed data key.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::kdf::{KdfParams, Salt};
@@ -10,7 +12,7 @@ use crate::{Error, Result};
 /// The data format this build reads and writes.
 pub const FORMAT: i64 = 1;
 
-const FILE: &str = "kumo.toml";
+const FILE: &str = super::META_FILE;
 
 /// Reads `format` from any TOML text, without checking the other fields.
 pub fn read_format(text: &str) -> Result<i64> {
@@ -36,6 +38,19 @@ pub struct Meta {
 }
 
 impl Meta {
+    /// Reads and parses `kumo.toml` in the work tree `data_repo`.
+    pub fn load(data_repo: &Path) -> Result<Self> {
+        let path = data_repo.join(FILE);
+        let bytes = std::fs::read(&path).map_err(Error::io("read", &path))?;
+        Self::from_toml_bytes(&bytes)
+    }
+
+    /// [`Meta::from_toml`] on file contents, which must be UTF-8.
+    pub fn from_toml_bytes(bytes: &[u8]) -> Result<Self> {
+        let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidMeta("not UTF-8"))?;
+        Self::from_toml(text)
+    }
+
     pub fn from_toml(text: &str) -> Result<Self> {
         let table = parse_table(text)?;
         let format = format_of(&table)?;
@@ -166,6 +181,29 @@ mod tests {
             "{text}"
         );
         assert_eq!(Meta::from_toml(&text).unwrap(), meta);
+    }
+
+    #[test]
+    fn load_reads_kumo_toml_in_the_work_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            Meta::load(dir.path()),
+            Err(Error::Io { action: "read", .. })
+        ));
+        std::fs::write(dir.path().join("kumo.toml"), "format = 1\n").unwrap();
+        assert_eq!(Meta::load(dir.path()).unwrap(), Meta::default());
+    }
+
+    #[test]
+    fn from_toml_bytes_needs_utf8() {
+        assert_eq!(
+            Meta::from_toml_bytes(b"format = 1\n").unwrap(),
+            Meta::default()
+        );
+        assert!(matches!(
+            Meta::from_toml_bytes(b"format = 1\n# \xff\n"),
+            Err(Error::InvalidMeta("not UTF-8"))
+        ));
     }
 
     #[test]

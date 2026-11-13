@@ -49,13 +49,17 @@ pub struct Paths {
 
 impl Paths {
     pub fn new(home: &Path) -> Self {
-        let data_repo = home.join(DATA_REPO_NAME);
+        Self::of_repo(&home.join(DATA_REPO_NAME))
+    }
+
+    /// The same layout for a data repository at `data_repo`.
+    pub fn of_repo(data_repo: &Path) -> Self {
         let machine_dir = data_repo.join(".git").join("kumo");
         Self {
             config: machine_dir.join("config.toml"),
             state: machine_dir.join("state.json"),
             lock: machine_dir.join("lock"),
-            data_repo,
+            data_repo: data_repo.to_path_buf(),
             machine_dir,
         }
     }
@@ -86,5 +90,10 @@ mod tests {
         assert_eq!(paths.config, Path::new("/h/.kumo/.git/kumo/config.toml"));
         assert_eq!(paths.state, Path::new("/h/.kumo/.git/kumo/state.json"));
         assert_eq!(paths.lock, Path::new("/h/.kumo/.git/kumo/lock"));
+        assert_eq!(Paths::of_repo(Path::new("/h/.kumo")), paths);
+        assert_eq!(
+            Paths::of_repo(Path::new("/t/r")).lock,
+            Path::new("/t/r/.git/kumo/lock")
+        );
     }
 }

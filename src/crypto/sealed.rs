@@ -61,6 +61,10 @@ impl SealedKey {
         })
     }
 
+    pub fn key_id(&self) -> KeyId {
+        self.key_id
+    }
+
     /// Opens the sealed key. Fails with [`Error::WrongPassphrase`] for any wrong or tampered input.
     pub fn open(&self, passphrase: &SecretString) -> Result<DataKey> {
         let kek = derive_kek(passphrase, &self.params, &self.salt);
@@ -135,6 +139,7 @@ mod tests {
         let (a, key_a) = SealedKey::create(&pass("p"), test_params()).unwrap();
         let (b, key_b) = SealedKey::create(&pass("p"), test_params()).unwrap();
         assert_ne!(a.key_id, b.key_id);
+        assert_eq!(a.key_id(), a.key_id);
         assert_ne!(a.salt, b.salt);
         assert_ne!(a.nonce, b.nonce);
         assert_ne!(key_a.as_bytes(), key_b.as_bytes());
