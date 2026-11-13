@@ -10,7 +10,7 @@ use std::fmt;
 use std::fs::{DirBuilder, File};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -96,12 +96,65 @@ fn create_private_dir(dir: &Path) -> Result<()> {
     }
 }
 
+/// Whether anything, even a broken symlink, exists at `path`.
+pub fn exists_no_follow(path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(Error::io("inspect", path)(e)),
+    }
+}
+
 /// Reads a whole file. `None` when it does not exist.
 pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Error::io("read", path)(e)),
+    }
+}
+
+/// A new directory with mode 0700 that is deleted with everything in it when dropped, unless it has
+/// been renamed.
+#[derive(Debug)]
+#[must_use = "dropping a PendingDir deletes the directory"]
+pub struct PendingDir {
+    path: PathBuf,
+    kept: bool,
+}
+
+impl PendingDir {
+    /// Creates `<prefix><16 hex>` in `parent`.
+    pub fn create(parent: &Path, prefix: &str) -> Result<Self> {
+        let random = getrandom::u64().map_err(Error::Random)?;
+        let path = parent.join(format!("{prefix}{random:016x}"));
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(Error::io("create directory", &path))?;
+        let dir = Self { path, kept: false };
+        std::fs::set_permissions(&dir.path, std::fs::Permissions::from_mode(0o700))
+            .map_err(Error::io("set permissions on", &dir.path))?;
+        Ok(dir)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Renames the directory to `target` and keeps it. An empty directory at `target` is replaced.
+    pub fn rename_to(mut self, target: &Path) -> Result<()> {
+        std::fs::rename(&self.path, target).map_err(Error::io("rename", target))?;
+        self.kept = true;
+        sync_dir(parent(target))
+    }
+}
+
+impl Drop for PendingDir {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
     }
 }
 
@@ -178,6 +231,63 @@ mod tests {
         assert_eq!(file_mode(&existing.join("b/c")), 0o700);
 
         create_private_dirs(&existing.join("b/c")).unwrap();
+    }
+
+    #[test]
+    fn exists_no_follow_sees_broken_links() {
+        let root = tempfile::tempdir().unwrap();
+        let link = root.path().join("link");
+        assert!(!exists_no_follow(&link).unwrap());
+        std::os::unix::fs::symlink("missing", &link).unwrap();
+        assert!(exists_no_follow(&link).unwrap());
+        let file = root.path().join("file");
+        std::fs::write(&file, b"").unwrap();
+        assert!(matches!(
+            exists_no_follow(&file.join("below")),
+            Err(Error::Io { .. })
+        ));
+    }
+
+    #[test]
+    fn pending_dir_is_private_and_removed_unless_renamed() {
+        let root = tempfile::tempdir().unwrap();
+        let dropped = PendingDir::create(root.path(), ".p-").unwrap();
+        let name = dropped.path().file_name().unwrap().to_str().unwrap();
+        let hex = name.strip_prefix(".p-").unwrap();
+        assert!(
+            hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{name}"
+        );
+        assert_eq!(file_mode(dropped.path()), 0o700);
+        std::fs::write(dropped.path().join("inside"), b"x").unwrap();
+        let path = dropped.path().to_path_buf();
+        drop(dropped);
+        assert!(!path.exists());
+
+        let kept = PendingDir::create(root.path(), ".p-").unwrap();
+        std::fs::write(kept.path().join("inside"), b"x").unwrap();
+        let target = root.path().join("target");
+        kept.rename_to(&target).unwrap();
+        assert_eq!(std::fs::read(target.join("inside")).unwrap(), b"x");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn pending_dir_is_removed_when_the_rename_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let busy = root.path().join("busy");
+        std::fs::create_dir(&busy).unwrap();
+        std::fs::write(busy.join("inside"), b"").unwrap();
+        let dir = PendingDir::create(root.path(), ".p-").unwrap();
+        let path = dir.path().to_path_buf();
+        assert!(matches!(
+            dir.rename_to(&busy),
+            Err(Error::Io {
+                action: "rename",
+                ..
+            })
+        ));
+        assert!(!path.exists());
     }
 
     #[test]
