@@ -32,7 +32,9 @@ impl FromStr for HomePath {
     fn from_str(path: &str) -> Result<Self> {
         let reason = match path.strip_prefix("~/") {
             None => Some("must start with ~/"),
-            Some(rest) if rest.contains('\0') => Some("contains NUL"),
+            Some(rest) if rest.chars().any(char::is_control) => {
+                Some("contains a control character")
+            }
             Some(rest) if rest.split('/').any(|s| matches!(s, "" | "." | "..")) => {
                 Some("has an empty, '.' or '..' segment")
             }
@@ -103,6 +105,11 @@ mod tests {
             "~/..",
             "~/../x",
             "~/a\0b",
+            "~/a\nb",
+            "~/a\tb",
+            "~/a\u{1b}[31m",
+            "~/a\u{7f}",
+            "~/a\u{85}",
             "~/.kumo",
             "~/.kumo/x",
             "~/.KUMO/x",
@@ -113,6 +120,7 @@ mod tests {
         for (path, expected) in [
             ("~/.KUMO/x", "is inside the data repository"),
             ("~/a/../b", "has an empty, '.' or '..' segment"),
+            ("~/a\nb", "contains a control character"),
         ] {
             assert!(
                 matches!(
@@ -122,6 +130,14 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn errors_escape_control_characters() {
+        let err = "~/a\u{1b}[31m\n".parse::<HomePath>().unwrap_err();
+        let shown = err.to_string();
+        assert!(!shown.chars().any(char::is_control), "{shown:?}");
+        assert!(shown.contains(r"~/a\u{1b}[31m\n"), "{shown}");
     }
 
     #[test]
