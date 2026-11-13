@@ -1,6 +1,8 @@
 //! What every operation on the data repository shares: the run context, the session, the
 //! questions asked of the user and creating a data key.
 
+pub mod commit;
+
 use secrecy::ExposeSecret;
 
 use crate::config::{Config, MachineName};

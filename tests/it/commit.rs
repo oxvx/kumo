@@ -1,0 +1,97 @@
+use kumo::Error;
+use kumo::data::entry::{Encryption, Entry, EntryId};
+use kumo::state::State;
+use kumo::sync::commit::RepoWrite;
+
+use crate::support::started;
+
+fn id() -> EntryId {
+    "000000000001".parse().unwrap()
+}
+
+fn entry() -> Entry {
+    Entry {
+        path: "~/.zshrc".parse().unwrap(),
+        permissions: "0644".parse().unwrap(),
+        encryption: Encryption::File,
+    }
+}
+
+#[test]
+fn dropping_a_write_puts_the_repository_back() {
+    let (_remote, a, ctx) = started();
+    let mut tx = RepoWrite::begin(&ctx).unwrap();
+    tx.write_store(id(), b"stored").unwrap();
+    tx.write_entry(id(), &entry()).unwrap();
+    drop(tx);
+    assert_eq!(a.git().status().unwrap(), []);
+    assert!(!a.repo().join("store").exists());
+    assert!(!a.repo().join("entries").exists());
+}
+
+#[test]
+fn a_commit_has_the_trailer_and_advances_the_base() {
+    let (_remote, a, ctx) = started();
+    let parent = a.git().head().unwrap().unwrap();
+    let state = State::load(&ctx.paths().state).unwrap();
+
+    let mut tx = RepoWrite::begin(&ctx).unwrap();
+    tx.write_store(id(), b"stored").unwrap();
+    tx.write_entry(id(), &entry()).unwrap();
+    let commit = tx.commit("Add ~/.zshrc", state).unwrap();
+
+    assert_eq!(a.git().head().unwrap(), Some(commit.clone()));
+    assert_eq!(
+        a.run_git(&["log", "-1", "--format=%B"]).trim_end(),
+        "Add ~/.zshrc\n\nMachine: Test A"
+    );
+    assert_eq!(
+        a.git().changed_paths(&parent, &commit).unwrap(),
+        ["entries/000000000001.toml", "store/000000000001"]
+    );
+    assert_eq!(
+        State::load(&ctx.paths().state).unwrap().base_commit,
+        Some(commit)
+    );
+    assert_eq!(a.git().status().unwrap(), []);
+}
+
+#[test]
+fn an_empty_commit_is_an_error_and_saves_no_state() {
+    let (_remote, a, ctx) = started();
+    let head = a.git().head().unwrap();
+    let before = State::load(&ctx.paths().state).unwrap();
+    let tx = RepoWrite::begin(&ctx).unwrap();
+    assert!(matches!(
+        tx.commit("Nothing", State::default()),
+        Err(Error::NothingToCommit)
+    ));
+    assert_eq!(a.git().head().unwrap(), head);
+    assert_eq!(State::load(&ctx.paths().state).unwrap(), before);
+}
+
+#[test]
+fn begin_clears_what_a_killed_run_left() {
+    let (_remote, a, ctx) = started();
+    a.write("store/junk", b"x");
+    a.write(".kumo-0123456789abcdef.tmp", b"x");
+    a.write("kumo.toml", b"format = 1\n# changed\n");
+    drop(RepoWrite::begin(&ctx).unwrap());
+    assert_eq!(a.git().status().unwrap(), []);
+}
+
+#[test]
+fn begin_refuses_a_merge_in_progress_or_a_detached_head() {
+    let (_remote, a, ctx) = started();
+    let head = a.git().head().unwrap().unwrap();
+
+    std::fs::write(a.repo().join(".git/MERGE_HEAD"), format!("{head}\n")).unwrap();
+    assert!(matches!(
+        RepoWrite::begin(&ctx),
+        Err(Error::MergeInProgress)
+    ));
+    std::fs::remove_file(a.repo().join(".git/MERGE_HEAD")).unwrap();
+
+    a.run_git(&["checkout", "--quiet", "--detach"]);
+    assert!(matches!(RepoWrite::begin(&ctx), Err(Error::DetachedHead)));
+}

@@ -1,0 +1,249 @@
+use std::os::unix::fs::PermissionsExt;
+
+use kumo::Error;
+use kumo::config::Config;
+use kumo::state::State;
+use kumo::sync::Ctx;
+
+use crate::support::{Machine, Remote, test_kdf};
+
+/// Commits `files` on `main` of `remote` from a throwaway machine.
+fn seed(remote: &Remote, files: &[(&str, &[u8])]) {
+    let m = Machine::new("Seed");
+    let git = m.clone_remote(remote);
+    for (rel, bytes) in files {
+        m.write(rel, bytes);
+        git.stage(&[rel]).unwrap();
+    }
+    git.commit("Seed").unwrap().unwrap();
+    git.push().unwrap();
+}
+
+/// Asserts that a failed first run left nothing in the home directory.
+fn assert_nothing_left(m: &Machine) {
+    assert!(!m.repo().exists());
+    assert_eq!(m.leftover_init_dirs(), 0);
+}
+
+#[test]
+fn an_empty_remote_is_initialized_and_pushed() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let ctx = a.first_run(&remote);
+
+    let head = a.git().head().unwrap().unwrap();
+    assert_eq!(remote.branch_tip("main"), head);
+    assert_eq!(a.git().remote_head().unwrap(), Some(head.clone()));
+    assert_eq!(
+        a.run_git(&["log", "--format=%B"]).trim_end(),
+        "Initialize kumo\n\nMachine: Test A"
+    );
+    assert_eq!(
+        std::fs::read_to_string(a.repo().join("kumo.toml")).unwrap(),
+        "format = 1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(a.repo().join(".gitattributes")).unwrap(),
+        "store/* binary\n"
+    );
+    assert_eq!(a.git().status().unwrap(), []);
+
+    let state = State::load(&ctx.paths().state).unwrap();
+    assert_eq!(state.base_commit, Some(head));
+    assert!(state.hashes.is_empty());
+    let config = Config::load(&ctx.paths().config).unwrap().unwrap();
+    assert_eq!(config.machine.as_str(), "Test A");
+    assert_eq!(ctx.machine().as_str(), "Test A");
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&a.repo()), 0o700);
+    for file in [&ctx.paths().config, &ctx.paths().state] {
+        assert_eq!(mode(file), 0o600, "{}", file.display());
+    }
+    assert_eq!(a.leftover_init_dirs(), 0);
+}
+
+#[test]
+fn the_first_run_keeps_the_lock() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let ctx = a.first_run(&remote);
+    assert!(matches!(
+        Ctx::open(&a.env, test_kdf()),
+        Err(Error::Locked { .. })
+    ));
+    drop(ctx);
+    let ctx = a.reopen().unwrap();
+    assert_eq!(ctx.machine().as_str(), "Test A");
+}
+
+#[test]
+fn an_existing_data_repository_is_used_as_it_is() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    drop(a.first_run(&remote));
+    let b = Machine::new("Test B");
+    let ctx = b.first_run(&remote);
+    assert_eq!(b.git().head().unwrap(), a.git().head().unwrap());
+    assert_eq!(State::load(&ctx.paths().state).unwrap(), State::default());
+    assert_eq!(ctx.machine().as_str(), "Test B");
+
+    let bare = Remote::new();
+    seed(&bare, &[("kumo.toml", b"format = 1\n")]);
+    let c = Machine::new("Test C");
+    drop(c.first_run(&bare));
+    assert!(!c.repo().join(".gitattributes").exists());
+    assert_eq!(c.git().head().unwrap(), Some(bare.branch_tip("main")));
+}
+
+#[test]
+fn remotes_that_are_not_data_repositories_are_refused() {
+    let other_project = Remote::new();
+    seed(&other_project, &[("README", b"hello\n")]);
+    let newer = Remote::new();
+    seed(&newer, &[("kumo.toml", b"format = 99\n")]);
+    let unknown = Remote::new();
+    seed(&unknown, &[("kumo.toml", b"format = 1\nextra = 1\n")]);
+    let directory = Remote::new();
+    seed(&directory, &[("kumo.toml/x", b"format = 1\n")]);
+
+    let m = Machine::new("Test A");
+    for remote in [&other_project, &directory] {
+        assert!(matches!(m.try_first_run(remote), Err(Error::NotADataRepo)));
+        assert_nothing_left(&m);
+    }
+    assert!(matches!(
+        m.try_first_run(&newer),
+        Err(Error::UnsupportedFormat { found: 99 })
+    ));
+    assert_nothing_left(&m);
+    assert!(matches!(
+        m.try_first_run(&unknown),
+        Err(Error::Parse { .. })
+    ));
+    assert_nothing_left(&m);
+}
+
+#[test]
+fn an_empty_default_branch_beside_other_branches_is_refused() {
+    let remote = Remote::new();
+    let seed = Machine::new("Seed");
+    let git = seed.clone_remote(&remote);
+    seed.write("kumo.toml", b"format = 1\n");
+    git.stage(&["kumo.toml"]).unwrap();
+    git.commit("Seed").unwrap();
+    seed.run_git(&["push", "--quiet", "origin", "HEAD:refs/heads/other"]);
+
+    let m = Machine::new("Test A");
+    assert!(matches!(m.try_first_run(&remote), Err(Error::NotADataRepo)));
+    assert_nothing_left(&m);
+}
+
+#[test]
+fn a_detached_remote_head_is_refused() {
+    let remote = Remote::new();
+    seed(&remote, &[("kumo.toml", b"format = 1\n")]);
+    let first = remote.branch_tip("main");
+    seed(&remote, &[("kumo.toml", b"format = 1\n# second\n")]);
+    remote.run_git(&["update-ref", "--no-deref", "HEAD", first.as_str()]);
+
+    let m = Machine::new("Test A");
+    assert!(matches!(m.try_first_run(&remote), Err(Error::DetachedHead)));
+    assert_nothing_left(&m);
+}
+
+#[test]
+fn a_rejected_push_leaves_nothing() {
+    let remote = Remote::new();
+    remote.reject_pushes();
+    let m = Machine::new("Test A");
+    assert!(matches!(
+        m.try_first_run(&remote),
+        Err(Error::Git {
+            command: "push",
+            ..
+        })
+    ));
+    assert_nothing_left(&m);
+    assert_eq!(remote.run_git(&["for-each-ref"]), "");
+}
+
+#[test]
+fn a_missing_author_leaves_nothing() {
+    let remote = Remote::new();
+    let m = Machine::without_identity("Test A");
+    assert!(matches!(
+        m.try_first_run(&remote),
+        Err(Error::GitIdentityMissing)
+    ));
+    assert_nothing_left(&m);
+}
+
+#[test]
+fn an_existing_data_repository_directory_is_never_replaced() {
+    let remote = Remote::new();
+    let m = Machine::new("Test A");
+    std::fs::create_dir(m.repo()).unwrap();
+    assert!(matches!(
+        m.try_first_run(&remote),
+        Err(Error::DataRepoExists { .. })
+    ));
+    assert!(m.repo().is_dir());
+    assert_eq!(std::fs::read_dir(m.repo()).unwrap().count(), 0);
+    assert_eq!(m.leftover_init_dirs(), 0);
+}
+
+#[test]
+fn a_bad_url_leaves_nothing() {
+    let m = Machine::new("Test A");
+    let missing = m.home().join("missing.git");
+    let Err(err) = kumo::ops::init::first_run(
+        &m.env,
+        test_kdf(),
+        missing.to_str().unwrap(),
+        "Test A".parse().unwrap(),
+    ) else {
+        panic!("the first run succeeded");
+    };
+    assert!(
+        matches!(
+            err,
+            Error::Git {
+                command: "clone",
+                ..
+            }
+        ),
+        "{err}"
+    );
+    assert_nothing_left(&m);
+}
+
+#[test]
+fn open_never_creates_the_data_repository() {
+    let m = Machine::new("Test A");
+    assert!(matches!(
+        Ctx::open(&m.env, test_kdf()),
+        Err(Error::Io {
+            action: "create directory",
+            ..
+        })
+    ));
+    assert!(!m.repo().exists());
+}
+
+#[test]
+fn open_needs_a_machine_name_and_a_supported_format() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let paths = a.first_run(&remote).paths().clone();
+
+    std::fs::write(a.repo().join("kumo.toml"), "format = 99\n").unwrap();
+    assert!(matches!(
+        a.reopen(),
+        Err(Error::UnsupportedFormat { found: 99 })
+    ));
+    std::fs::write(a.repo().join("kumo.toml"), "format = 1\n").unwrap();
+
+    std::fs::remove_file(&paths.config).unwrap();
+    assert!(matches!(a.reopen(), Err(Error::MachineNotSet)));
+}

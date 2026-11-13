@@ -3,15 +3,17 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use kumo::crypto::SecretString;
 use kumo::crypto::kdf::KdfParams;
 use kumo::env::{Clock, Env};
 use kumo::git::{CommitId, Git};
-use kumo::sync::Prompts;
+use kumo::ops::init::first_run;
+use kumo::sync::{Ctx, Prompts};
 use tempfile::TempDir;
 
 /// Scrypt parameters far below the production minimum.
@@ -179,28 +181,120 @@ impl Remote {
     /// The commit `branch` points to.
     pub fn branch_tip(&self, branch: &str) -> CommitId {
         let rev = format!("refs/heads/{branch}");
-        let out = run_git(&self.path, &self.env, &["rev-parse", "--verify", &rev]);
-        String::from_utf8(out).unwrap().trim_end().parse().unwrap()
+        self.run_git(&["rev-parse", "--verify", &rev])
+            .trim_end()
+            .parse()
+            .unwrap()
     }
+
+    /// Runs git in the bare repository for setup or inspection.
+    pub fn run_git(&self, args: &[&str]) -> String {
+        String::from_utf8(run_git(&self.path, &self.env, args)).unwrap()
+    }
+
+    /// Makes the remote refuse every push.
+    pub fn reject_pushes(&self) {
+        let hook = self.path.join("hooks/pre-receive");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// Machine "Test A" after its first run against a new remote. Bind the remote to a name, not `_`,
+/// so that it is not deleted.
+pub fn started() -> (Remote, Machine, Ctx) {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let ctx = a.first_run(&remote);
+    (remote, a, ctx)
 }
 
 /// One machine: its own HOME, a fixed clock and an isolated git environment.
 pub struct Machine {
     home: TempDir,
+    name: String,
     pub env: Env,
 }
 
 impl Machine {
-    /// A machine whose git author is `name`.
+    /// A machine named `name` whose git author is `name`.
     pub fn new(name: &str) -> Self {
         let email = format!("{}@example.com", name.replace(' ', ".").to_lowercase());
+        Self::build(name, Some(&email))
+    }
+
+    /// A machine named `name` whose git has no author configured. Panics when the test process
+    /// sets an author through the environment, which would override that.
+    pub fn without_identity(name: &str) -> Self {
+        for var in [
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL",
+        ] {
+            assert!(
+                std::env::var_os(var).is_none(),
+                "unset {var} to run the tests that need a missing git author"
+            );
+        }
+        Self::build(name, None)
+    }
+
+    fn build(name: &str, email: Option<&str>) -> Self {
         let home = tempfile::tempdir().unwrap();
         let env = Env {
             home: home.path().to_path_buf(),
             clock: Clock::Fixed(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
-            git_env: git_env(home.path(), Some((name, &email))),
+            git_env: git_env(home.path(), email.map(|email| (name, email))),
         };
-        Self { home, env }
+        Self {
+            home,
+            name: name.to_owned(),
+            env,
+        }
+    }
+
+    /// [`first_run`] against `remote` with this machine's name and [`test_kdf`].
+    pub fn try_first_run(&self, remote: &Remote) -> kumo::Result<Ctx> {
+        first_run(
+            &self.env,
+            test_kdf(),
+            remote.url(),
+            self.name.parse().unwrap(),
+        )
+    }
+
+    pub fn first_run(&self, remote: &Remote) -> Ctx {
+        self.try_first_run(remote).unwrap()
+    }
+
+    /// How many `.kumo-init-*` items are in the home directory.
+    pub fn leftover_init_dirs(&self) -> usize {
+        std::fs::read_dir(self.home())
+            .unwrap()
+            .filter(|item| {
+                item.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".kumo-init-")
+            })
+            .count()
+    }
+
+    /// [`Ctx::open`] on this machine. A lock that another test's git child process briefly
+    /// inherited is waited for, up to two seconds.
+    pub fn reopen(&self) -> kumo::Result<Ctx> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match Ctx::open(&self.env, test_kdf()) {
+                Err(kumo::Error::Locked { .. }) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                result => return result,
+            }
+        }
     }
 
     pub fn home(&self) -> &Path {

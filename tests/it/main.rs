@@ -1,7 +1,9 @@
 mod cli;
 mod codec;
+mod commit;
 mod fixtures;
 mod git;
+mod init;
 mod local;
 mod session;
 mod support;

@@ -8,6 +8,7 @@ pub mod env;
 mod error;
 pub mod fs;
 pub mod git;
+pub mod ops;
 pub mod state;
 pub mod sync;
 
