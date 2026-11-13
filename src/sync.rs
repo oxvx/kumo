@@ -113,6 +113,12 @@ impl Session {
         }
         Ok(self.keys.as_ref().map(|(_, keys)| keys))
     }
+
+    /// Remembers the store keys of a data key created in this run. `keys` must be derived from the
+    /// data key `key_id` names.
+    pub(crate) fn set_store_keys(&mut self, key_id: KeyId, keys: StoreKeys) {
+        self.keys = Some((key_id, keys));
+    }
 }
 
 fn ask_passphrase(sealed: &SealedKey, prompts: &mut dyn Prompts) -> Result<Option<StoreKeys>> {

@@ -319,6 +319,14 @@ impl Machine {
         Git::clone_repo(remote.url(), &self.repo(), &self.env.git_env).unwrap()
     }
 
+    /// Writes a file in the home directory with mode `mode`.
+    pub fn write_home(&self, rel: &str, bytes: &[u8], mode: u32) {
+        let path = self.home().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
     /// Writes a file in the data repository's work tree.
     pub fn write(&self, rel: &str, bytes: &[u8]) {
         let path = self.repo().join(rel);
