@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 
 use kumo::Error;
+use kumo::data::KUMO_PATHS;
 use kumo::git::{CommitId, Divergence, Git, MergeOutcome};
 
 use crate::support::{Machine, Remote, run_git};
@@ -120,6 +121,7 @@ fn show_file_returns_the_exact_bytes_of_any_commit() {
         Some(b"new".to_vec())
     );
     assert_eq!(git.show_file(&new, "store/missing").unwrap(), None);
+    assert_eq!(git.show_file(&new, "store").unwrap(), None);
 }
 
 #[test]
@@ -367,6 +369,116 @@ fn repository_settings_cannot_sign_hook_or_change_merges() {
         MergeOutcome::Merged
     );
     p.a_git.push().unwrap();
+}
+
+fn read(m: &Machine, rel: &str) -> Vec<u8> {
+    std::fs::read(m.repo().join(rel)).unwrap()
+}
+
+#[test]
+fn restore_to_head_works_before_the_first_commit() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    a.write("kumo.toml", b"x");
+    a.write("store/junk", b"x");
+    git.stage(&["kumo.toml"]).unwrap();
+
+    git.restore_to_head(&KUMO_PATHS, &[]).unwrap();
+    assert_eq!(git.status().unwrap(), []);
+    assert!(!a.repo().join("kumo.toml").exists());
+    assert!(!a.repo().join("store").exists());
+}
+
+#[test]
+fn restore_to_head_restores_kumo_paths_and_unstages_the_rest() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    a.write("kumo.toml", b"1\n");
+    a.write("entries/a.toml", b"a\n");
+    a.write("entries/b.toml", b"b\n");
+    git.stage(&["kumo.toml", "entries"]).unwrap();
+    git.commit("First").unwrap();
+
+    a.write("kumo.toml", b"changed\n");
+    std::fs::remove_file(a.repo().join("entries/a.toml")).unwrap();
+    std::fs::remove_file(a.repo().join("entries/b.toml")).unwrap();
+    std::os::unix::fs::symlink("/nonexistent", a.repo().join("entries/b.toml")).unwrap();
+    a.write("entries/new.toml", b"new\n");
+    a.write("store/junk", b"x");
+    a.write(".kumo-0123456789abcdef.tmp", b"x");
+    a.write("README", b"mine\n");
+    git.stage(&["README", "entries/new.toml"]).unwrap();
+
+    git.restore_to_head(&KUMO_PATHS, &[":(glob).kumo-*.tmp"])
+        .unwrap();
+    assert_eq!(read(&a, "kumo.toml"), b"1\n");
+    assert_eq!(read(&a, "entries/a.toml"), b"a\n");
+    let b = a.repo().join("entries/b.toml");
+    assert!(std::fs::symlink_metadata(&b).unwrap().is_file());
+    assert_eq!(read(&a, "entries/b.toml"), b"b\n");
+    for gone in ["entries/new.toml", "store", ".kumo-0123456789abcdef.tmp"] {
+        assert!(!a.repo().join(gone).exists(), "{gone}");
+    }
+    assert_eq!(read(&a, "README"), b"mine\n");
+    let status = git.status().unwrap();
+    assert_eq!(status.len(), 1);
+    assert_eq!(
+        (status[0].index, status[0].worktree, status[0].path.as_str()),
+        (b'?', b'?', "README")
+    );
+}
+
+#[test]
+fn restore_to_head_with_no_paths_deletes_nothing() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    a.write("untracked", b"x");
+    git.stage(&["untracked"]).unwrap();
+    git.restore_to_head(&[], &[]).unwrap();
+    assert_eq!(read(&a, "untracked"), b"x");
+    assert_eq!(git.status().unwrap().len(), 1);
+}
+
+#[test]
+fn has_remote_branches_after_a_push() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let a_git = a.clone_remote(&remote);
+    assert!(!a_git.has_remote_branches().unwrap());
+    commit_file(&a, &a_git, "a", b"1\n", "First");
+    a_git.push().unwrap();
+    let b = Machine::new("Test B");
+    assert!(b.clone_remote(&remote).has_remote_branches().unwrap());
+}
+
+#[test]
+fn committed_symlinks_are_checked_out_as_files() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let a_git = a.clone_remote(&remote);
+    std::os::unix::fs::symlink("/nonexistent", a.repo().join("entries")).unwrap();
+    a.run_git(&["add", "entries"]);
+    a.run_git(&["commit", "--quiet", "-m", "Link"]);
+    a_git.push().unwrap();
+
+    let b = Machine::new("Test B");
+    b.clone_remote(&remote);
+    let entries = b.repo().join("entries");
+    assert!(std::fs::symlink_metadata(&entries).unwrap().is_file());
+    assert_eq!(std::fs::read(entries).unwrap(), b"/nonexistent");
+}
+
+#[test]
+fn ignored_paths_are_still_staged() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    commit_file(&a, &git, ".gitignore", b"store/\n", "Ignore");
+    let id = commit_file(&a, &git, "store/x", b"x", "Store");
+    assert_eq!(git.show_file(&id, "store/x").unwrap(), Some(b"x".to_vec()));
 }
 
 #[test]

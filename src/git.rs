@@ -1,7 +1,9 @@
 //! Runs git commands on the data repository.
 //!
-//! Every command removes the variables that would point git at another repository, turns off
-//! terminal prompts, then applies `Env::git_env`. Commit signing and hooks are always off.
+//! Every command removes the variables that would point git at another repository or change how
+//! pathspecs match, turns off terminal prompts, then applies `Env::git_env`. It also turns off
+//! commit signing, hooks, the filesystem monitor, `core.autocrlf` and the global attributes file,
+//! and checks symlinks out as plain files.
 
 pub(crate) mod parse;
 
@@ -34,11 +36,28 @@ const LOCAL_ENV_VARS: [&str; 15] = [
     "GIT_COMMON_DIR",
 ];
 
-const FIXED_CONFIG: [&str; 4] = [
+/// Variables that change how every pathspec matches.
+const PATHSPEC_ENV_VARS: [&str; 4] = [
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+];
+
+/// `core.fsmonitor` is empty rather than `false`: git before 2.36 reads the value as a hook path.
+const FIXED_CONFIG: [&str; 12] = [
     "-c",
     "commit.gpgsign=false",
     "-c",
     "core.hooksPath=/dev/null",
+    "-c",
+    "core.symlinks=false",
+    "-c",
+    "core.fsmonitor=",
+    "-c",
+    "core.attributesFile=/dev/null",
+    "-c",
+    "core.autocrlf=false",
 ];
 
 /// A commit id: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
@@ -184,14 +203,53 @@ impl Git {
             .map(drop)
     }
 
-    /// Stages additions, changes and deletions of `paths`.
+    /// Stages additions, changes and deletions of `paths`, even ignored ones.
     pub fn stage(&self, paths: &[&str]) -> Result<()> {
         if paths.is_empty() {
             return Ok(());
         }
-        let mut args = vec!["add", "-A", "--"];
+        let mut args = vec!["add", "-A", "-f", "--"];
         args.extend_from_slice(paths);
         self.run("add", &args).map(drop)
+    }
+
+    /// Unstages everything and makes `paths` match `HEAD`. Untracked and ignored files under
+    /// `paths` and the pathspecs `extra_clean` are deleted; the rest of the work tree is left as it
+    /// is.
+    pub fn restore_to_head(&self, paths: &[&str], extra_clean: &[&str]) -> Result<()> {
+        self.run("reset", &["reset", "-q"])?;
+        if !(paths.is_empty() && extra_clean.is_empty()) {
+            let mut clean = vec!["clean", "-f", "-f", "-d", "-x", "-q", "--"];
+            clean.extend_from_slice(paths);
+            clean.extend_from_slice(extra_clean);
+            self.run("clean", &clean)?;
+        }
+        let mut tracked = Vec::new();
+        for &path in paths {
+            if !self
+                .run("ls-files", &["ls-files", "-z", "--", path])?
+                .is_empty()
+            {
+                tracked.push(path);
+            }
+        }
+        if tracked.is_empty() {
+            return Ok(());
+        }
+        let mut checkout = vec!["checkout", "-q", "HEAD", "--"];
+        checkout.extend(tracked);
+        self.run("checkout", &checkout).map(drop)
+    }
+
+    /// Whether any remote-tracking branch of `origin` exists.
+    pub fn has_remote_branches(&self) -> Result<bool> {
+        let args = [
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            "refs/remotes/origin/",
+        ];
+        Ok(!self.run("for-each-ref", &args)?.is_empty())
     }
 
     /// Commits what is staged. `None` when nothing is staged.
@@ -271,20 +329,34 @@ impl Git {
         self.run("push", &args).map(drop)
     }
 
-    /// The bytes of `path` in commit `id`. `None` when the commit has no such path.
+    /// The bytes of `path` in commit `id`. `None` when the commit has no such file, including when
+    /// `path` is a directory there.
     pub fn show_file(&self, id: &CommitId, path: &str) -> Result<Option<Vec<u8>>> {
         if !self.contains(id)? {
             return Err(Error::MissingCommit(id.to_string()));
         }
-        let out = self.output(&["rev-parse", "-q", "--verify", &format!("{id}:{path}")])?;
+        let Some(object) = self.verify_object(&format!("{id}:{path}"))? else {
+            return Ok(None);
+        };
+        let Some(blob) = self.verify_object(&format!("{object}^{{blob}}"))? else {
+            return Ok(None);
+        };
+        self.run("cat-file", &["cat-file", "blob", &blob]).map(Some)
+    }
+
+    /// The object id `rev` names. `None` when it names nothing.
+    fn verify_object(&self, rev: &str) -> Result<Option<String>> {
+        let out = self.output(&["rev-parse", "-q", "--verify", rev])?;
         if !exit_status("rev-parse", &out)? {
             return Ok(None);
         }
-        let object = std::str::from_utf8(&out.stdout).map_err(|_| Error::GitOutput {
-            command: "rev-parse",
-        })?;
-        self.run("cat-file", &["cat-file", "blob", object.trim_end()])
-            .map(Some)
+        std::str::from_utf8(&out.stdout)
+            .ok()
+            .and_then(|s| s.strip_suffix('\n'))
+            .map(|s| Some(s.to_owned()))
+            .ok_or(Error::GitOutput {
+                command: "rev-parse",
+            })
     }
 
     /// Paths that differ between two commits.
@@ -373,7 +445,7 @@ impl Git {
 /// A git command with the fixed environment and configuration, before its arguments.
 fn base_command(env: &[(OsString, OsString)]) -> Command {
     let mut cmd = Command::new("git");
-    for var in LOCAL_ENV_VARS {
+    for var in LOCAL_ENV_VARS.iter().chain(&PATHSPEC_ENV_VARS) {
         cmd.env_remove(var);
     }
     cmd.env("GIT_TERMINAL_PROMPT", "0")
@@ -461,12 +533,21 @@ mod tests {
                 "-c",
                 "commit.gpgsign=false",
                 "-c",
-                "core.hooksPath=/dev/null"
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.symlinks=false",
+                "-c",
+                "core.fsmonitor=",
+                "-c",
+                "core.attributesFile=/dev/null",
+                "-c",
+                "core.autocrlf=false",
             ]
         );
         assert_eq!(cmd.get_current_dir(), None);
         let envs = envs(&cmd);
-        for var in LOCAL_ENV_VARS.iter().filter(|&&v| v != "GIT_CONFIG_COUNT") {
+        let removed = LOCAL_ENV_VARS.iter().chain(&PATHSPEC_ENV_VARS);
+        for var in removed.filter(|&&v| v != "GIT_CONFIG_COUNT") {
             assert!(envs.contains(&((*var).to_owned(), None)), "{var}");
         }
         for set in [("GIT_CONFIG_COUNT", "2"), ("GIT_TERMINAL_PROMPT", "0")] {
@@ -482,7 +563,7 @@ mod tests {
         let git = Git::new(Path::new("/r"), &[]);
         let cmd = git.command(&["status"]);
         assert_eq!(
-            args(&cmd)[4..],
+            args(&cmd)[FIXED_CONFIG.len()..],
             [
                 "-C",
                 "/r",
