@@ -1,0 +1,119 @@
+use kumo::Error;
+use kumo::crypto::sealed::SealedKey;
+use kumo::crypto::{SecretString, StoreKeys};
+use kumo::data::codec;
+use kumo::data::entry::{Encryption, EntryId};
+use kumo::sync::{Session, new_sealed_key};
+
+use crate::support::{Answer, ScriptedPrompts, test_kdf};
+
+fn sealed(passphrase: &str) -> SealedKey {
+    SealedKey::create(&SecretString::from(passphrase), test_kdf())
+        .unwrap()
+        .0
+}
+
+fn first(reply: &'static str) -> Answer {
+    Answer::Passphrase {
+        retry: false,
+        reply: Some(reply),
+    }
+}
+
+fn again(reply: &'static str) -> Answer {
+    Answer::Passphrase {
+        retry: true,
+        reply: Some(reply),
+    }
+}
+
+/// Whether `keys` decrypt what the keys behind `sealed` and `passphrase` encrypt.
+fn same_keys(keys: &StoreKeys, sealed: &SealedKey, passphrase: &str) -> bool {
+    let id: EntryId = "000000000001".parse().unwrap();
+    let expected = StoreKeys::derive(&sealed.open(&SecretString::from(passphrase)).unwrap());
+    let stored = codec::encode(id, &Encryption::File, Some(&expected), b"x").unwrap();
+    codec::decode(id, &Encryption::File, Some(keys), &stored).is_ok_and(|plain| plain == b"x")
+}
+
+#[test]
+fn asks_once_and_reuses_the_keys() {
+    let key = sealed("right");
+    let mut session = Session::default();
+    let mut prompts = ScriptedPrompts::new([first("right")]);
+    let keys = session.store_keys(&key, &mut prompts).unwrap().unwrap();
+    assert!(same_keys(keys, &key, "right"));
+    assert!(
+        session
+            .store_keys(&key, &mut ScriptedPrompts::new([]))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn another_data_key_is_asked_for_again() {
+    let mut session = Session::default();
+    let a = sealed("a");
+    let b = sealed("b");
+    session
+        .store_keys(&a, &mut ScriptedPrompts::new([first("a")]))
+        .unwrap();
+    let keys = session
+        .store_keys(&b, &mut ScriptedPrompts::new([first("b")]))
+        .unwrap()
+        .unwrap();
+    assert!(same_keys(keys, &b, "b"));
+}
+
+#[test]
+fn wrong_passphrases_are_asked_again_up_to_three_times() {
+    let key = sealed("right");
+    let mut session = Session::default();
+    let mut prompts = ScriptedPrompts::new([first("x"), again("y"), again("right")]);
+    assert!(session.store_keys(&key, &mut prompts).unwrap().is_some());
+
+    let mut session = Session::default();
+    let mut prompts = ScriptedPrompts::new([first("x"), again("y"), again("z")]);
+    assert!(matches!(
+        session.store_keys(&key, &mut prompts),
+        Err(Error::WrongPassphrase)
+    ));
+}
+
+#[test]
+fn cancelling_is_not_an_error() {
+    let key = sealed("right");
+    for script in [
+        vec![Answer::Passphrase {
+            retry: false,
+            reply: None,
+        }],
+        vec![
+            first("x"),
+            Answer::Passphrase {
+                retry: true,
+                reply: None,
+            },
+        ],
+    ] {
+        let mut session = Session::default();
+        let mut prompts = ScriptedPrompts::new(script);
+        assert!(session.store_keys(&key, &mut prompts).unwrap().is_none());
+    }
+}
+
+#[test]
+fn new_sealed_key_uses_the_new_passphrase() {
+    let mut prompts = ScriptedPrompts::new([Answer::NewPassphrase(Some("new"))]);
+    let (key, keys) = new_sealed_key(test_kdf(), &mut prompts).unwrap().unwrap();
+    assert!(same_keys(&keys, &key, "new"));
+
+    let mut prompts = ScriptedPrompts::new([Answer::NewPassphrase(None)]);
+    assert!(new_sealed_key(test_kdf(), &mut prompts).unwrap().is_none());
+
+    let mut prompts = ScriptedPrompts::new([Answer::NewPassphrase(Some(""))]);
+    assert!(matches!(
+        new_sealed_key(test_kdf(), &mut prompts),
+        Err(Error::EmptyPassphrase)
+    ));
+}

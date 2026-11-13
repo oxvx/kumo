@@ -1,14 +1,86 @@
 //! Machines and remotes for integration tests. Everything lives in temporary directories, and
 //! git never reads the developer's configuration.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+use kumo::crypto::SecretString;
+use kumo::crypto::kdf::KdfParams;
 use kumo::env::{Clock, Env};
 use kumo::git::{CommitId, Git};
+use kumo::sync::Prompts;
 use tempfile::TempDir;
+
+/// Scrypt parameters far below the production minimum.
+pub fn test_kdf() -> KdfParams {
+    KdfParams::new(4, 8, 1).unwrap()
+}
+
+/// One expected question and its answer. A `None` reply cancels.
+pub enum Answer {
+    Passphrase {
+        retry: bool,
+        reply: Option<&'static str>,
+    },
+    NewPassphrase(Option<&'static str>),
+}
+
+/// Answers questions from a script. Panics on a question that is not the next one in the script,
+/// and when dropped with answers left over.
+pub struct ScriptedPrompts {
+    answers: VecDeque<Answer>,
+}
+
+impl ScriptedPrompts {
+    pub fn new(answers: impl IntoIterator<Item = Answer>) -> Self {
+        Self {
+            answers: answers.into_iter().collect(),
+        }
+    }
+
+    fn next(&mut self, question: &str) -> Answer {
+        self.answers
+            .pop_front()
+            .unwrap_or_else(|| panic!("unexpected question: {question}"))
+    }
+}
+
+impl Prompts for ScriptedPrompts {
+    fn passphrase(&mut self, retry: bool) -> Option<SecretString> {
+        match self.next("passphrase") {
+            Answer::Passphrase {
+                retry: expected,
+                reply,
+            } => {
+                assert_eq!(retry, expected, "retry flag of the passphrase question");
+                reply.map(SecretString::from)
+            }
+            Answer::NewPassphrase(_) => panic!("asked for the passphrase, not a new one"),
+        }
+    }
+
+    fn new_passphrase(&mut self) -> Option<SecretString> {
+        match self.next("new passphrase") {
+            Answer::NewPassphrase(reply) => reply.map(SecretString::from),
+            Answer::Passphrase { .. } => panic!("asked for a new passphrase, not the passphrase"),
+        }
+    }
+}
+
+impl Drop for ScriptedPrompts {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            assert!(
+                self.answers.is_empty(),
+                "{} scripted answers were not asked for",
+                self.answers.len()
+            );
+        }
+    }
+}
 
 /// Variables that would point git at another repository; a subset of those `kumo::git` removes.
 const REPO_ENV_VARS: [&str; 6] = [

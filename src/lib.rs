@@ -9,5 +9,6 @@ mod error;
 pub mod fs;
 pub mod git;
 pub mod state;
+pub mod sync;
 
 pub use error::{Error, Result};
