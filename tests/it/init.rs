@@ -53,7 +53,7 @@ fn an_empty_remote_is_initialized_and_pushed() {
     assert!(state.recorded.is_empty());
     let config = Config::load(&ctx.paths().config).unwrap().unwrap();
     assert_eq!(config.machine.as_str(), "Test A");
-    assert_eq!(ctx.machine().as_str(), "Test A");
+    assert_eq!(ctx.machine_name().as_str(), "Test A");
     let mode =
         |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&a.repo()), 0o700);
@@ -74,7 +74,7 @@ fn the_first_run_keeps_the_lock() {
     ));
     drop(ctx);
     let ctx = a.reopen().unwrap();
-    assert_eq!(ctx.machine().as_str(), "Test A");
+    assert_eq!(ctx.machine_name().as_str(), "Test A");
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn an_existing_data_repository_is_used_as_it_is() {
         ..State::default()
     };
     assert_eq!(State::load(&ctx.paths().state).unwrap(), state);
-    assert_eq!(ctx.machine().as_str(), "Test B");
+    assert_eq!(ctx.machine_name().as_str(), "Test B");
 
     let bare = Remote::new();
     seed(&bare, &[("kumo.toml", b"format = 1\n")]);

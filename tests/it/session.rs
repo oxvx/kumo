@@ -45,11 +45,11 @@ fn asks_once_and_reuses_the_keys() {
     let key = sealed("right");
     let mut session = Session::default();
     let mut prompts = ScriptedPrompts::new([first("right")]);
-    let keys = session.store_keys(&key, &mut prompts).unwrap().unwrap();
+    let keys = session.unlock(&key, &mut prompts).unwrap().unwrap();
     assert!(same_keys(keys, &key, "right"));
     assert!(
         session
-            .store_keys(&key, &mut ScriptedPrompts::new([]))
+            .unlock(&key, &mut ScriptedPrompts::new([]))
             .unwrap()
             .is_some()
     );
@@ -61,10 +61,10 @@ fn another_data_key_is_asked_for_again() {
     let a = sealed("a");
     let b = sealed("b");
     session
-        .store_keys(&a, &mut ScriptedPrompts::new([first("a")]))
+        .unlock(&a, &mut ScriptedPrompts::new([first("a")]))
         .unwrap();
     let keys = session
-        .store_keys(&b, &mut ScriptedPrompts::new([first("b")]))
+        .unlock(&b, &mut ScriptedPrompts::new([first("b")]))
         .unwrap()
         .unwrap();
     assert!(same_keys(keys, &b, "b"));
@@ -75,12 +75,12 @@ fn wrong_passphrases_are_asked_again_up_to_three_times() {
     let key = sealed("right");
     let mut session = Session::default();
     let mut prompts = ScriptedPrompts::new([first("x"), again("y"), again("right")]);
-    assert!(session.store_keys(&key, &mut prompts).unwrap().is_some());
+    assert!(session.unlock(&key, &mut prompts).unwrap().is_some());
 
     let mut session = Session::default();
     let mut prompts = ScriptedPrompts::new([first("x"), again("y"), again("z")]);
     assert!(matches!(
-        session.store_keys(&key, &mut prompts),
+        session.unlock(&key, &mut prompts),
         Err(Error::WrongPassphrase)
     ));
 }
@@ -103,7 +103,7 @@ fn cancelling_is_not_an_error() {
     ] {
         let mut session = Session::default();
         let mut prompts = ScriptedPrompts::new(script);
-        assert!(session.store_keys(&key, &mut prompts).unwrap().is_none());
+        assert!(session.unlock(&key, &mut prompts).unwrap().is_none());
     }
 }
 

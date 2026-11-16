@@ -4,8 +4,8 @@ use kumo::git::Divergence;
 use kumo::sync::{SyncOutcome, SyncPlan};
 
 use crate::support::{
-    Answer, Machine, Remote, World, confirmed, home_path, new_pass, pass, started, sync, synced,
-    unchanged,
+    Answer, Machine, Remote, World, expect_unchanged, home_path, new_pass, pass, started,
+    sync_confirming, sync_plan, try_sync,
 };
 
 #[test]
@@ -27,7 +27,7 @@ fn the_first_sync_after_adding_asks_to_push() {
     let (remote, a, ctx) = started();
     let before = remote.branch_tip("main");
     a.add(&ctx, ".zshrc", b"z\n", 0o600, new_pass());
-    let plan = confirmed(&ctx);
+    let plan = sync_confirming(&ctx);
     assert!(plan.send.is_empty() && plan.receive.is_empty() && plan.forget.is_empty());
     assert_eq!(
         plan.divergence,
@@ -45,7 +45,7 @@ fn the_first_sync_after_adding_asks_to_push() {
 fn changes_flow_both_ways() {
     let w = World::new();
     w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
-    let plan = confirmed(&w.b_ctx);
+    let plan = sync_confirming(&w.b_ctx);
     assert_eq!(plan.send, [home_path(".zshrc")]);
     assert_eq!(w.b.last_subject(), "Update ~/.zshrc");
     assert_eq!(
@@ -53,7 +53,7 @@ fn changes_flow_both_ways() {
         w.b.git().head().unwrap().unwrap()
     );
 
-    let plan = confirmed(&w.a_ctx);
+    let plan = sync_confirming(&w.a_ctx);
     assert_eq!(plan.receive, [home_path(".zshrc")]);
     assert_eq!(w.a.read_home(".zshrc").unwrap(), b"zsh 2\n");
     assert_eq!(w.a.home_mode(".zshrc"), 0o640, "the entry's mode is used");
@@ -64,7 +64,7 @@ fn changes_flow_both_ways() {
 fn a_home_file_deleted_here_is_written_again() {
     let w = World::new();
     std::fs::remove_file(w.b.home().join(".zshrc")).unwrap();
-    let plan = confirmed(&w.b_ctx);
+    let plan = sync_confirming(&w.b_ctx);
     assert_eq!(plan.receive, [home_path(".zshrc")]);
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"zsh 1\n");
 }
@@ -73,16 +73,16 @@ fn a_home_file_deleted_here_is_written_again() {
 fn several_changes_go_in_one_commit() {
     let w = World::new();
     w.b.add(&w.b_ctx, ".gitconfig", b"g 1\n", 0o600, pass());
-    confirmed(&w.b_ctx);
-    confirmed(&w.a_ctx);
+    sync_confirming(&w.b_ctx);
+    sync_confirming(&w.a_ctx);
 
     w.a.write_home(".zshrc", b"zsh 2\n", 0o600);
     w.a.write_home(".gitconfig", b"g 2\n", 0o600);
-    let plan = confirmed(&w.a_ctx);
+    let plan = sync_confirming(&w.a_ctx);
     assert_eq!(plan.send.len(), 2);
     assert_eq!(w.a.last_subject(), "Update 2 files");
 
-    confirmed(&w.b_ctx);
+    sync_confirming(&w.b_ctx);
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"zsh 2\n");
     assert_eq!(w.b.read_home(".gitconfig").unwrap(), b"g 2\n");
 }
@@ -91,9 +91,9 @@ fn several_changes_go_in_one_commit() {
 fn a_merge_commit_names_the_remote_branch() {
     let w = World::new();
     w.a.add(&w.a_ctx, ".a", b"a\n", 0o600, pass());
-    confirmed(&w.a_ctx);
+    sync_confirming(&w.a_ctx);
     w.b.add(&w.b_ctx, ".b", b"b\n", 0o600, pass());
-    let plan = confirmed(&w.b_ctx);
+    let plan = sync_confirming(&w.b_ctx);
     assert_eq!(plan.receive, [home_path(".a")]);
     assert_eq!(
         plan.divergence,
@@ -104,7 +104,7 @@ fn a_merge_commit_names_the_remote_branch() {
     );
     assert_eq!(w.b.last_subject(), "Merge origin/main");
     assert_eq!(w.b.read_home(".a").unwrap(), b"a\n");
-    confirmed(&w.a_ctx);
+    sync_confirming(&w.a_ctx);
     assert_eq!(w.a.read_home(".b").unwrap(), b"b\n");
 }
 
@@ -113,9 +113,9 @@ fn an_unsupported_remote_format_is_refused() {
     let w = World::new();
     w.remote
         .edit(|work| std::fs::write(work.join("kumo.toml"), "format = 99\n").unwrap());
-    let check = unchanged(&w.b, &w.remote);
+    let check = expect_unchanged(&w.b, &w.remote);
     assert!(matches!(
-        sync(&w.b_ctx, []),
+        try_sync(&w.b_ctx, []),
         Err(Error::UnsupportedFormat { found: 99 })
     ));
     check();
@@ -125,12 +125,12 @@ fn an_unsupported_remote_format_is_refused() {
 fn cancelling_changes_nothing() {
     let (remote, a, a_ctx) = started();
     a.add(&a_ctx, ".zshrc", b"z\n", 0o600, new_pass());
-    confirmed(&a_ctx);
+    sync_confirming(&a_ctx);
     let b = Machine::new("Test B");
     let b_ctx = b.first_run(&remote);
-    let check = unchanged(&b, &remote);
+    let check = expect_unchanged(&b, &remote);
 
-    let outcome = sync(&b_ctx, [pass(), Answer::Confirm(false)]).unwrap();
+    let outcome = try_sync(&b_ctx, [pass(), Answer::Confirm(false)]).unwrap();
     assert_eq!(outcome, SyncOutcome::Cancelled);
     assert_eq!(b.read_home(".zshrc"), None);
     check();
@@ -139,7 +139,7 @@ fn cancelling_changes_nothing() {
         retry: false,
         reply: None,
     };
-    assert_eq!(sync(&b_ctx, [cancel]).unwrap(), SyncOutcome::Cancelled);
+    assert_eq!(try_sync(&b_ctx, [cancel]).unwrap(), SyncOutcome::Cancelled);
     check();
 }
 
@@ -150,9 +150,12 @@ fn sealed_keys_made_on_two_machines_are_refused() {
     let b_ctx = b.first_run(&remote);
     a.add(&a_ctx, ".a", b"a\n", 0o600, new_pass());
     b.add(&b_ctx, ".b", b"b\n", 0o600, new_pass());
-    confirmed(&b_ctx);
-    let check = unchanged(&a, &remote);
-    assert!(matches!(sync(&a_ctx, []), Err(Error::SealedKeyConflict)));
+    sync_confirming(&b_ctx);
+    let check = expect_unchanged(&a, &remote);
+    assert!(matches!(
+        try_sync(&a_ctx, []),
+        Err(Error::SealedKeyConflict)
+    ));
     check();
 }
 
@@ -160,7 +163,7 @@ fn sealed_keys_made_on_two_machines_are_refused() {
 fn an_up_to_date_sync_asks_nothing_and_records_the_time() {
     let w = World::new();
     w.b.mark_last_sync();
-    assert_eq!(sync(&w.b_ctx, []).unwrap(), SyncOutcome::UpToDate);
+    assert_eq!(try_sync(&w.b_ctx, []).unwrap(), SyncOutcome::UpToDate);
     assert_eq!(w.b.state().last_sync, Some(1_700_000_000));
 }
 
@@ -168,18 +171,18 @@ fn an_up_to_date_sync_asks_nothing_and_records_the_time() {
 fn an_existing_file_with_the_same_content_only_records_its_hash() {
     let (remote, a, a_ctx) = started();
     let id = a.add(&a_ctx, ".zshrc", b"z\n", 0o640, new_pass());
-    confirmed(&a_ctx);
+    sync_confirming(&a_ctx);
     let b = Machine::new("Test B");
     let b_ctx = b.first_run(&remote);
     b.write_home(".zshrc", b"z\n", 0o600);
 
-    assert_eq!(synced(&b_ctx, [pass()]), SyncPlan::default());
+    assert_eq!(sync_plan(&b_ctx, [pass()]), SyncPlan::default());
     assert_eq!(b.home_mode(".zshrc"), 0o600, "the file is not rewritten");
     let state = b.state();
     assert_eq!(state.recorded.len(), 1);
     assert_eq!(state.recorded[&id].hash, ContentHash::of(b"z\n"));
     assert_eq!(state.base_commit, b.git().head().unwrap());
-    assert_eq!(sync(&b_ctx, []).unwrap(), SyncOutcome::UpToDate);
+    assert_eq!(try_sync(&b_ctx, []).unwrap(), SyncOutcome::UpToDate);
 }
 
 #[test]
@@ -187,5 +190,5 @@ fn a_remote_without_entries_needs_no_passphrase() {
     let remote = Remote::new();
     let a = Machine::new("Test A");
     let ctx = a.first_run(&remote);
-    assert_eq!(sync(&ctx, []).unwrap(), SyncOutcome::UpToDate);
+    assert_eq!(try_sync(&ctx, []).unwrap(), SyncOutcome::UpToDate);
 }

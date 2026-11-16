@@ -80,7 +80,8 @@ pub enum SyncOutcome {
 pub struct Ctx {
     env: Env,
     paths: Paths,
-    machine: MachineName,
+    git: Git,
+    machine_name: MachineName,
     kdf: KdfParams,
     _lock: Lock,
 }
@@ -95,20 +96,22 @@ impl Ctx {
     pub fn open(env: &Env, kdf: KdfParams) -> Result<Self> {
         let paths = env.paths();
         let lock = Lock::acquire(&paths.lock)?;
-        let machine = Config::load(&paths.config)?
+        let machine_name = Config::load(&paths.config)?
             .ok_or(Error::MachineNotSet)?
             .machine;
         Manifest::load(&paths.data_repo.join(MANIFEST_FILE))?;
-        Ok(Self::new(env.clone(), kdf, machine, lock))
+        Ok(Self::new(env.clone(), kdf, machine_name, lock))
     }
 
     /// `lock` must be held on the lock file that is, or is about to be renamed to, the lock of the
     /// data repository in the home directory of `env`.
-    pub(crate) fn new(env: Env, kdf: KdfParams, machine: MachineName, lock: Lock) -> Self {
+    pub(crate) fn new(env: Env, kdf: KdfParams, machine_name: MachineName, lock: Lock) -> Self {
+        let paths = env.paths();
         Self {
-            paths: env.paths(),
+            git: Git::new(&paths.data_repo, &env.git_env),
+            paths,
             env,
-            machine,
+            machine_name,
             kdf,
             _lock: lock,
         }
@@ -122,16 +125,17 @@ impl Ctx {
         &self.paths
     }
 
-    pub fn machine(&self) -> &MachineName {
-        &self.machine
+    pub fn machine_name(&self) -> &MachineName {
+        &self.machine_name
     }
 
     pub fn kdf(&self) -> KdfParams {
         self.kdf
     }
 
-    pub fn git(&self) -> Git {
-        Git::new(&self.paths.data_repo, &self.env.git_env)
+    /// git on the data repository.
+    pub fn git(&self) -> &Git {
+        &self.git
     }
 }
 
@@ -143,37 +147,37 @@ pub struct Session {
 }
 
 impl Session {
-    /// The store keys of `sealed`, asking for the passphrase unless keys with the same key id are
-    /// already known. `None` when the user cancels; [`Error::WrongPassphrase`] after three wrong
-    /// ones.
-    pub fn store_keys(
+    /// The store keys of `sealed_key`, asking for the passphrase unless keys with the same key id
+    /// are already known. `None` when the user cancels; [`Error::WrongPassphrase`] after
+    /// `PASSPHRASE_ATTEMPTS` wrong ones.
+    pub fn unlock(
         &mut self,
-        sealed: &SealedKey,
+        sealed_key: &SealedKey,
         prompts: &mut dyn Prompts,
     ) -> Result<Option<&StoreKeys>> {
-        let known = matches!(&self.keys, Some((id, _)) if *id == sealed.key_id());
+        let known = matches!(&self.keys, Some((id, _)) if *id == sealed_key.key_id());
         if !known {
-            let Some(keys) = ask_passphrase(sealed, prompts)? else {
+            let Some(keys) = ask_passphrase(sealed_key, prompts)? else {
                 return Ok(None);
             };
-            self.keys = Some((sealed.key_id(), keys));
+            self.keys = Some((sealed_key.key_id(), keys));
         }
         Ok(self.keys.as_ref().map(|(_, keys)| keys))
     }
 
     /// Remembers the store keys of a data key created in this run. `keys` must be derived from the
     /// data key `key_id` names.
-    pub(crate) fn set_store_keys(&mut self, key_id: KeyId, keys: StoreKeys) {
+    pub(crate) fn remember_store_keys(&mut self, key_id: KeyId, keys: StoreKeys) {
         self.keys = Some((key_id, keys));
     }
 }
 
-fn ask_passphrase(sealed: &SealedKey, prompts: &mut dyn Prompts) -> Result<Option<StoreKeys>> {
+fn ask_passphrase(sealed_key: &SealedKey, prompts: &mut dyn Prompts) -> Result<Option<StoreKeys>> {
     for attempt in 0..PASSPHRASE_ATTEMPTS {
         let Some(passphrase) = prompts.passphrase(attempt > 0) else {
             return Ok(None);
         };
-        match sealed.open(&passphrase) {
+        match sealed_key.open(&passphrase) {
             Ok(data_key) => return Ok(Some(StoreKeys::derive(&data_key))),
             Err(Error::WrongPassphrase) => {}
             Err(e) => return Err(e),
@@ -194,12 +198,12 @@ pub fn new_sealed_key(
     if passphrase.expose_secret().is_empty() {
         return Err(Error::EmptyPassphrase);
     }
-    let (sealed, data_key) = SealedKey::create(&passphrase, kdf)?;
-    let reopened = sealed
+    let (sealed_key, data_key) = SealedKey::create(&passphrase, kdf)?;
+    let reopened = sealed_key
         .open(&passphrase)
         .map_err(|_| Error::SelfCheckFailed("sealed key"))?;
     if reopened.as_bytes() != data_key.as_bytes() {
         return Err(Error::SelfCheckFailed("sealed key"));
     }
-    Ok(Some((sealed, StoreKeys::derive(&data_key))))
+    Ok(Some((sealed_key, StoreKeys::derive(&data_key))))
 }

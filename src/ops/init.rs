@@ -12,28 +12,28 @@ use crate::fs::{self, PendingDir, atomic};
 use crate::git::Git;
 use crate::state::State;
 use crate::sync::Ctx;
-use crate::sync::commit::commit_message;
+use crate::sync::commit::{INIT_SUBJECT, commit_message};
 use crate::{Error, Result};
 
-/// Clones `url` into the data repository and names this machine `machine`. The returned [`Ctx`]
-/// holds the lock.
+/// Clones `url` into the data repository and names this machine `machine_name`. The returned
+/// [`Ctx`] holds the lock.
 ///
 /// Everything happens in a temporary directory next to the data repository, which is renamed into
 /// place only at the end: when this returns an error before the rename, nothing is left in the
 /// home directory. A remote with no branches is initialized and pushed. Otherwise its `HEAD` must
 /// be a branch with a `kumo.toml` in a format this build reads, and the state starts at that
 /// commit with nothing recorded.
-pub fn first_run(env: &Env, kdf: KdfParams, url: &str, machine: MachineName) -> Result<Ctx> {
+pub fn first_run(env: &Env, kdf: KdfParams, url: &str, machine_name: MachineName) -> Result<Ctx> {
     let paths = env.paths();
     ensure_absent(&paths.data_repo)?;
-    let dir = PendingDir::create(&env.home, ".kumo-init-")?;
-    let git = Git::clone_repo(url, dir.path(), &env.git_env)?;
-    let temp = Paths::of_repo(dir.path());
-    let lock = Lock::acquire(&temp.lock)?;
+    let pending = PendingDir::create(&env.home, ".kumo-init-")?;
+    let git = Git::clone_repo(url, pending.path(), &env.git_env)?;
+    let pending_paths = Paths::of_repo(pending.path());
+    let lock = Lock::acquire(&pending_paths.lock)?;
     git.branch()?;
     let (state, initialized) = match git.head()? {
         None if git.has_remote_branches()? => return Err(Error::NotADataRepo),
-        None => (initialize(&git, &machine)?, true),
+        None => (commit_initial(&git, &machine_name)?, true),
         Some(head) => {
             let bytes = git
                 .show_file(&head, MANIFEST_FILE)?
@@ -47,21 +47,21 @@ pub fn first_run(env: &Env, kdf: KdfParams, url: &str, machine: MachineName) -> 
         }
     };
     Config {
-        machine: machine.clone(),
+        machine: machine_name.clone(),
     }
-    .save(&temp.config)?;
-    state.save(&temp.state)?;
+    .save(&pending_paths.config)?;
+    state.save(&pending_paths.state)?;
     if initialized {
         git.push()?;
     }
     ensure_absent(&paths.data_repo)?;
-    dir.rename_to(&paths.data_repo)?;
-    Ok(Ctx::new(env.clone(), kdf, machine, lock))
+    pending.rename_to(&paths.data_repo)?;
+    Ok(Ctx::new(env.clone(), kdf, machine_name, lock))
 }
 
 /// Commits `kumo.toml` and `.gitattributes` to an empty clone and returns a state whose base is
 /// that commit.
-fn initialize(git: &Git, machine: &MachineName) -> Result<State> {
+fn commit_initial(git: &Git, machine_name: &MachineName) -> Result<State> {
     let work_tree = git.work_tree();
     let manifest = Manifest::default().to_toml()?;
     atomic::write_private_replacing_links(&work_tree.join(MANIFEST_FILE), manifest.as_bytes())?;
@@ -70,11 +70,11 @@ fn initialize(git: &Git, machine: &MachineName) -> Result<State> {
         ATTRIBUTES_CONTENTS.as_bytes(),
     )?;
     git.stage(&[MANIFEST_FILE, ATTRIBUTES_FILE])?;
-    let id = git
-        .commit(&commit_message("Initialize kumo", machine))?
+    let commit = git
+        .commit(&commit_message(INIT_SUBJECT, machine_name))?
         .ok_or(Error::NothingToCommit)?;
     Ok(State {
-        base_commit: Some(id),
+        base_commit: Some(commit),
         ..State::default()
     })
 }

@@ -20,10 +20,10 @@ fn entry() -> Entry {
 #[test]
 fn dropping_a_write_puts_the_repository_back() {
     let (_remote, a, ctx) = started();
-    let mut tx = RepoWrite::begin(&ctx).unwrap();
-    tx.write_store(id(), b"stored").unwrap();
-    tx.write_entry(id(), &entry()).unwrap();
-    drop(tx);
+    let mut repo_write = RepoWrite::begin(&ctx).unwrap();
+    repo_write.write_store(id(), b"stored").unwrap();
+    repo_write.write_entry(id(), &entry()).unwrap();
+    drop(repo_write);
     a.assert_clean();
     assert!(!a.repo().join("store").exists());
     assert!(!a.repo().join("entries").exists());
@@ -35,10 +35,10 @@ fn a_commit_has_the_trailer_and_advances_the_base() {
     let parent = a.git().head().unwrap().unwrap();
     let mut state = State::load(&ctx.paths().state).unwrap();
 
-    let mut tx = RepoWrite::begin(&ctx).unwrap();
-    tx.write_store(id(), b"stored").unwrap();
-    tx.write_entry(id(), &entry()).unwrap();
-    let commit = tx.commit("Add ~/.zshrc", &mut state).unwrap();
+    let mut repo_write = RepoWrite::begin(&ctx).unwrap();
+    repo_write.write_store(id(), b"stored").unwrap();
+    repo_write.write_entry(id(), &entry()).unwrap();
+    let commit = repo_write.commit("Add ~/.zshrc", &mut state).unwrap();
 
     assert_eq!(state.base_commit, Some(commit.clone()));
     assert_eq!(a.git().head().unwrap(), Some(commit.clone()));
@@ -62,9 +62,9 @@ fn an_empty_commit_is_an_error_and_saves_no_state() {
     let (_remote, a, ctx) = started();
     let head = a.git().head().unwrap();
     let before = State::load(&ctx.paths().state).unwrap();
-    let tx = RepoWrite::begin(&ctx).unwrap();
+    let repo_write = RepoWrite::begin(&ctx).unwrap();
     assert!(matches!(
-        tx.commit("Nothing", &mut State::default()),
+        repo_write.commit("Nothing", &mut State::default()),
         Err(Error::NothingToCommit)
     ));
     assert_eq!(a.git().head().unwrap(), head);

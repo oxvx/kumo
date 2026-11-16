@@ -77,11 +77,11 @@ pub(crate) struct Prediction {
 /// The entries a merge of `ours` and `theirs` gives, worked out entry by entry against their merge
 /// base, with an entry's two files taken together.
 pub(crate) fn predict_merge(
-    merge_base: &EntryTree,
+    merge_base_tree: &EntryTree,
     ours: &EntryTree,
     theirs: &EntryTree,
 ) -> Prediction {
-    let ids: BTreeSet<EntryId> = merge_base
+    let ids: BTreeSet<EntryId> = merge_base_tree
         .keys()
         .chain(ours.keys())
         .chain(theirs.keys())
@@ -90,7 +90,7 @@ pub(crate) fn predict_merge(
     let mut tree = EntryTree::new();
     let mut conflict_ids = Vec::new();
     for id in ids {
-        let (base, our, their) = (merge_base.get(&id), ours.get(&id), theirs.get(&id));
+        let (base, our, their) = (merge_base_tree.get(&id), ours.get(&id), theirs.get(&id));
         let result = if our == their || base == their {
             our
         } else if base == our {

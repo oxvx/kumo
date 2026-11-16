@@ -9,7 +9,7 @@ use crate::data::{ENTRIES_DIR, MANIFEST_FILE, entry_file, store_file};
 use crate::fs;
 use crate::fs::home::{HomePath, file_id_of, read_home_file};
 use crate::state::State;
-use crate::sync::commit::{RepoWrite, encode_store};
+use crate::sync::commit::{RepoWrite, add_subject, encode_store};
 use crate::sync::{Ctx, Prompts, Session, new_sealed_key};
 use crate::{Error, Result};
 
@@ -26,11 +26,11 @@ pub fn add(
     prompts: &mut dyn Prompts,
     path: &HomePath,
 ) -> Result<Option<EntryId>> {
-    let mut tx = RepoWrite::begin(ctx)?;
-    let repo = &ctx.paths().data_repo;
+    let mut repo_write = RepoWrite::begin(ctx)?;
+    let data_repo = &ctx.paths().data_repo;
     let home = &ctx.env().home;
-    let file = read_home_file(path, home, repo)?;
-    let entries = load_entries(&repo.join(ENTRIES_DIR))?;
+    let file = read_home_file(path, home, data_repo)?;
+    let entries = load_entries(&data_repo.join(ENTRIES_DIR))?;
     let same_file = |entry: &Entry| {
         entry.path == *path || file_id_of(&entry.path.expand(home)) == Some(file.file_id)
     };
@@ -39,49 +39,49 @@ pub fn add(
             path: path.to_string(),
         });
     }
-    let manifest = Manifest::load(&repo.join(MANIFEST_FILE))?;
+    let manifest = Manifest::load(&data_repo.join(MANIFEST_FILE))?;
     let mut state = State::load(&ctx.paths().state)?;
 
-    let id = unused_id(repo)?;
+    let id = unused_id(data_repo)?;
     let entry = Entry {
         path: path.clone(),
         permissions: file.permissions,
         encryption: Encryption::File,
     };
     let mut new_keys = None;
-    let stored = if let Some(sealed) = &manifest.sealed_key {
-        let Some(keys) = session.store_keys(sealed, prompts)? else {
+    let stored = if let Some(sealed_key) = &manifest.sealed_key {
+        let Some(keys) = session.unlock(sealed_key, prompts)? else {
             return Ok(None);
         };
         encode_store(id, &entry, keys, &file.bytes)?
     } else {
-        let Some((sealed, keys)) = new_sealed_key(ctx.kdf(), prompts)? else {
+        let Some((sealed_key, keys)) = new_sealed_key(ctx.kdf(), prompts)? else {
             return Ok(None);
         };
         let stored = encode_store(id, &entry, &keys, &file.bytes)?;
-        new_keys = Some((sealed.key_id(), keys));
-        tx.write_manifest(&Manifest {
-            sealed_key: Some(sealed),
+        new_keys = Some((sealed_key.key_id(), keys));
+        repo_write.write_manifest(&Manifest {
+            sealed_key: Some(sealed_key),
         })?;
         stored
     };
 
-    tx.write_store(id, &stored)?;
-    tx.write_entry(id, &entry)?;
+    repo_write.write_store(id, &stored)?;
+    repo_write.write_entry(id, &entry)?;
     state.record(id, path, ContentHash::of(&file.bytes));
-    tx.commit(&format!("Add {path}"), &mut state)?;
+    repo_write.commit(&add_subject(path), &mut state)?;
     if let Some((key_id, keys)) = new_keys {
-        session.set_store_keys(key_id, keys);
+        session.remember_store_keys(key_id, keys);
     }
     Ok(Some(id))
 }
 
-/// A new entry id whose entry and store files do not exist in `repo`.
-fn unused_id(repo: &Path) -> Result<EntryId> {
+/// A new entry id whose entry and store files do not exist in `data_repo`.
+fn unused_id(data_repo: &Path) -> Result<EntryId> {
     loop {
         let id = EntryId::generate()?;
-        if !fs::exists_no_follow(&repo.join(entry_file(id)))?
-            && !fs::exists_no_follow(&repo.join(store_file(id)))?
+        if !fs::exists_no_follow(&data_repo.join(entry_file(id)))?
+            && !fs::exists_no_follow(&data_repo.join(store_file(id)))?
         {
             return Ok(id);
         }

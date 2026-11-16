@@ -15,18 +15,20 @@ use crate::support::{
     Answer, Machine, PASSPHRASE, ScriptedPrompts, home_path, new_pass, pass, started,
 };
 
-fn new_passphrase() -> ScriptedPrompts {
+/// Prompts that answer only the question for a new passphrase.
+fn scripted_new_pass() -> ScriptedPrompts {
     ScriptedPrompts::new([new_pass()])
 }
 
-fn passphrase() -> ScriptedPrompts {
+/// Prompts that answer only the passphrase question.
+fn scripted_pass() -> ScriptedPrompts {
     ScriptedPrompts::new([pass()])
 }
 
 /// Writes `first\n` to `~/<rel>` and adds it, creating the data key with `PASSPHRASE`.
 fn add_first(m: &Machine, ctx: &Ctx, session: &mut Session, rel: &str) -> EntryId {
     m.write_home(rel, b"first\n", 0o600);
-    add(ctx, session, &mut new_passphrase(), &home_path(rel))
+    add(ctx, session, &mut scripted_new_pass(), &home_path(rel))
         .unwrap()
         .unwrap()
 }
@@ -68,7 +70,7 @@ fn the_first_add_creates_the_data_key_and_commits() {
     let id = add(
         &ctx,
         &mut session,
-        &mut new_passphrase(),
+        &mut scripted_new_pass(),
         &home_path(".zshrc"),
     )
     .unwrap()
@@ -118,7 +120,7 @@ fn a_new_session_asks_for_the_passphrase() {
     let id = add(
         &ctx,
         &mut Session::default(),
-        &mut passphrase(),
+        &mut scripted_pass(),
         &home_path(".bashrc"),
     )
     .unwrap()
@@ -302,7 +304,7 @@ fn a_missing_author_writes_nothing() {
         add(
             &ctx,
             &mut Session::default(),
-            &mut new_passphrase(),
+            &mut scripted_new_pass(),
             &home_path(".zshrc")
         ),
         Err(Error::GitIdentityMissing)
@@ -333,7 +335,7 @@ fn a_failed_state_save_keeps_the_commit_but_not_the_new_key() {
     let result = add(
         &ctx,
         &mut session,
-        &mut new_passphrase(),
+        &mut scripted_new_pass(),
         &home_path(".zshrc"),
     );
     drop(restore);
@@ -345,9 +347,14 @@ fn a_failed_state_save_keeps_the_commit_but_not_the_new_key() {
     assert_eq!(std::fs::read(&ctx.paths().state).unwrap(), state_before);
 
     a.write_home(".bashrc", b"b\n", 0o600);
-    add(&ctx, &mut session, &mut passphrase(), &home_path(".bashrc"))
-        .unwrap()
-        .unwrap();
+    add(
+        &ctx,
+        &mut session,
+        &mut scripted_pass(),
+        &home_path(".bashrc"),
+    )
+    .unwrap()
+    .unwrap();
     let state = State::load(&ctx.paths().state).unwrap();
     assert_eq!(state.base_commit, Some(init));
     assert_eq!(state.recorded.len(), 1);

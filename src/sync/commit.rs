@@ -1,4 +1,5 @@
-//! Commits to the data repository that do not change home files.
+//! Commits to the data repository that do not change home files, and the messages of every
+//! commit kumo makes.
 
 use crate::config::MachineName;
 use crate::crypto::StoreKeys;
@@ -14,11 +15,19 @@ use crate::sync::Ctx;
 use crate::{Error, Result};
 
 /// Temporary files of atomic writes that a killed run can leave at the top of the work tree.
-const TEMP_FILES: &str = ":(glob).kumo-*.tmp";
+const TEMP_FILE_PATHSPEC: &str = ":(glob).kumo-*.tmp";
+
+/// The subject of the commit that initializes a data repository.
+pub(crate) const INIT_SUBJECT: &str = "Initialize kumo";
 
 /// A commit message: `subject`, a blank line and the `Machine:` trailer.
-pub(crate) fn commit_message(subject: &str, machine: &MachineName) -> String {
-    format!("{subject}\n\nMachine: {machine}")
+pub(crate) fn commit_message(subject: &str, machine_name: &MachineName) -> String {
+    format!("{subject}\n\nMachine: {machine_name}")
+}
+
+/// The subject of the commit that adds `path`.
+pub(crate) fn add_subject(path: &HomePath) -> String {
+    format!("Add {path}")
 }
 
 /// The subject of a commit that changes the stores of `paths`: `Update <path>` for one path,
@@ -28,6 +37,11 @@ pub(crate) fn update_subject(paths: &[&HomePath]) -> String {
         [path] => format!("Update {path}"),
         _ => format!("Update {} files", paths.len()),
     }
+}
+
+/// The subject of the commit that merges `origin/<branch>`.
+pub(crate) fn merge_subject(branch: &str) -> String {
+    format!("Merge origin/{branch}")
 }
 
 /// Encodes `bytes` as the store of entry `id` and checks that it decodes back.
@@ -53,7 +67,7 @@ pub(crate) fn encode_store(
 #[must_use = "dropping a RepoWrite discards what it wrote"]
 pub struct RepoWrite<'a> {
     ctx: &'a Ctx,
-    git: Git,
+    git: &'a Git,
     parent: Option<CommitId>,
     written: Vec<String>,
     committed: bool,
@@ -69,7 +83,7 @@ impl<'a> RepoWrite<'a> {
             return Err(Error::OperationInProgress(operation));
         }
         git.branch()?;
-        git.restore_to_head(&KUMO_PATHS, &[TEMP_FILES])?;
+        git.restore_to_head(&KUMO_PATHS, &[TEMP_FILE_PATHSPEC])?;
         let parent = git.head()?;
         Ok(Self {
             ctx,
@@ -92,9 +106,11 @@ impl<'a> RepoWrite<'a> {
         self.write(MANIFEST_FILE.to_owned(), manifest.to_toml()?.as_bytes())
     }
 
-    fn write(&mut self, rel: String, bytes: &[u8]) -> Result<()> {
-        atomic::write_private_replacing_links(&self.ctx.paths().data_repo.join(&rel), bytes)?;
-        self.written.push(rel);
+    /// Writes `repo_path`, relative to the work tree.
+    fn write(&mut self, repo_path: String, bytes: &[u8]) -> Result<()> {
+        let path = self.ctx.paths().data_repo.join(&repo_path);
+        atomic::write_private_replacing_links(&path, bytes)?;
+        self.written.push(repo_path);
         Ok(())
     }
 
@@ -104,21 +120,21 @@ impl<'a> RepoWrite<'a> {
     pub fn commit(mut self, subject: &str, state: &mut State) -> Result<CommitId> {
         let paths: Vec<&str> = self.written.iter().map(String::as_str).collect();
         self.git.stage(&paths)?;
-        let id = self
+        let commit = self
             .git
-            .commit(&commit_message(subject, self.ctx.machine()))?
+            .commit(&commit_message(subject, self.ctx.machine_name()))?
             .ok_or(Error::NothingToCommit)?;
         self.committed = true;
-        state.advance_base(self.parent.as_ref(), id.clone());
+        state.advance_base(self.parent.as_ref(), commit.clone());
         state.save(&self.ctx.paths().state)?;
-        Ok(id)
+        Ok(commit)
     }
 }
 
 impl Drop for RepoWrite<'_> {
     fn drop(&mut self) {
         if !self.committed {
-            let _ = self.git.restore_to_head(&KUMO_PATHS, &[TEMP_FILES]);
+            let _ = self.git.restore_to_head(&KUMO_PATHS, &[TEMP_FILE_PATHSPEC]);
         }
     }
 }
@@ -130,22 +146,27 @@ mod tests {
     #[test]
     fn temp_files_match_the_names_of_atomic_writes() {
         let pattern = format!("{}*{}", atomic::TEMP_PREFIX, atomic::TEMP_SUFFIX);
-        assert_eq!(TEMP_FILES.strip_prefix(":(glob)"), Some(pattern.as_str()));
+        assert_eq!(
+            TEMP_FILE_PATHSPEC.strip_prefix(":(glob)"),
+            Some(pattern.as_str())
+        );
     }
 
     #[test]
-    fn update_subjects_name_one_path_or_count_them() {
+    fn subjects_name_what_changed() {
         let a: HomePath = "~/.zshrc".parse().unwrap();
         let b: HomePath = "~/.gitconfig".parse().unwrap();
+        assert_eq!(add_subject(&a), "Add ~/.zshrc");
         assert_eq!(update_subject(&[&a]), "Update ~/.zshrc");
         assert_eq!(update_subject(&[&a, &b]), "Update 2 files");
+        assert_eq!(merge_subject("main"), "Merge origin/main");
     }
 
     #[test]
     fn commit_message_ends_with_the_machine_trailer() {
-        let machine: MachineName = "Test A".parse().unwrap();
+        let machine_name: MachineName = "Test A".parse().unwrap();
         assert_eq!(
-            commit_message("Add ~/.zshrc", &machine),
+            commit_message("Add ~/.zshrc", &machine_name),
             "Add ~/.zshrc\n\nMachine: Test A"
         );
     }

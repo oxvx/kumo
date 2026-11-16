@@ -273,7 +273,7 @@ pub fn pass() -> Answer {
 }
 
 /// [`run_sync`] with a new session and scripted answers.
-pub fn sync(ctx: &Ctx, answers: impl IntoIterator<Item = Answer>) -> kumo::Result<SyncOutcome> {
+pub fn try_sync(ctx: &Ctx, answers: impl IntoIterator<Item = Answer>) -> kumo::Result<SyncOutcome> {
     run_sync(
         ctx,
         &mut Session::default(),
@@ -281,9 +281,9 @@ pub fn sync(ctx: &Ctx, answers: impl IntoIterator<Item = Answer>) -> kumo::Resul
     )
 }
 
-/// [`sync`] that must succeed with [`SyncOutcome::Synced`]; returns the plan.
-pub fn synced(ctx: &Ctx, answers: impl IntoIterator<Item = Answer>) -> SyncPlan {
-    match sync(ctx, answers).unwrap() {
+/// [`try_sync`] that must end with [`SyncOutcome::Synced`]; returns the plan.
+pub fn sync_plan(ctx: &Ctx, answers: impl IntoIterator<Item = Answer>) -> SyncPlan {
+    match try_sync(ctx, answers).unwrap() {
         SyncOutcome::Synced(plan) => plan,
         other => panic!("expected a sync, got {other:?}"),
     }
@@ -292,7 +292,7 @@ pub fn synced(ctx: &Ctx, answers: impl IntoIterator<Item = Answer>) -> SyncPlan 
 /// Prepares to check that a sync on `m` changes nothing: sets `last_sync` to a time the fixed clock
 /// never gives, then records `HEAD`, the state and the tip of `remote`. The returned check also
 /// requires a clean work tree.
-pub fn unchanged<'a>(m: &'a Machine, remote: &'a Remote) -> impl Fn() + 'a {
+pub fn expect_unchanged<'a>(m: &'a Machine, remote: &'a Remote) -> impl Fn() + 'a {
     m.mark_last_sync();
     let state = m.state();
     let head = m.git().head().unwrap();
@@ -310,9 +310,9 @@ pub fn pass_and_confirm() -> [Answer; 2] {
     [pass(), Answer::Confirm(true)]
 }
 
-/// [`synced`] answering the passphrase and confirming.
-pub fn confirmed(ctx: &Ctx) -> SyncPlan {
-    synced(ctx, pass_and_confirm())
+/// [`sync_plan`] answering the passphrase and confirming.
+pub fn sync_confirming(ctx: &Ctx) -> SyncPlan {
+    sync_plan(ctx, pass_and_confirm())
 }
 
 /// Answers the question for a new passphrase with [`PASSPHRASE`].
@@ -335,10 +335,10 @@ impl World {
     pub fn new() -> Self {
         let (remote, a, a_ctx) = started();
         let zshrc = a.add(&a_ctx, ".zshrc", b"zsh 1\n", 0o640, new_pass());
-        confirmed(&a_ctx);
+        sync_confirming(&a_ctx);
         let b = Machine::new("Test B");
         let b_ctx = b.first_run(&remote);
-        confirmed(&b_ctx);
+        sync_confirming(&b_ctx);
         Self {
             remote,
             a,

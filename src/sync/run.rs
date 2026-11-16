@@ -11,7 +11,7 @@ use crate::fs::home::{HomeFile, HomePath, check_write_target};
 use crate::git::{CommitId, Git, MergeOutcome};
 use crate::state::State;
 use crate::sync::apply::{self, HomeWrite};
-use crate::sync::commit::{RepoWrite, commit_message, encode_store, update_subject};
+use crate::sync::commit::{RepoWrite, commit_message, encode_store, merge_subject, update_subject};
 use crate::sync::detect::{self, Decision, EntryTree};
 use crate::sync::{Ctx, Prompts, Session, SyncOutcome, SyncPlan};
 use crate::{Error, Result};
@@ -31,25 +31,25 @@ pub fn run_sync(
     let repo_write = RepoWrite::begin(ctx)?;
     let git = ctx.git();
     git.fetch()?;
-    let sides = Sides::read(&git)?;
+    let sides = Sides::read(git)?;
     if !sides.conflict_paths.is_empty() {
         return Ok(SyncOutcome::LocalConflicts(sides.conflict_paths));
     }
 
     let home = &ctx.env().home;
-    let repo = &ctx.paths().data_repo;
-    let entries = detect::read_entries(&git, &sides.predicted)?;
-    let home_files = detect::read_home_files(&entries, home, repo)?;
+    let data_repo = &ctx.paths().data_repo;
+    let entries = detect::read_entries(git, &sides.predicted_tree)?;
+    let home_files = detect::read_home_files(&entries, home, data_repo)?;
     detect::check_duplicates(&entries, &home_files)?;
     let mut state = State::load(&ctx.paths().state)?;
     if is_up_to_date(&sides, &state, &entries, &home_files) {
-        record_sync_time(ctx, &mut state)?;
+        save_last_sync(ctx, &mut state)?;
         return Ok(SyncOutcome::UpToDate);
     }
 
     let keys = match &sides.sealed_key {
         Some(sealed_key) if !entries.is_empty() => {
-            let Some(keys) = session.store_keys(sealed_key, prompts)? else {
+            let Some(keys) = session.unlock(sealed_key, prompts)? else {
                 return Ok(SyncOutcome::Cancelled);
             };
             Some(keys)
@@ -57,15 +57,15 @@ pub fn run_sync(
         _ => None,
     };
     let contents = match keys {
-        Some(keys) => detect::decode_all(&git, &sides.predicted, &entries, keys)?,
+        Some(keys) => detect::decode_all(git, &sides.predicted_tree, &entries, keys)?,
         None => BTreeMap::new(),
     };
     let mut actions = Actions::collect(&sides, &entries, &home_files, &contents, &state);
     if !actions.conflicts.is_empty() {
         return Ok(SyncOutcome::LocalConflicts(actions.conflicts));
     }
-    for write in &actions.writes {
-        check_write_target(&write.path, home, repo)?;
+    for write in &actions.to_write {
+        check_write_target(&write.path, home, data_repo)?;
     }
     if let Some(upstream) = &sides.upstream {
         let divergence = git.divergence(upstream)?;
@@ -76,36 +76,36 @@ pub fn run_sync(
         return Ok(SyncOutcome::Cancelled);
     }
 
-    if let Some(keys) = keys.filter(|_| !actions.sends.is_empty()) {
-        commit_sends(repo_write, keys, &actions.sends, &mut state)?;
+    if let Some(keys) = keys.filter(|_| !actions.to_send.is_empty()) {
+        commit_sends(repo_write, keys, &actions.to_send, &mut state)?;
     } else {
         drop(repo_write);
     }
-    if !merge_upstream(ctx, &git, &sides)? {
+    if !merge_upstream(ctx, git, &sides)? {
         return Ok(SyncOutcome::MergeConflict);
     }
     let Actions {
         plan,
-        writes,
+        to_write,
         to_record,
-        forgotten,
+        to_forget,
         ..
     } = actions;
-    apply::apply_decisions(ctx, &mut state, &forgotten, &to_record, &writes)?;
+    apply::apply_actions(ctx, &mut state, &to_forget, &to_record, &to_write)?;
     let head = git.head()?;
     state.base_commit.clone_from(&head);
     state.save(&ctx.paths().state)?;
     if sides.upstream != head {
         git.push()?;
     }
-    record_sync_time(ctx, &mut state)?;
+    save_last_sync(ctx, &mut state)?;
     Ok(SyncOutcome::Synced(plan))
 }
 
 /// The data repository and its upstream after fetching, and the merge predicted from them.
 struct Sides {
-    /// `HEAD` before this sync commits anything.
-    head: CommitId,
+    /// `HEAD` when the sync started.
+    head_at_start: CommitId,
     upstream: Option<CommitId>,
     /// The sealed key after the merge.
     sealed_key: Option<SealedKey>,
@@ -114,7 +114,7 @@ struct Sides {
     /// The entries at the upstream. The head's when there is no upstream.
     upstream_tree: EntryTree,
     /// The entries after the merge. Empty when there are conflicts.
-    predicted: EntryTree,
+    predicted_tree: EntryTree,
     /// The paths of the entries both sides changed differently.
     conflict_paths: Vec<HomePath>,
 }
@@ -123,43 +123,43 @@ impl Sides {
     fn read(git: &Git) -> Result<Self> {
         let head = git.head()?.ok_or(Error::NotADataRepo)?;
         let upstream = git.upstream_head()?;
-        let our_key = sealed_key_at(git, &head)?;
+        let head_key = sealed_key_at(git, &head)?;
         let head_tree = detect::entry_tree(git, &head)?;
         let (sealed_key, merge_base_tree, upstream_tree) = match &upstream {
             Some(upstream) => {
-                let their_key = sealed_key_at(git, upstream)?;
+                let upstream_key = sealed_key_at(git, upstream)?;
                 let merge_base = git
                     .merge_base(&head, upstream)?
                     .ok_or(Error::UnrelatedHistories)?;
                 let base_key = sealed_key_at(git, &merge_base)?;
                 (
-                    merge_sealed_keys(base_key.as_ref(), our_key, their_key)?,
+                    merge_sealed_keys(base_key.as_ref(), head_key, upstream_key)?,
                     detect::entry_tree(git, &merge_base)?,
                     detect::entry_tree(git, upstream)?,
                 )
             }
-            None => (our_key, head_tree.clone(), head_tree.clone()),
+            None => (head_key, head_tree.clone(), head_tree.clone()),
         };
         let prediction = detect::predict_merge(&merge_base_tree, &head_tree, &upstream_tree);
         let conflict_paths =
             conflict_paths(git, &head_tree, &upstream_tree, &prediction.conflict_ids)?;
-        let predicted = if conflict_paths.is_empty() {
+        let predicted_tree = if conflict_paths.is_empty() {
             prediction.tree
         } else {
             EntryTree::new()
         };
-        if !predicted.is_empty() && sealed_key.is_none() {
+        if !predicted_tree.is_empty() && sealed_key.is_none() {
             return Err(Error::InvalidManifest(
                 "entries exist but there is no sealed key",
             ));
         }
         Ok(Self {
-            head,
+            head_at_start: head,
             upstream,
             sealed_key,
             merge_base_tree,
             upstream_tree,
-            predicted,
+            predicted_tree,
             conflict_paths,
         })
     }
@@ -176,12 +176,12 @@ struct HomeSend<'a> {
 #[derive(Default)]
 struct Actions<'a> {
     plan: SyncPlan,
-    sends: Vec<HomeSend<'a>>,
-    writes: Vec<HomeWrite>,
+    to_send: Vec<HomeSend<'a>>,
+    to_write: Vec<HomeWrite>,
     /// Entries whose home files already have the predicted content, with that content's hash.
     to_record: Vec<(EntryId, HomePath, ContentHash)>,
     /// Recorded entries the merge removes.
-    forgotten: Vec<EntryId>,
+    to_forget: Vec<EntryId>,
     conflicts: Vec<HomePath>,
 }
 
@@ -197,13 +197,17 @@ impl<'a> Actions<'a> {
     ) -> Self {
         let mut actions = Self::default();
         for (id, entry) in entries {
-            let content = &contents[id];
+            let content = contents.get(id).expect("every predicted entry is decoded");
+            let local = home_files
+                .get(id)
+                .expect("every predicted entry's home file is read")
+                .as_ref();
             let predicted_hash = ContentHash::of(content);
-            let local = home_files[id].as_ref();
             let local_hash = local.map(|file| ContentHash::of(&file.bytes));
-            let recorded = detect::recorded_hash(state, *id, entry);
+            let recorded_hash = detect::recorded_hash(state, *id, entry);
             let upstream_changed = sides.upstream_tree.get(id) != sides.merge_base_tree.get(id);
-            let decision = detect::judge(local_hash, recorded, predicted_hash, upstream_changed);
+            let decision =
+                detect::judge(local_hash, recorded_hash, predicted_hash, upstream_changed);
             match (decision, local) {
                 (Decision::RecordHash, _) => {
                     actions
@@ -212,7 +216,7 @@ impl<'a> Actions<'a> {
                 }
                 (Decision::WriteHome, _) => {
                     actions.plan.receive.push(entry.path.clone());
-                    actions.writes.push(HomeWrite {
+                    actions.to_write.push(HomeWrite {
                         id: *id,
                         path: entry.path.clone(),
                         permissions: entry.permissions,
@@ -222,7 +226,7 @@ impl<'a> Actions<'a> {
                 }
                 (Decision::Send, Some(file)) => {
                     actions.plan.send.push(entry.path.clone());
-                    actions.sends.push(HomeSend {
+                    actions.to_send.push(HomeSend {
                         id: *id,
                         entry,
                         bytes: &file.bytes,
@@ -235,7 +239,7 @@ impl<'a> Actions<'a> {
         }
         for (id, recorded) in &state.recorded {
             if !entries.contains_key(id) {
-                actions.forgotten.push(*id);
+                actions.to_forget.push(*id);
                 actions.plan.forget.push(recorded.path.clone());
             }
         }
@@ -270,8 +274,8 @@ fn merge_upstream(ctx: &Ctx, git: &Git, sides: &Sides) -> Result<bool> {
     if git.is_ancestor(upstream, &head_before_merge)? {
         return Ok(true);
     }
-    let subject = format!("Merge origin/{}", git.branch()?);
-    if git.merge(upstream, &commit_message(&subject, ctx.machine()))? == MergeOutcome::Conflicted {
+    let message = commit_message(&merge_subject(&git.branch()?), ctx.machine_name());
+    if git.merge(upstream, &message)? == MergeOutcome::Conflicted {
         git.merge_abort()?;
         return Ok(false);
     }
@@ -296,7 +300,7 @@ fn merged_as_predicted(git: &Git, sides: &Sides, head_before_merge: &CommitId) -
 }
 
 /// Saves `state` with the time of this sync as `last_sync`.
-fn record_sync_time(ctx: &Ctx, state: &mut State) -> Result<()> {
+fn save_last_sync(ctx: &Ctx, state: &mut State) -> Result<()> {
     state.set_last_sync(ctx.env().now());
     state.save(&ctx.paths().state)
 }
@@ -355,12 +359,15 @@ fn is_up_to_date(
     entries: &BTreeMap<EntryId, Entry>,
     home_files: &BTreeMap<EntryId, Option<HomeFile>>,
 ) -> bool {
-    let head = Some(&sides.head);
+    let head = Some(&sides.head_at_start);
     sides.upstream.as_ref() == head
         && state.base_commit.as_ref() == head
         && state.recorded.keys().eq(entries.keys())
         && entries.iter().all(|(id, entry)| {
-            let local = home_files[id].as_ref().map(|f| ContentHash::of(&f.bytes));
+            let local = home_files
+                .get(id)
+                .and_then(Option::as_ref)
+                .map(|f| ContentHash::of(&f.bytes));
             local.is_some() && local == detect::recorded_hash(state, *id, entry)
         })
 }

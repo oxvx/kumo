@@ -6,8 +6,8 @@ use kumo::git::CommitId;
 use kumo::sync::SyncOutcome;
 
 use crate::support::{
-    Answer, Machine, World, confirmed, home_path, new_pass, pass, pass_and_confirm, started, sync,
-    synced, unchanged,
+    Answer, Machine, World, expect_unchanged, home_path, new_pass, pass, pass_and_confirm, started,
+    sync_confirming, sync_plan, try_sync,
 };
 
 fn local_conflict(rel: &str) -> SyncOutcome {
@@ -18,11 +18,14 @@ fn local_conflict(rel: &str) -> SyncOutcome {
 fn changes_on_both_sides_stop_before_anything_changes() {
     let w = World::new();
     w.a.write_home(".zshrc", b"from a\n", 0o600);
-    confirmed(&w.a_ctx);
+    sync_confirming(&w.a_ctx);
     w.b.write_home(".zshrc", b"from b\n", 0o600);
-    let check = unchanged(&w.b, &w.remote);
+    let check = expect_unchanged(&w.b, &w.remote);
 
-    assert_eq!(sync(&w.b_ctx, [pass()]).unwrap(), local_conflict(".zshrc"));
+    assert_eq!(
+        try_sync(&w.b_ctx, [pass()]).unwrap(),
+        local_conflict(".zshrc")
+    );
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from b\n");
     check();
 }
@@ -31,15 +34,18 @@ fn changes_on_both_sides_stop_before_anything_changes() {
 fn one_conflict_stops_the_other_entries_too() {
     let w = World::new();
     w.a.add(&w.a_ctx, ".a", b"a 1\n", 0o600, pass());
-    confirmed(&w.a_ctx);
-    confirmed(&w.b_ctx);
+    sync_confirming(&w.a_ctx);
+    sync_confirming(&w.b_ctx);
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     w.a.write_home(".a", b"a 2\n", 0o600);
-    confirmed(&w.a_ctx);
+    sync_confirming(&w.a_ctx);
     w.b.write_home(".zshrc", b"from b\n", 0o600);
-    let check = unchanged(&w.b, &w.remote);
+    let check = expect_unchanged(&w.b, &w.remote);
 
-    assert_eq!(sync(&w.b_ctx, [pass()]).unwrap(), local_conflict(".zshrc"));
+    assert_eq!(
+        try_sync(&w.b_ctx, [pass()]).unwrap(),
+        local_conflict(".zshrc")
+    );
     assert_eq!(w.b.read_home(".a").unwrap(), b"a 1\n");
     check();
 }
@@ -50,7 +56,7 @@ fn entries_committed_differently_on_both_sides_conflict() {
     w.b.write_home(".zshrc", b"from b\n", 0o600);
     w.remote.reject_pushes();
     assert!(matches!(
-        sync(&w.b_ctx, pass_and_confirm()),
+        try_sync(&w.b_ctx, pass_and_confirm()),
         Err(Error::Git {
             command: "push",
             ..
@@ -58,10 +64,10 @@ fn entries_committed_differently_on_both_sides_conflict() {
     ));
     w.remote.accept_pushes();
     w.a.write_home(".zshrc", b"from a\n", 0o600);
-    confirmed(&w.a_ctx);
-    let check = unchanged(&w.b, &w.remote);
+    sync_confirming(&w.a_ctx);
+    let check = expect_unchanged(&w.b, &w.remote);
 
-    assert_eq!(sync(&w.b_ctx, []).unwrap(), local_conflict(".zshrc"));
+    assert_eq!(try_sync(&w.b_ctx, []).unwrap(), local_conflict(".zshrc"));
     check();
 }
 
@@ -77,10 +83,10 @@ fn an_entry_removed_here_and_changed_there_conflicts_under_its_remote_path() {
     ]);
     w.b.run_git(&["commit", "--quiet", "-m", "Remove"]);
     w.a.write_home(".zshrc", b"from a\n", 0o600);
-    confirmed(&w.a_ctx);
-    let check = unchanged(&w.b, &w.remote);
+    sync_confirming(&w.a_ctx);
+    let check = expect_unchanged(&w.b, &w.remote);
 
-    assert_eq!(sync(&w.b_ctx, []).unwrap(), local_conflict(".zshrc"));
+    assert_eq!(try_sync(&w.b_ctx, []).unwrap(), local_conflict(".zshrc"));
     check();
 }
 
@@ -88,13 +94,16 @@ fn an_entry_removed_here_and_changed_there_conflicts_under_its_remote_path() {
 fn a_different_file_on_the_first_sync_is_a_conflict() {
     let (remote, a, a_ctx) = started();
     a.add(&a_ctx, ".zshrc", b"from a\n", 0o600, new_pass());
-    confirmed(&a_ctx);
+    sync_confirming(&a_ctx);
     let b = Machine::new("Test B");
     let b_ctx = b.first_run(&remote);
     b.write_home(".zshrc", b"from b\n", 0o600);
-    let check = unchanged(&b, &remote);
+    let check = expect_unchanged(&b, &remote);
 
-    assert_eq!(sync(&b_ctx, [pass()]).unwrap(), local_conflict(".zshrc"));
+    assert_eq!(
+        try_sync(&b_ctx, [pass()]).unwrap(),
+        local_conflict(".zshrc")
+    );
     assert_eq!(b.read_home(".zshrc").unwrap(), b"from b\n");
     check();
 }
@@ -106,10 +115,13 @@ fn a_recorded_hash_for_another_path_is_not_used() {
     state.record(w.zshrc, &home_path(".moved"), ContentHash::of(b"zsh 1\n"));
     state.save(&w.b_ctx.paths().state).unwrap();
     w.a.write_home(".zshrc", b"from a\n", 0o600);
-    confirmed(&w.a_ctx);
-    let check = unchanged(&w.b, &w.remote);
+    sync_confirming(&w.a_ctx);
+    let check = expect_unchanged(&w.b, &w.remote);
 
-    assert_eq!(sync(&w.b_ctx, [pass()]).unwrap(), local_conflict(".zshrc"));
+    assert_eq!(
+        try_sync(&w.b_ctx, [pass()]).unwrap(),
+        local_conflict(".zshrc")
+    );
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"zsh 1\n");
     check();
 }
@@ -121,9 +133,9 @@ fn a_missing_base_commit_does_not_lose_the_recorded_hashes() {
     state.base_commit = Some("0".repeat(40).parse::<CommitId>().unwrap());
     state.save(&w.b_ctx.paths().state).unwrap();
     w.a.write_home(".zshrc", b"from a\n", 0o600);
-    confirmed(&w.a_ctx);
+    sync_confirming(&w.a_ctx);
 
-    let plan = confirmed(&w.b_ctx);
+    let plan = sync_confirming(&w.b_ctx);
     assert_eq!(plan.receive, [home_path(".zshrc")]);
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from a\n");
     assert_eq!(w.b.state().base_commit, w.b.git().head().unwrap());
@@ -142,13 +154,13 @@ fn remove_on_remote(w: &World) {
 fn an_entry_removed_on_the_remote_is_forgotten_and_its_file_kept() {
     let w = World::new();
     remove_on_remote(&w);
-    let plan = synced(&w.b_ctx, [Answer::Confirm(true)]);
+    let plan = sync_plan(&w.b_ctx, [Answer::Confirm(true)]);
     assert_eq!(plan.forget, [home_path(".zshrc")]);
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"zsh 1\n");
     let state = w.b.state();
     assert!(state.recorded.is_empty());
     assert_eq!(state.base_commit, w.b.git().head().unwrap());
-    assert_eq!(sync(&w.b_ctx, []).unwrap(), SyncOutcome::UpToDate);
+    assert_eq!(try_sync(&w.b_ctx, []).unwrap(), SyncOutcome::UpToDate);
 }
 
 #[test]
@@ -156,9 +168,9 @@ fn the_same_path_added_on_two_machines_stops_with_guidance() {
     let w = World::new();
     w.a.add(&w.a_ctx, ".dup", b"a\n", 0o600, pass());
     w.b.add(&w.b_ctx, ".dup", b"b\n", 0o600, pass());
-    confirmed(&w.b_ctx);
-    let check = unchanged(&w.a, &w.remote);
-    let err = sync(&w.a_ctx, []).unwrap_err();
+    sync_confirming(&w.b_ctx);
+    let check = expect_unchanged(&w.a, &w.remote);
+    let err = try_sync(&w.a_ctx, []).unwrap_err();
     assert!(
         matches!(&err, Error::DuplicateEntry { path } if path == "~/.dup"),
         "{err}"
@@ -172,12 +184,12 @@ fn two_entries_for_one_file_through_a_hard_link_stop() {
     let w = World::new();
     w.a.add(&w.a_ctx, ".x", b"x\n", 0o600, pass());
     w.a.add(&w.a_ctx, ".y", b"x\n", 0o600, pass());
-    confirmed(&w.a_ctx);
+    sync_confirming(&w.a_ctx);
     w.b.write_home(".x", b"x\n", 0o600);
     std::fs::hard_link(w.b.home().join(".x"), w.b.home().join(".y")).unwrap();
-    let check = unchanged(&w.b, &w.remote);
+    let check = expect_unchanged(&w.b, &w.remote);
     assert!(matches!(
-        sync(&w.b_ctx, []),
+        try_sync(&w.b_ctx, []),
         Err(Error::DuplicateEntry { .. })
     ));
     check();
@@ -199,7 +211,7 @@ fn a_git_merge_conflict_is_aborted_and_keeps_the_local_commit() {
     let base = w.b.state().base_commit;
 
     for _ in 0..2 {
-        let outcome = sync(&w.b_ctx, pass_and_confirm()).unwrap();
+        let outcome = try_sync(&w.b_ctx, pass_and_confirm()).unwrap();
         assert_eq!(outcome, SyncOutcome::MergeConflict);
         assert_eq!(w.b.last_subject(), "Update ~/.zshrc");
         assert_eq!(w.b.git().operation_in_progress().unwrap(), None);
@@ -231,8 +243,11 @@ fn a_remote_with_unrelated_history_is_refused() {
         .parse()
         .unwrap();
     w.remote.reset_branch(&orphan);
-    let check = unchanged(&w.b, &w.remote);
-    assert!(matches!(sync(&w.b_ctx, []), Err(Error::UnrelatedHistories)));
+    let check = expect_unchanged(&w.b, &w.remote);
+    assert!(matches!(
+        try_sync(&w.b_ctx, []),
+        Err(Error::UnrelatedHistories)
+    ));
     check();
 }
 
@@ -241,8 +256,8 @@ fn a_remote_without_kumo_toml_is_refused() {
     let w = World::new();
     w.remote
         .edit(|work| std::fs::remove_file(work.join("kumo.toml")).unwrap());
-    let check = unchanged(&w.b, &w.remote);
-    assert!(matches!(sync(&w.b_ctx, []), Err(Error::NotADataRepo)));
+    let check = expect_unchanged(&w.b, &w.remote);
+    assert!(matches!(try_sync(&w.b_ctx, []), Err(Error::NotADataRepo)));
     check();
 }
 
@@ -255,8 +270,8 @@ fn tampering_is_refused(
 ) {
     let w = World::new();
     w.remote.edit(change);
-    let check = unchanged(&w.b, &w.remote);
-    let err = sync(&w.b_ctx, answers).unwrap_err();
+    let check = expect_unchanged(&w.b, &w.remote);
+    let err = try_sync(&w.b_ctx, answers).unwrap_err();
     assert!(expected(&err), "{err}");
     check();
     assert_eq!(w.b.read_home(".evil"), None);
