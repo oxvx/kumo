@@ -216,10 +216,20 @@ impl Remote {
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// Undoes [`Remote::reject_pushes`].
+    pub fn accept_pushes(&self) {
+        std::fs::remove_file(self.path.join("hooks/pre-receive")).unwrap();
+    }
+
     /// Commits whatever `change` does to a fresh clone and pushes it to `main`. A change that
     /// must outlive the borrow of the remote calls [`push_change`] with the URL instead.
     pub fn edit(&self, change: impl FnOnce(&Path)) {
         push_change(self.url(), change);
+    }
+
+    /// Moves `main` to `id`, as a force push would.
+    pub fn reset_branch(&self, id: &CommitId) {
+        self.run_git(&["update-ref", "refs/heads/main", id.as_str()]);
     }
 }
 

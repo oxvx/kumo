@@ -2,6 +2,7 @@ mod add;
 mod cli;
 mod codec;
 mod commit;
+mod conflicts;
 mod fixtures;
 mod git;
 mod init;
