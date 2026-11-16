@@ -2,7 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use kumo::Error;
 use kumo::data::KUMO_PATHS;
-use kumo::git::{CommitId, Divergence, Git, MergeOutcome};
+use kumo::git::{CommitId, Divergence, Git, MAX_BLOB_SIZE, MergeOutcome, ObjectId};
 
 use crate::support::{Machine, Remote, run_git};
 
@@ -479,6 +479,174 @@ fn ignored_paths_are_still_staged() {
     commit_file(&a, &git, ".gitignore", b"store/\n", "Ignore");
     let id = commit_file(&a, &git, "store/x", b"x", "Store");
     assert_eq!(git.show_file(&id, "store/x").unwrap(), Some(b"x".to_vec()));
+}
+
+#[test]
+fn merge_base_and_ancestry() {
+    let remote = Remote::new();
+    let p = shared(&remote);
+    let base = p.a_git.head().unwrap().unwrap();
+    commit_file(&p.b, &p.b_git, "b", b"1\n", "B1");
+    p.b_git.push().unwrap();
+    let mine = commit_file(&p.a, &p.a_git, "a", b"1\n", "A1");
+    p.a_git.fetch().unwrap();
+    let theirs = p.a_git.remote_head().unwrap().unwrap();
+
+    assert_eq!(
+        p.a_git.merge_base(&mine, &theirs).unwrap(),
+        Some(base.clone())
+    );
+    assert!(p.a_git.is_ancestor(&base, &mine).unwrap());
+    assert!(p.a_git.is_ancestor(&mine, &mine).unwrap());
+    assert!(!p.a_git.is_ancestor(&theirs, &mine).unwrap());
+
+    let orphan: CommitId =
+        p.a.run_git(&["commit-tree", "HEAD^{tree}", "-m", "Orphan"])
+            .trim_end()
+            .parse()
+            .unwrap();
+    assert_eq!(p.a_git.merge_base(&mine, &orphan).unwrap(), None);
+    assert!(!p.a_git.is_ancestor(&orphan, &mine).unwrap());
+}
+
+#[test]
+fn list_dir_names_the_items_of_one_directory() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    a.write("entries/a.toml", b"a");
+    a.write("entries/sub/b", b"b");
+    a.write("other", b"o");
+    git.stage(&["entries", "other"]).unwrap();
+    let id = git.commit("Files").unwrap().unwrap();
+
+    let items = git.list_dir(&id, "entries").unwrap();
+    let summary: Vec<(&str, bool)> = items
+        .iter()
+        .map(|item| (item.name.as_str(), item.is_blob))
+        .collect();
+    assert_eq!(summary, [("a.toml", true), ("sub", false)]);
+    assert_eq!(git.read_blobs(&[items[0].object.clone()]).unwrap(), [b"a"]);
+    assert_eq!(git.list_dir(&id, "store").unwrap(), []);
+    assert_eq!(git.list_dir(&id, "other").unwrap(), []);
+}
+
+#[test]
+fn read_blobs_returns_exact_bytes_in_order_up_to_the_limit() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    let bytes = [0, 0xff, b'\n', b'\r', b'x'];
+    a.write(".gitattributes", b"store/* binary\n");
+    a.write("store/x", &bytes);
+    a.write("store/empty", b"");
+    git.stage(&[".gitattributes", "store"]).unwrap();
+    let id = git.commit("Store").unwrap().unwrap();
+    let items = git.list_dir(&id, "store").unwrap();
+    let (empty, x) = (items[0].object.clone(), items[1].object.clone());
+
+    assert_eq!(
+        git.read_blobs(&[x.clone(), empty.clone(), x.clone()])
+            .unwrap(),
+        [bytes.to_vec(), Vec::new(), bytes.to_vec()]
+    );
+    assert_eq!(git.read_blobs(&[]).unwrap(), Vec::<Vec<u8>>::new());
+
+    let dir = tempfile::tempdir().unwrap();
+    let large = dir.path().join("large");
+    let size = usize::try_from(MAX_BLOB_SIZE).unwrap() + 1;
+    std::fs::write(&large, vec![0; size]).unwrap();
+    let large: ObjectId = a
+        .run_git(&["hash-object", "-w", large.to_str().unwrap()])
+        .trim_end()
+        .parse()
+        .unwrap();
+    assert!(matches!(
+        git.read_blobs(&[x, large]),
+        Err(Error::BlobTooLarge)
+    ));
+    let missing: ObjectId = "0".repeat(40).parse().unwrap();
+    assert!(matches!(
+        git.read_blobs(&[missing]),
+        Err(Error::GitOutput { .. })
+    ));
+}
+
+#[test]
+fn operations_stopped_halfway_are_reported() {
+    let remote = Remote::new();
+    let p = shared(&remote);
+    let theirs = commit_file(&p.b, &p.b_git, "base", b"theirs\n", "B1");
+    p.b_git.push().unwrap();
+    let first = commit_file(&p.a, &p.a_git, "base", b"mine\n", "A1");
+    commit_file(&p.a, &p.a_git, "base", b"mine again\n", "A2");
+    p.a_git.fetch().unwrap();
+    assert_eq!(p.a_git.operation_in_progress().unwrap(), None);
+
+    for (start, abort, operation) in [
+        (
+            vec!["merge", "--no-edit", theirs.as_str()],
+            "merge",
+            "merge",
+        ),
+        (
+            vec!["cherry-pick", theirs.as_str()],
+            "cherry-pick",
+            "cherry-pick",
+        ),
+        (
+            vec!["revert", "--no-edit", first.as_str()],
+            "revert",
+            "revert",
+        ),
+        (vec!["rebase", theirs.as_str()], "rebase", "rebase"),
+    ] {
+        assert!(!p.a.try_git(&start), "{start:?} should stop on a conflict");
+        assert_eq!(
+            p.a_git.operation_in_progress().unwrap(),
+            Some(operation),
+            "{start:?}"
+        );
+        p.a.run_git(&[abort, "--abort"]);
+        assert_eq!(p.a_git.operation_in_progress().unwrap(), None, "{start:?}");
+    }
+}
+
+#[test]
+fn a_push_behind_the_remote_is_rejected() {
+    let remote = Remote::new();
+    let p = shared(&remote);
+    commit_file(&p.b, &p.b_git, "b", b"1\n", "B1");
+    p.b_git.push().unwrap();
+    commit_file(&p.a, &p.a_git, "a", b"1\n", "A1");
+    assert!(matches!(p.a_git.push(), Err(Error::PushRejected)));
+    p.a_git.fetch().unwrap();
+    assert!(matches!(p.a_git.push(), Err(Error::PushRejected)));
+
+    let theirs = p.a_git.remote_head().unwrap().unwrap();
+    p.a_git.merge(&theirs, "Merge").unwrap();
+    remote.reject_pushes();
+    assert!(matches!(
+        p.a_git.push(),
+        Err(Error::Git {
+            command: "push",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn reset_keep_moves_the_branch_and_its_files() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    let first = commit_file(&a, &git, "a", b"1\n", "First");
+    commit_file(&a, &git, "a", b"2\n", "Second");
+    a.write("untracked", b"u");
+    git.reset_keep(&first).unwrap();
+    assert_eq!(git.head().unwrap(), Some(first));
+    assert_eq!(std::fs::read(a.repo().join("a")).unwrap(), b"1\n");
+    assert_eq!(std::fs::read(a.repo().join("untracked")).unwrap(), b"u");
 }
 
 #[test]

@@ -81,16 +81,22 @@ fn begin_clears_what_a_killed_run_left() {
 }
 
 #[test]
-fn begin_refuses_a_merge_in_progress_or_a_detached_head() {
+fn begin_refuses_an_operation_in_progress_or_a_detached_head() {
     let (_remote, a, ctx) = started();
     let head = a.git().head().unwrap().unwrap();
 
     std::fs::write(a.repo().join(".git/MERGE_HEAD"), format!("{head}\n")).unwrap();
     assert!(matches!(
         RepoWrite::begin(&ctx),
-        Err(Error::MergeInProgress)
+        Err(Error::OperationInProgress("merge"))
     ));
     std::fs::remove_file(a.repo().join(".git/MERGE_HEAD")).unwrap();
+    std::fs::create_dir(a.repo().join(".git/rebase-merge")).unwrap();
+    assert!(matches!(
+        RepoWrite::begin(&ctx),
+        Err(Error::OperationInProgress("rebase"))
+    ));
+    std::fs::remove_dir(a.repo().join(".git/rebase-merge")).unwrap();
 
     a.run_git(&["checkout", "--quiet", "--detach"]);
     assert!(matches!(RepoWrite::begin(&ctx), Err(Error::DetachedHead)));

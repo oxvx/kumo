@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumo::crypto::SecretString;
@@ -94,18 +94,22 @@ const REPO_ENV_VARS: [&str; 6] = [
     "GIT_CONFIG_PARAMETERS",
 ];
 
-/// Runs git for test setup and inspection. Panics unless it succeeds.
-pub fn run_git(cwd: &Path, env: &[(OsString, OsString)], args: &[&str]) -> Vec<u8> {
+/// Runs git for test setup and inspection.
+fn git_output(cwd: &Path, env: &[(OsString, OsString)], args: &[&str]) -> Output {
     let mut cmd = Command::new("git");
     for var in REPO_ENV_VARS {
         cmd.env_remove(var);
     }
-    let out = cmd
-        .envs(env.iter().map(|(key, value)| (key, value)))
+    cmd.envs(env.iter().map(|(key, value)| (key, value)))
         .args(args)
         .current_dir(cwd)
         .output()
-        .expect("run git");
+        .expect("run git")
+}
+
+/// Runs git for test setup and inspection. Panics unless it succeeds.
+pub fn run_git(cwd: &Path, env: &[(OsString, OsString)], args: &[&str]) -> Vec<u8> {
+    let out = git_output(cwd, env, args);
     assert!(
         out.status.success(),
         "git {args:?}: {}",
@@ -337,5 +341,12 @@ impl Machine {
     /// Runs git in the data repository for setup or inspection.
     pub fn run_git(&self, args: &[&str]) -> String {
         String::from_utf8(run_git(&self.repo(), &self.env.git_env, args)).unwrap()
+    }
+
+    /// Runs git in the data repository and returns whether it succeeded.
+    pub fn try_git(&self, args: &[&str]) -> bool {
+        git_output(&self.repo(), &self.env.git_env, args)
+            .status
+            .success()
     }
 }

@@ -125,8 +125,8 @@ pub enum Error {
     #[error("unexpected output from git {command}")]
     GitOutput { command: &'static str },
 
-    #[error("invalid commit id '{}'", .0.escape_debug())]
-    InvalidCommitId(String),
+    #[error("invalid git object id '{}'", .0.escape_debug())]
+    InvalidObjectId(String),
 
     #[error(
         "git does not know who you are; run: git config --global user.name \"Your Name\" \
@@ -149,8 +149,14 @@ pub enum Error {
     #[error("'{}' already exists", shown(path))]
     DataRepoExists { path: PathBuf },
 
-    #[error("a merge is in progress in the data repository")]
-    MergeInProgress,
+    #[error("a git {0} is in progress in the data repository; finish or abort it first")]
+    OperationInProgress(&'static str),
+
+    #[error("the remote has new changes; sync again")]
+    PushRejected,
+
+    #[error("a file in the data repository is larger than 16 MiB")]
+    BlobTooLarge,
 
     #[error("nothing changed to commit")]
     NothingToCommit,

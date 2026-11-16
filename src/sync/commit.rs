@@ -33,13 +33,13 @@ pub struct RepoWrite<'a> {
 }
 
 impl<'a> RepoWrite<'a> {
-    /// Refuses a merge in progress and a detached `HEAD`, then unstages everything and makes
-    /// kumo's paths match `HEAD`. Untracked and ignored files under them, and temporary files of
-    /// atomic writes at the top of the work tree, are deleted.
+    /// Refuses a git operation in progress and a detached `HEAD`, then unstages everything and
+    /// makes kumo's paths match `HEAD`. Untracked and ignored files under them, and temporary files
+    /// of atomic writes at the top of the work tree, are deleted.
     pub fn begin(ctx: &'a Ctx) -> Result<Self> {
         let git = ctx.git();
-        if git.merge_in_progress()? {
-            return Err(Error::MergeInProgress);
+        if let Some(operation) = git.operation_in_progress()? {
+            return Err(Error::OperationInProgress(operation));
         }
         git.branch()?;
         git.restore_to_head(&KUMO_PATHS, &[TEMP_FILES])?;

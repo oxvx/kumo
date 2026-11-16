@@ -1,6 +1,6 @@
 //! Parsers for git's machine-readable output, and the cleanup applied to its error output.
 
-use crate::git::{CommitId, Divergence, StatusEntry};
+use crate::git::{CommitId, Divergence, ObjectId, StatusEntry, TreeItem};
 
 /// Lines of git's error output kept in an error.
 const MAX_STDERR_LINES: usize = 10;
@@ -48,6 +48,86 @@ pub(crate) fn left_right_counts(out: &[u8]) -> Option<Divergence> {
         ahead: ahead.parse().ok()?,
         behind: behind.parse().ok()?,
     })
+}
+
+/// `ls-tree -z --full-tree <commit> -- <dir>/`: records of `<mode> <type> <id>\t<path>` ending in
+/// NUL, each path starting with `dir_prefix`.
+pub(crate) fn tree_items(out: &[u8], dir_prefix: &str) -> Option<Vec<TreeItem>> {
+    if out.is_empty() {
+        return Some(Vec::new());
+    }
+    out.strip_suffix(b"\0")?
+        .split(|&b| b == 0)
+        .map(|record| {
+            let record = std::str::from_utf8(record).ok()?;
+            let (info, path) = record.split_once('\t')?;
+            let mut fields = info.split(' ');
+            let (_mode, kind, object) = (fields.next()?, fields.next()?, fields.next()?);
+            if fields.next().is_some() {
+                return None;
+            }
+            let name = path.strip_prefix(dir_prefix)?;
+            if name.is_empty() || name.contains('/') {
+                return None;
+            }
+            Some(TreeItem {
+                name: name.to_owned(),
+                is_blob: kind == "blob",
+                object: object.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+/// `cat-file --batch-check` for `ids`: one `<id> blob <size>` line for each. The sizes, or `None`
+/// when a line names another id, another type or a missing object.
+pub(crate) fn batch_check(out: &[u8], ids: &[ObjectId]) -> Option<Vec<u64>> {
+    let text = std::str::from_utf8(out.strip_suffix(b"\n")?).ok()?;
+    let lines: Vec<&str> = text.split('\n').collect();
+    if lines.len() != ids.len() {
+        return None;
+    }
+    lines
+        .iter()
+        .zip(ids)
+        .map(|(line, id)| blob_header(line, id))
+        .collect()
+}
+
+/// `cat-file --batch` for `ids`: for each, a `<id> blob <size>` line, the contents and a newline.
+pub(crate) fn batch(out: &[u8], ids: &[ObjectId]) -> Option<Vec<Vec<u8>>> {
+    let mut rest = out;
+    let mut blobs = Vec::with_capacity(ids.len());
+    for id in ids {
+        let end = rest.iter().position(|&b| b == b'\n')?;
+        let size = blob_header(std::str::from_utf8(&rest[..end]).ok()?, id)?;
+        let size = usize::try_from(size).ok()?;
+        let (contents, after) = rest[end + 1..].split_at_checked(size)?;
+        rest = after.strip_prefix(b"\n")?;
+        blobs.push(contents.to_vec());
+    }
+    rest.is_empty().then_some(blobs)
+}
+
+/// The size in a `<id> blob <size>` line about `id`.
+fn blob_header(line: &str, id: &ObjectId) -> Option<u64> {
+    let mut fields = line.split(' ');
+    let (found, kind, size) = (fields.next()?, fields.next()?, fields.next()?);
+    if fields.next().is_some() || found != id.as_str() || kind != "blob" {
+        return None;
+    }
+    if !size.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    size.parse().ok()
+}
+
+/// Whether `push --porcelain` output reports a ref that `origin` refused because it has commits
+/// that are not being pushed. A refusal by a hook on `origin` is not one.
+pub(crate) fn push_rejected(stdout: &[u8]) -> bool {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .any(|line| line.starts_with('!') && line.contains("\t[rejected]"))
 }
 
 /// Makes git's error output safe to show: hides credentials in URLs, replaces control characters
@@ -148,6 +228,84 @@ mod tests {
         );
         for bad in [&b"2 1\n"[..], b"2\t1", b"x\t1\n"] {
             assert_eq!(left_right_counts(bad), None);
+        }
+    }
+
+    fn object(c: char) -> ObjectId {
+        c.to_string().repeat(40).parse().unwrap()
+    }
+
+    #[test]
+    fn reads_tree_items() {
+        let (a, b) = (object('a'), object('b'));
+        let out = format!(
+            "100644 blob {a}\tentries/x.toml\0040000 tree {b}\tentries/sub\0120000 blob {b}\tentries/l\0"
+        );
+        let items = tree_items(out.as_bytes(), "entries/").unwrap();
+        let summary: Vec<(&str, bool, &ObjectId)> = items
+            .iter()
+            .map(|item| (item.name.as_str(), item.is_blob, &item.object))
+            .collect();
+        assert_eq!(
+            summary,
+            [("x.toml", true, &a), ("sub", false, &b), ("l", true, &b)]
+        );
+        assert_eq!(tree_items(b"", "entries/").unwrap(), []);
+        for bad in [
+            format!("100644 blob {a}\tentries/x"),
+            format!("100644 blob {a}\tstore/x\0"),
+            format!("100644 blob {a}\tentries/a/b\0"),
+            format!("100644 blob {a}\tentries/\0"),
+            "100644 blob abc\tentries/x\0".to_owned(),
+            format!("100644 blob {a} x\tentries/x\0"),
+        ] {
+            assert_eq!(tree_items(bad.as_bytes(), "entries/"), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn reads_batch_output() {
+        let (a, b) = (object('a'), object('b'));
+        let ids = [a.clone(), b.clone()];
+        let check = format!("{a} blob 3\n{b} blob 0\n");
+        assert_eq!(batch_check(check.as_bytes(), &ids), Some(vec![3, 0]));
+        for bad in [
+            format!("{a} blob 3\n"),
+            format!("{b} blob 3\n{a} blob 0\n"),
+            format!("{a} tree 3\n{b} blob 0\n"),
+            format!("{a} missing\n{b} blob 0\n"),
+            format!("{a} blob +3\n{b} blob 0\n"),
+            format!("{a} blob 3\n{b} blob 0"),
+        ] {
+            assert_eq!(batch_check(bad.as_bytes(), &ids), None, "{bad:?}");
+        }
+
+        let out = format!("{a} blob 3\nx\ny\n{b} blob 0\n\n");
+        assert_eq!(
+            batch(out.as_bytes(), &ids),
+            Some(vec![b"x\ny".to_vec(), Vec::new()])
+        );
+        for bad in [
+            format!("{a} blob 3\nx\ny\n"),
+            format!("{a} blob 3\nx\nyz{b} blob 0\n\n"),
+            format!("{a} blob 3\nx\ny\n{b} blob 0\n\nextra"),
+            format!("{a} blob 9\nx\ny\n{b} blob 0\n\n"),
+        ] {
+            assert_eq!(batch(bad.as_bytes(), &ids), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn tells_a_rejected_push_from_other_failures() {
+        let rejected =
+            b"To /r.git\n!\trefs/heads/main:refs/heads/main\t[rejected] (fetch first)\nDone\n";
+        assert!(push_rejected(rejected));
+        for other in [
+            &b"To /r.git\n!\trefs/heads/main:refs/heads/main\t[remote rejected] (pre-receive hook declined)\nDone\n"[..],
+            b"To /r.git\n=\trefs/heads/main:refs/heads/main\t[up to date]\nDone\n",
+            b"",
+        ] {
+            assert!(!push_rejected(other));
         }
     }
 

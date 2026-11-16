@@ -293,7 +293,7 @@ fn a_merge_in_progress_is_refused() {
             &mut ScriptedPrompts::new([]),
             &home_path(".zshrc")
         ),
-        Err(Error::MergeInProgress)
+        Err(Error::OperationInProgress("merge"))
     ));
 }
 
