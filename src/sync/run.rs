@@ -16,9 +16,7 @@ use crate::sync::detect::{self, Decision, EntryTree};
 use crate::sync::{Ctx, Prompts, Session, SyncOutcome, SyncPlan};
 use crate::{Error, Result};
 
-/// Syncs the data repository with `origin`, and the home files with the data repository: fetches,
-/// checks the remote's `kumo.toml`, predicts the merge, judges every entry, asks to confirm, then
-/// commits the home files to send, merges, writes the home files to receive and pushes.
+/// Syncs the data repository with `origin`, and the home files with the data repository.
 ///
 /// Every entry is judged before anything changes: when one conflicts, nothing is committed,
 /// written or pushed. Nothing is asked when already up to date. Confirmation is asked when there

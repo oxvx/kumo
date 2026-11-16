@@ -53,7 +53,7 @@ impl Config {
 }
 
 /// The name of this machine, written into every commit as `Machine: <name>`. Not empty, at most
-/// 64 characters, no control characters and no whitespace at either end.
+/// `MAX_MACHINE_NAME_CHARS` characters, no control characters and no whitespace at either end.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct MachineName(String);
@@ -164,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_the_documented_text() {
+    fn round_trips_its_exact_text() {
         let text = config("a").to_toml().unwrap();
         assert_eq!(text, "machine = \"a\"\n");
         assert_eq!(Config::from_toml(&text).unwrap(), config("a"));

@@ -68,6 +68,7 @@ impl State {
         }
     }
 
+    /// Sets `last_sync` to `at`, or to 0 when `at` is before the Unix epoch.
     pub fn set_last_sync(&mut self, at: SystemTime) {
         self.last_sync = Some(at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
     }
@@ -114,7 +115,7 @@ mod tests {
     }
 
     #[test]
-    fn writes_the_documented_json() {
+    fn writes_pretty_json_with_a_final_newline() {
         assert_eq!(
             state().to_json(),
             "{\n  \"recorded\": {\n    \"0123456789ab\": {\n      \"path\": \"~/.zshrc\",\n      \

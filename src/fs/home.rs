@@ -155,8 +155,7 @@ pub fn read_home_file(path: &HomePath, home: &Path, data_repo: &Path) -> Result<
     if !metadata.is_file() {
         return Err(Error::NotAFile { path: real });
     }
-    // `real` has no symlinks, so a symlink found while opening it was put there after the checks
-    // above; the opened file is checked again for the same reason.
+    // Refuses a symlink or a non-file that replaced `real` after the checks above.
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(O_NONBLOCK | O_NOFOLLOW_ANY)
@@ -206,8 +205,7 @@ pub fn write_home_file(
 
 /// Checks that writing `path` would not write inside `data_repo`: the file it finally names, or
 /// when that does not exist yet, its nearest existing directory, must be outside `data_repo`. A
-/// `..` after that directory is refused, since it can only be resolved once the missing
-/// directories are created.
+/// `..` in the missing part after that directory is refused.
 pub fn check_write_target(path: &HomePath, home: &Path, data_repo: &Path) -> Result<()> {
     let refuse = |reason| Error::InvalidHomePath {
         path: path.to_string(),

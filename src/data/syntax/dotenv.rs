@@ -161,6 +161,8 @@ fn ends_inside_quote(value: &str) -> bool {
 }
 
 /// Replaces every value of a secret variable with `encrypt(var, value)`. Every other byte is kept.
+/// [`Error::UnparseableLine`] for a line that is not an assignment, comment or blank line, and
+/// [`Error::UnclosedQuote`] for a secret value that ends inside a quote.
 pub(crate) fn encrypt_values(
     text: &str,
     vars: &SecretVars,

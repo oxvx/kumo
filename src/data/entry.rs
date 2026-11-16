@@ -311,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn writes_the_documented_fields() {
+    fn writes_the_fields_in_order() {
         assert_eq!(
             entry(dotenv(&["B", "A"])).to_toml().unwrap(),
             "path = \"~/.config/app/.env\"\npermissions = \"0600\"\nencryption = \"values\"\nsyntax = \"dotenv\"\nsecrets = [\"A\", \"B\"]\n"

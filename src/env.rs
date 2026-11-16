@@ -14,7 +14,7 @@ pub enum Clock {
     Fixed(SystemTime),
 }
 
-/// Inputs from the process. Only `main.rs` builds one for a real run; tests build their own.
+/// Inputs from the process.
 #[derive(Clone, Debug)]
 pub struct Env {
     pub home: PathBuf,
@@ -83,7 +83,7 @@ mod tests {
     }
 
     #[test]
-    fn paths_follow_the_documented_layout() {
+    fn paths_are_inside_the_data_repository() {
         let paths = Paths::new(Path::new("/h"));
         assert_eq!(paths.data_repo, Path::new("/h/.kumo"));
         assert_eq!(paths.machine_dir, Path::new("/h/.kumo/.git/kumo"));

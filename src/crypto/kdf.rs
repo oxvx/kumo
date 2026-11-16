@@ -10,6 +10,7 @@ const PRODUCTION_MIN_LOG_N: u8 = 17;
 const MAX_LOG_N: u8 = 20;
 const MAX_R: u32 = 16;
 const MAX_P: u32 = 4;
+/// Largest memory scrypt may use. scrypt uses `128 * r * 2^log_n` bytes.
 const MAX_MEMORY_BYTES: u64 = 1 << 30;
 
 #[cfg(all(feature = "insecure-test-kdf", not(debug_assertions)))]
@@ -31,6 +32,8 @@ pub struct KdfParams {
 }
 
 impl KdfParams {
+    /// [`Error::InvalidKdfParams`] unless `log_n` is at least [`MIN_LOG_N`], every parameter is
+    /// within its maximum and the memory scrypt needs is within `MAX_MEMORY_BYTES`.
     pub fn new(log_n: u8, r: u32, p: u32) -> Result<Self> {
         Self::with_min(log_n, r, p, MIN_LOG_N)
     }

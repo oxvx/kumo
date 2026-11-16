@@ -118,7 +118,7 @@ impl fmt::Debug for StoreKeys {
     }
 }
 
-/// SHA-256 of a file's decrypted content. Written as 64 lowercase hex digits.
+/// SHA-256 of a file's decoded content. Written as 64 lowercase hex digits.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ContentHash([u8; 32]);

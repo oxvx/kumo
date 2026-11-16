@@ -19,7 +19,7 @@ pub(crate) struct EntryBlobs {
     pub store_blob: ObjectId,
 }
 
-/// The entries of one commit, as blob ids. Reading them is a separate step.
+/// The entries of one commit, as blob ids.
 pub(crate) type EntryTree = BTreeMap<EntryId, EntryBlobs>;
 
 /// Lists the entries of `commit`. Every item in `entries/` and `store/` must be a blob (a file or a
@@ -212,7 +212,7 @@ fn decide(
 }
 
 /// [`decide`], except that sending the home file is a conflict when the upstream changed the entry
-/// since the merge base: the local commit would then conflict with the upstream's change.
+/// since the merge base.
 pub(crate) fn judge(
     local: Option<ContentHash>,
     recorded: Option<ContentHash>,

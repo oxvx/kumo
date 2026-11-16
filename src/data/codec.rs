@@ -1,7 +1,7 @@
 //! Converts between a home file's bytes and the bytes stored in `store/<id>`.
 //!
 //! A store is a 6-byte header naming the encryption, then a body that authenticates the entry's
-//! metadata as well as the content: a store decodes only with the entry it was encoded for.
+//! fields as well as the content: a store decodes only with the entry it was encoded for.
 
 use crate::crypto::{StoreKeys, file, mac, values};
 use crate::data::entry::{Encryption, Entry, EntryId};
@@ -95,7 +95,7 @@ fn strip_verified_mac<'a>(keys: &StoreKeys, context: &[u8], body: &'a [u8]) -> R
     }
 }
 
-/// The metadata of entry `id` that its store authenticates, each field length-prefixed:
+/// The fields of entry `id` that its store authenticates, each length-prefixed:
 /// [`CONTEXT_LABEL`], id, path, permissions, encryption, then for values the syntax, the number of
 /// identifiers and each identifier in sorted order.
 fn entry_context(id: EntryId, entry: &Entry) -> Vec<u8> {
@@ -179,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn context_bytes_match_the_spec() {
+    fn context_bytes_are_length_prefixed_fields() {
         let file = b"\0\0\0\x0dkumo-v1 entry\0\0\0\x0c0123456789ab\0\0\0\x06~/.env\
                      \0\0\0\x040600\0\0\0\x04file";
         assert_eq!(entry_context(id(), &entry(Encryption::File)), file);

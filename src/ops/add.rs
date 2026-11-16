@@ -15,11 +15,9 @@ use crate::{Error, Result};
 
 /// Encrypts the whole home file `path` into the data repository and commits it locally.
 ///
-/// Starts like [`RepoWrite::begin`], which unstages everything in the data repository. The home
-/// file is read and checked against the tracked entries before any question. Then takes the store
-/// keys from `session`, asking for the passphrase when it does not have them, or asks for a new
-/// passphrase when the data repository has no data key yet; a new key is kept in `session` only
-/// when the commit and the state are saved. `None` when the user cancels.
+/// The home file is read and checked against the tracked entries before any question. A new data
+/// key is kept in `session` only once the commit and the state are saved. `None` when the user
+/// cancels.
 pub fn add(
     ctx: &Ctx,
     session: &mut Session,

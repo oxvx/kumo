@@ -25,7 +25,8 @@ use crate::{Error, Result};
 /// Times the passphrase is asked for before giving up.
 const PASSPHRASE_ATTEMPTS: usize = 3;
 
-/// Questions the engine asks the user. `None` means the user cancelled.
+/// Questions the engine asks the user. A `None` answer, or `false` from `confirm`, means the user
+/// cancelled.
 pub trait Prompts {
     /// The passphrase of the data repository. `retry` is true after a wrong one.
     fn passphrase(&mut self, retry: bool) -> Option<SecretString>;
@@ -89,10 +90,7 @@ pub struct Ctx {
 impl Ctx {
     /// Locks the data repository in the home directory of `env`, reads this machine's name and
     /// parses the local `kumo.toml`, which must be in a format this build reads. `kdf` is used only
-    /// to create a new data key.
-    ///
-    /// The data repository must exist; this never creates it. [`Error::Locked`] while another run
-    /// holds the lock.
+    /// to create a new data key. [`Error::Locked`] while another run holds the lock.
     pub fn open(env: &Env, kdf: KdfParams) -> Result<Self> {
         let paths = env.paths();
         let lock = Lock::acquire(&paths.lock)?;
