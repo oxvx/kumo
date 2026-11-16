@@ -93,7 +93,7 @@ impl<'a> RepoWrite<'a> {
     }
 
     fn write(&mut self, rel: String, bytes: &[u8]) -> Result<()> {
-        atomic::write_private_no_follow(&self.ctx.paths().data_repo.join(&rel), bytes)?;
+        atomic::write_private_replacing_links(&self.ctx.paths().data_repo.join(&rel), bytes)?;
         self.written.push(rel);
         Ok(())
     }

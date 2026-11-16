@@ -2,7 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use kumo::Error;
 use kumo::data::KUMO_PATHS;
-use kumo::git::{CommitId, Divergence, Git, MAX_BLOB_SIZE, MergeOutcome, ObjectId};
+use kumo::git::{CommitId, Divergence, Git, MAX_BLOB_BYTES, MergeOutcome, ObjectId};
 
 use crate::support::{Machine, Remote, run_git};
 
@@ -39,8 +39,8 @@ fn an_empty_remote_clones_onto_its_unborn_branch() {
     let git = a.clone_remote(&remote);
     assert_eq!(git.head().unwrap(), None);
     assert_eq!(git.branch().unwrap(), "main");
-    assert_eq!(git.remote_head().unwrap(), None);
-    assert_eq!(git.status().unwrap(), []);
+    assert_eq!(git.upstream_head().unwrap(), None);
+    a.assert_clean();
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn pushed_commits_reach_another_machine() {
     assert_eq!(remote.branch_tip("main"), first);
 
     b_git.fetch().unwrap();
-    assert_eq!(b_git.remote_head().unwrap(), Some(first.clone()));
+    assert_eq!(b_git.upstream_head().unwrap(), Some(first.clone()));
     assert_eq!(b_git.merge(&first, "Merge").unwrap(), MergeOutcome::Merged);
     assert_eq!(b_git.head().unwrap(), Some(first));
     assert_eq!(std::fs::read(b.repo().join("a")).unwrap(), b"1\n");
@@ -97,7 +97,7 @@ fn pushed_commits_reach_another_machine() {
     let second = commit_file(&a, &a_git, "a", b"2\n", "Second");
     a_git.push().unwrap();
     b_git.fetch().unwrap();
-    assert_eq!(b_git.remote_head().unwrap(), Some(second));
+    assert_eq!(b_git.upstream_head().unwrap(), Some(second));
 }
 
 #[test]
@@ -136,61 +136,6 @@ fn show_file_rejects_a_commit_the_repository_lacks() {
 }
 
 #[test]
-fn changed_paths_lists_additions_changes_and_deletions() {
-    let remote = Remote::new();
-    let a = Machine::new("Test A");
-    let git = a.clone_remote(&remote);
-    a.write("a", b"1\n");
-    a.write("b", b"1\n");
-    git.stage(&["a", "b"]).unwrap();
-    let first = git.commit("First").unwrap().unwrap();
-
-    a.write("a", b"2\n");
-    std::fs::remove_file(a.repo().join("b")).unwrap();
-    a.write("c", b"1\n");
-    git.stage(&["a", "b", "c"]).unwrap();
-    let second = git.commit("Second").unwrap().unwrap();
-
-    assert_eq!(git.changed_paths(&first, &second).unwrap(), ["a", "b", "c"]);
-    assert_eq!(
-        git.changed_paths(&second, &second).unwrap(),
-        Vec::<String>::new()
-    );
-}
-
-#[test]
-fn status_reports_each_kind_of_change() {
-    let remote = Remote::new();
-    let a = Machine::new("Test A");
-    let git = a.clone_remote(&remote);
-    a.write("kept", b"1\n");
-    a.write("gone", b"1\n");
-    git.stage(&["kept", "gone"]).unwrap();
-    git.commit("First").unwrap();
-    assert_eq!(git.status().unwrap(), []);
-
-    a.write("kept", b"2\n");
-    a.write("dir/with space", b"new\n");
-    std::fs::remove_file(a.repo().join("gone")).unwrap();
-    git.stage(&["gone"]).unwrap();
-    let mut seen: Vec<(char, char, String)> = git
-        .status()
-        .unwrap()
-        .into_iter()
-        .map(|e| (char::from(e.index), char::from(e.worktree), e.path))
-        .collect();
-    seen.sort_by(|x, y| x.2.cmp(&y.2));
-    assert_eq!(
-        seen,
-        [
-            ('?', '?', "dir/with space".to_owned()),
-            ('D', ' ', "gone".to_owned()),
-            (' ', 'M', "kept".to_owned()),
-        ]
-    );
-}
-
-#[test]
 fn divergence_counts_both_sides() {
     let remote = Remote::new();
     let p = shared(&remote);
@@ -200,7 +145,7 @@ fn divergence_counts_both_sides() {
     commit_file(&p.a, &p.a_git, "a2", b"1\n", "A2");
 
     p.a_git.fetch().unwrap();
-    let theirs = p.a_git.remote_head().unwrap().unwrap();
+    let theirs = p.a_git.upstream_head().unwrap().unwrap();
     assert_eq!(
         p.a_git.divergence(&theirs).unwrap(),
         Divergence {
@@ -219,7 +164,7 @@ fn a_clean_merge_of_divergent_history_commits_with_the_message() {
     commit_file(&p.a, &p.a_git, "a", b"1\n", "A1");
 
     p.a_git.fetch().unwrap();
-    let theirs = p.a_git.remote_head().unwrap().unwrap();
+    let theirs = p.a_git.upstream_head().unwrap().unwrap();
     let message = "Merge\n\nMachine: Test A";
     assert_eq!(
         p.a_git.merge(&theirs, message).unwrap(),
@@ -243,18 +188,18 @@ fn a_conflicting_merge_can_be_aborted() {
     let mine = commit_file(&p.a, &p.a_git, "base", b"mine\n", "A1");
 
     p.a_git.fetch().unwrap();
-    let theirs = p.a_git.remote_head().unwrap().unwrap();
+    let theirs = p.a_git.upstream_head().unwrap().unwrap();
     assert_eq!(
         p.a_git.merge(&theirs, "Merge").unwrap(),
         MergeOutcome::Conflicted
     );
-    assert!(p.a_git.merge_in_progress().unwrap());
+    assert_eq!(p.a_git.operation_in_progress().unwrap(), Some("merge"));
 
     p.a_git.merge_abort().unwrap();
-    assert!(!p.a_git.merge_in_progress().unwrap());
+    assert_eq!(p.a_git.operation_in_progress().unwrap(), None);
     assert_eq!(p.a_git.head().unwrap(), Some(mine));
     assert_eq!(std::fs::read(p.a.repo().join("base")).unwrap(), b"mine\n");
-    assert_eq!(p.a_git.status().unwrap(), []);
+    p.a.assert_clean();
 }
 
 #[test]
@@ -279,13 +224,13 @@ fn a_merge_commit_without_an_author_is_reported_and_leaves_no_merge() {
     let mine = commit_file(&p.a, &p.a_git, "a", b"1\n", "A1");
 
     p.a_git.fetch().unwrap();
-    let theirs = p.a_git.remote_head().unwrap().unwrap();
+    let theirs = p.a_git.upstream_head().unwrap().unwrap();
     let git = p.a.git_without_identity();
     let err = git.merge(&theirs, "Merge").unwrap_err();
     assert!(matches!(err, Error::GitIdentityMissing), "{err}");
-    assert!(!git.merge_in_progress().unwrap());
+    assert_eq!(git.operation_in_progress().unwrap(), None);
     assert_eq!(git.head().unwrap(), Some(mine));
-    assert_eq!(git.status().unwrap(), []);
+    p.a.assert_clean();
 }
 
 #[test]
@@ -363,7 +308,7 @@ fn repository_settings_cannot_sign_hook_or_change_merges() {
     );
 
     p.a_git.fetch().unwrap();
-    let theirs = p.a_git.remote_head().unwrap().unwrap();
+    let theirs = p.a_git.upstream_head().unwrap().unwrap();
     assert_eq!(
         p.a_git.merge(&theirs, "Merge").unwrap(),
         MergeOutcome::Merged
@@ -385,7 +330,7 @@ fn restore_to_head_works_before_the_first_commit() {
     git.stage(&["kumo.toml"]).unwrap();
 
     git.restore_to_head(&KUMO_PATHS, &[]).unwrap();
-    assert_eq!(git.status().unwrap(), []);
+    a.assert_clean();
     assert!(!a.repo().join("kumo.toml").exists());
     assert!(!a.repo().join("store").exists());
 }
@@ -422,12 +367,7 @@ fn restore_to_head_restores_kumo_paths_and_unstages_the_rest() {
         assert!(!a.repo().join(gone).exists(), "{gone}");
     }
     assert_eq!(read(&a, "README"), b"mine\n");
-    let status = git.status().unwrap();
-    assert_eq!(status.len(), 1);
-    assert_eq!(
-        (status[0].index, status[0].worktree, status[0].path.as_str()),
-        (b'?', b'?', "README")
-    );
+    assert_eq!(a.status(), ["?? README"]);
 }
 
 #[test]
@@ -439,7 +379,7 @@ fn restore_to_head_with_no_paths_deletes_nothing() {
     git.stage(&["untracked"]).unwrap();
     git.restore_to_head(&[], &[]).unwrap();
     assert_eq!(read(&a, "untracked"), b"x");
-    assert_eq!(git.status().unwrap().len(), 1);
+    assert_eq!(a.status(), ["?? untracked"]);
 }
 
 #[test]
@@ -490,7 +430,7 @@ fn merge_base_and_ancestry() {
     p.b_git.push().unwrap();
     let mine = commit_file(&p.a, &p.a_git, "a", b"1\n", "A1");
     p.a_git.fetch().unwrap();
-    let theirs = p.a_git.remote_head().unwrap().unwrap();
+    let theirs = p.a_git.upstream_head().unwrap().unwrap();
 
     assert_eq!(
         p.a_git.merge_base(&mine, &theirs).unwrap(),
@@ -554,7 +494,7 @@ fn read_blobs_returns_exact_bytes_in_order_up_to_the_limit() {
 
     let dir = tempfile::tempdir().unwrap();
     let large = dir.path().join("large");
-    let size = usize::try_from(MAX_BLOB_SIZE).unwrap() + 1;
+    let size = usize::try_from(MAX_BLOB_BYTES).unwrap() + 1;
     std::fs::write(&large, vec![0; size]).unwrap();
     let large: ObjectId = a
         .run_git(&["hash-object", "-w", large.to_str().unwrap()])
@@ -623,7 +563,7 @@ fn a_push_behind_the_remote_is_rejected() {
     p.a_git.fetch().unwrap();
     assert!(matches!(p.a_git.push(), Err(Error::PushRejected)));
 
-    let theirs = p.a_git.remote_head().unwrap().unwrap();
+    let theirs = p.a_git.upstream_head().unwrap().unwrap();
     p.a_git.merge(&theirs, "Merge").unwrap();
     remote.reject_pushes();
     assert!(matches!(

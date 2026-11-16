@@ -156,7 +156,10 @@ pub(crate) fn check_duplicates(
     let mut files = Vec::new();
     for (id, entry) in entries {
         let same_path = !paths.insert(entry.path.as_str().to_ascii_lowercase());
-        let file = home_files.get(id).and_then(Option::as_ref).map(|f| f.id);
+        let file = home_files
+            .get(id)
+            .and_then(Option::as_ref)
+            .map(|f| f.file_id);
         let same_file = file.is_some_and(|file| files.contains(&file));
         if same_path || same_file {
             return Err(Error::DuplicateEntry {
@@ -361,10 +364,10 @@ mod tests {
     }
 
     fn home_file(file: Option<FileId>) -> Option<HomeFile> {
-        file.map(|id| HomeFile {
+        file.map(|file_id| HomeFile {
             bytes: Vec::new(),
             permissions: "0600".parse().unwrap(),
-            id,
+            file_id,
         })
     }
 
@@ -374,8 +377,8 @@ mod tests {
         let a = dir.path().join("a");
         std::fs::write(&a, b"").unwrap();
         std::fs::write(dir.path().join("b"), b"").unwrap();
-        let file_a = crate::fs::home::file_id(&a);
-        let file_b = crate::fs::home::file_id(&dir.path().join("b"));
+        let file_a = crate::fs::home::file_id_of(&a);
+        let file_b = crate::fs::home::file_id_of(&dir.path().join("b"));
 
         let entries: BTreeMap<EntryId, Entry> =
             [(id(1), entry("~/.a")), (id(2), entry("~/.b"))].into();

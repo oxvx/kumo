@@ -1,6 +1,6 @@
 //! Parsers for git's machine-readable output, and the cleanup applied to its error output.
 
-use crate::git::{CommitId, Divergence, ObjectId, StatusEntry, TreeItem};
+use crate::git::{CommitId, Divergence, ObjectId, TreeItem};
 
 /// Lines of git's error output kept in an error.
 const MAX_STDERR_LINES: usize = 10;
@@ -12,32 +12,6 @@ const MAX_STDERR_BYTES: usize = 2000;
 pub(crate) fn commit_id_line(out: &[u8]) -> Option<CommitId> {
     let line = std::str::from_utf8(out.strip_suffix(b"\n")?).ok()?;
     line.parse().ok()
-}
-
-/// Fields separated by NUL, as printed by `-z`. Paths that are not UTF-8 are decoded lossily.
-pub(crate) fn nul_separated(out: &[u8]) -> Vec<String> {
-    out.split(|&b| b == 0)
-        .filter(|field| !field.is_empty())
-        .map(|field| String::from_utf8_lossy(field).into_owned())
-        .collect()
-}
-
-/// `status --porcelain=v1 -z --no-renames`: records of `XY <path>` ending in NUL.
-pub(crate) fn status_z(out: &[u8]) -> Option<Vec<StatusEntry>> {
-    if out.is_empty() {
-        return Some(Vec::new());
-    }
-    out.strip_suffix(b"\0")?
-        .split(|&b| b == 0)
-        .map(|record| match record {
-            [index, worktree, b' ', path @ ..] if !path.is_empty() => Some(StatusEntry {
-                index: *index,
-                worktree: *worktree,
-                path: String::from_utf8_lossy(path).into_owned(),
-            }),
-            _ => None,
-        })
-        .collect()
 }
 
 /// `rev-list --left-right --count HEAD...<other>`: `<ahead>\t<behind>\n`.
@@ -186,35 +160,6 @@ mod tests {
         for bad in [ID.to_owned(), format!("{ID}\n{ID}\n"), "abc\n".to_owned()] {
             assert_eq!(commit_id_line(bad.as_bytes()), None, "{bad:?}");
         }
-    }
-
-    #[test]
-    fn splits_nul_separated_fields() {
-        assert_eq!(nul_separated(b"a\0dir/b c\0"), ["a", "dir/b c"]);
-        assert_eq!(nul_separated(b""), Vec::<String>::new());
-    }
-
-    #[test]
-    fn reads_porcelain_status() {
-        let entries = status_z(b" M a\0?? dir/with space\0D  d\0UU e\0?? new\nline\0").unwrap();
-        let summary: Vec<(u8, u8, &str)> = entries
-            .iter()
-            .map(|e| (e.index, e.worktree, e.path.as_str()))
-            .collect();
-        assert_eq!(
-            summary,
-            [
-                (b' ', b'M', "a"),
-                (b'?', b'?', "dir/with space"),
-                (b'D', b' ', "d"),
-                (b'U', b'U', "e"),
-                (b'?', b'?', "new\nline"),
-            ]
-        );
-        assert_eq!(status_z(b"").unwrap(), []);
-        assert_eq!(status_z(b" M a"), None);
-        assert_eq!(status_z(b"M\0"), None);
-        assert_eq!(status_z(b"\0"), None);
     }
 
     #[test]

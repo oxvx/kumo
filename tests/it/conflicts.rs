@@ -203,7 +203,7 @@ fn a_git_merge_conflict_is_aborted_and_keeps_the_local_commit() {
         assert_eq!(outcome, SyncOutcome::MergeConflict);
         assert_eq!(w.b.last_subject(), "Update ~/.zshrc");
         assert_eq!(w.b.git().operation_in_progress().unwrap(), None);
-        assert_eq!(w.b.git().status().unwrap(), []);
+        w.b.assert_clean();
         assert_eq!(w.remote.branch_tip("main"), tip);
         let state = w.b.state();
         assert_eq!(state.recorded[&w.zshrc].hash, ContentHash::of(b"zsh 2\n"));

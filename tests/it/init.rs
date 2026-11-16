@@ -33,7 +33,7 @@ fn an_empty_remote_is_initialized_and_pushed() {
 
     let head = a.git().head().unwrap().unwrap();
     assert_eq!(remote.branch_tip("main"), head);
-    assert_eq!(a.git().remote_head().unwrap(), Some(head.clone()));
+    assert_eq!(a.git().upstream_head().unwrap(), Some(head.clone()));
     assert_eq!(
         a.run_git(&["log", "--format=%B"]).trim_end(),
         "Initialize kumo\n\nMachine: Test A"
@@ -46,7 +46,7 @@ fn an_empty_remote_is_initialized_and_pushed() {
         std::fs::read_to_string(a.repo().join(".gitattributes")).unwrap(),
         "store/* binary\n"
     );
-    assert_eq!(a.git().status().unwrap(), []);
+    a.assert_clean();
 
     let state = State::load(&ctx.paths().state).unwrap();
     assert_eq!(state.base_commit, Some(head));

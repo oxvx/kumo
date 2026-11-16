@@ -7,7 +7,7 @@ use crate::data::entry::{Encryption, Entry, EntryId, load_entries};
 use crate::data::manifest::Manifest;
 use crate::data::{ENTRIES_DIR, MANIFEST_FILE, entry_file, store_file};
 use crate::fs;
-use crate::fs::home::{HomePath, file_id, read_home_file};
+use crate::fs::home::{HomePath, file_id_of, read_home_file};
 use crate::state::State;
 use crate::sync::commit::{RepoWrite, encode_store};
 use crate::sync::{Ctx, Prompts, Session, new_sealed_key};
@@ -31,8 +31,9 @@ pub fn add(
     let home = &ctx.env().home;
     let file = read_home_file(path, home, repo)?;
     let entries = load_entries(&repo.join(ENTRIES_DIR))?;
-    let same_file =
-        |entry: &Entry| entry.path == *path || file_id(&entry.path.expand(home)) == Some(file.id);
+    let same_file = |entry: &Entry| {
+        entry.path == *path || file_id_of(&entry.path.expand(home)) == Some(file.file_id)
+    };
     if entries.values().any(same_file) {
         return Err(Error::AlreadyTracked {
             path: path.to_string(),

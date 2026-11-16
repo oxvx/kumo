@@ -77,12 +77,12 @@ impl fmt::Display for Permissions {
 
 /// Creates `dir` and its missing ancestors with mode 0700. Existing directories are left as they
 /// are.
-pub fn create_private_dirs(dir: &Path) -> Result<()> {
+pub fn create_private_dir_all(dir: &Path) -> Result<()> {
     if dir.as_os_str().is_empty() || dir.is_dir() {
         return Ok(());
     }
     if let Some(up) = dir.parent() {
-        create_private_dirs(up)?;
+        create_private_dir_all(up)?;
     }
     create_private_dir(dir)
 }
@@ -198,7 +198,7 @@ mod tests {
         std::fs::write(&file, b"").unwrap();
         for dir in [file.clone(), file.join("d")] {
             assert!(matches!(
-                create_private_dirs(&dir),
+                create_private_dir_all(&dir),
                 Err(Error::Io {
                     action: "create directory",
                     ..
@@ -225,12 +225,12 @@ mod tests {
         std::fs::create_dir(&existing).unwrap();
         std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        create_private_dirs(&existing.join("b/c")).unwrap();
+        create_private_dir_all(&existing.join("b/c")).unwrap();
         assert_eq!(file_mode(&existing), 0o755);
         assert_eq!(file_mode(&existing.join("b")), 0o700);
         assert_eq!(file_mode(&existing.join("b/c")), 0o700);
 
-        create_private_dirs(&existing.join("b/c")).unwrap();
+        create_private_dir_all(&existing.join("b/c")).unwrap();
     }
 
     #[test]

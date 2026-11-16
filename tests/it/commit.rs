@@ -24,7 +24,7 @@ fn dropping_a_write_puts_the_repository_back() {
     tx.write_store(id(), b"stored").unwrap();
     tx.write_entry(id(), &entry()).unwrap();
     drop(tx);
-    assert_eq!(a.git().status().unwrap(), []);
+    a.assert_clean();
     assert!(!a.repo().join("store").exists());
     assert!(!a.repo().join("entries").exists());
 }
@@ -47,14 +47,14 @@ fn a_commit_has_the_trailer_and_advances_the_base() {
         "Add ~/.zshrc\n\nMachine: Test A"
     );
     assert_eq!(
-        a.git().changed_paths(&parent, &commit).unwrap(),
+        a.changed_paths(&parent, &commit),
         ["entries/000000000001.toml", "store/000000000001"]
     );
     assert_eq!(
         State::load(&ctx.paths().state).unwrap().base_commit,
         Some(commit)
     );
-    assert_eq!(a.git().status().unwrap(), []);
+    a.assert_clean();
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn begin_clears_what_a_killed_run_left() {
     a.write(".kumo-0123456789abcdef.tmp", b"x");
     a.write("kumo.toml", b"format = 1\n# changed\n");
     drop(RepoWrite::begin(&ctx).unwrap());
-    assert_eq!(a.git().status().unwrap(), []);
+    a.assert_clean();
 }
 
 #[test]

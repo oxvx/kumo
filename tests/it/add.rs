@@ -5,7 +5,7 @@ use kumo::crypto::{ContentHash, SecretString, StoreKeys};
 use kumo::data::codec;
 use kumo::data::entry::{Entry, EntryId};
 use kumo::data::manifest::Manifest;
-use kumo::fs::home::MAX_FILE_SIZE;
+use kumo::fs::home::MAX_FILE_BYTES;
 use kumo::git::CommitId;
 use kumo::ops::add::add;
 use kumo::state::State;
@@ -80,7 +80,7 @@ fn the_first_add_creates_the_data_key_and_commits() {
         "Add ~/.zshrc\n\nMachine: Test A"
     );
     assert_eq!(
-        a.git().changed_paths(&parent, &head).unwrap(),
+        a.changed_paths(&parent, &head),
         [
             format!("entries/{id}.toml"),
             "kumo.toml".to_owned(),
@@ -96,7 +96,7 @@ fn the_first_add_creates_the_data_key_and_commits() {
     assert_eq!(state.recorded[&id].path, home_path(".zshrc"));
     assert_eq!(state.recorded[&id].hash, ContentHash::of(b"export A=1\n"));
     assert_eq!(state.base_commit, Some(head));
-    assert_eq!(a.git().status().unwrap(), []);
+    a.assert_clean();
 
     a.write_home(".bashrc", b"b\n", 0o600);
     let second = add(
@@ -146,7 +146,7 @@ fn cancelled_or_refused_keys_change_nothing() {
         Err(Error::EmptyPassphrase)
     ));
     assert_eq!(snapshot(&a, &ctx), before);
-    assert_eq!(a.git().status().unwrap(), []);
+    a.assert_clean();
 
     add_first(&a, &ctx, &mut Session::default(), ".bashrc");
     let before = snapshot(&a, &ctx);
@@ -167,7 +167,7 @@ fn cancelled_or_refused_keys_change_nothing() {
             .is_none()
     );
     assert_eq!(snapshot(&a, &ctx), before);
-    assert_eq!(a.git().status().unwrap(), []);
+    a.assert_clean();
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn adding_on_a_cloned_data_repository_moves_its_base() {
 fn home_files_are_checked_before_any_question() {
     let (_remote, a, ctx) = started();
     std::fs::create_dir(a.home().join("dir")).unwrap();
-    let limit = usize::try_from(MAX_FILE_SIZE).unwrap();
+    let limit = usize::try_from(MAX_FILE_BYTES).unwrap();
     a.write_home("big", &vec![b'x'; limit + 1], 0o600);
     std::os::unix::fs::symlink(".kumo/kumo.toml", a.home().join("inside")).unwrap();
     let before = snapshot(&a, &ctx);
@@ -265,15 +265,13 @@ fn leftovers_are_cleared_and_only_the_new_files_are_committed() {
 
     let head = a.git().head().unwrap().unwrap();
     assert_eq!(
-        a.git().changed_paths(&parent, &head).unwrap(),
+        a.changed_paths(&parent, &head),
         [format!("entries/{second}.toml"), format!("store/{second}")]
     );
     assert!(a.repo().join(format!("entries/{first}.toml")).exists());
     assert!(!a.repo().join("store/junk").exists());
     assert_eq!(std::fs::read(a.repo().join("README")).unwrap(), b"mine\n");
-    let status = a.git().status().unwrap();
-    assert_eq!(status.len(), 1);
-    assert_eq!(status[0].path, "README");
+    assert_eq!(a.status(), ["?? README"]);
 }
 
 #[test]
@@ -310,7 +308,7 @@ fn a_missing_author_writes_nothing() {
         Err(Error::GitIdentityMissing)
     ));
     assert_eq!(snapshot(&b, &ctx), before);
-    assert_eq!(b.git().status().unwrap(), []);
+    b.assert_clean();
 }
 
 /// Gives a directory mode 0700 back when dropped, even during a panic, so that it can be deleted.
@@ -343,7 +341,7 @@ fn a_failed_state_save_keeps_the_commit_but_not_the_new_key() {
     assert!(matches!(result, Err(Error::Io { .. })), "{result:?}");
     let commit = a.git().head().unwrap().unwrap();
     assert_ne!(commit, init);
-    assert_eq!(a.git().status().unwrap(), []);
+    a.assert_clean();
     assert_eq!(std::fs::read(&ctx.paths().state).unwrap(), state_before);
 
     a.write_home(".bashrc", b"b\n", 0o600);

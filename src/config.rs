@@ -13,7 +13,10 @@ use crate::{Error, Result};
 const FILE: &str = "config.toml";
 
 /// Longest machine name accepted, in characters.
-const MAX_MACHINE_NAME: usize = 64;
+const MAX_MACHINE_NAME_CHARS: usize = 64;
+
+/// The reason given for a name longer than [`MAX_MACHINE_NAME_CHARS`].
+const TOO_LONG: &str = "is longer than 64 characters";
 
 /// The settings of this machine.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -45,7 +48,7 @@ impl Config {
 
     /// Writes the file with mode 0600. Its directory must already exist.
     pub fn save(&self, path: &Path) -> Result<()> {
-        atomic::write_private_in_existing_dir(path, self.to_toml()?.as_bytes())
+        atomic::write_private_following_links(path, self.to_toml()?.as_bytes())
     }
 }
 
@@ -67,8 +70,8 @@ impl FromStr for MachineName {
     fn from_str(name: &str) -> Result<Self> {
         let reason = if name.is_empty() {
             Some("is empty")
-        } else if name.chars().count() > MAX_MACHINE_NAME {
-            Some("is longer than 64 characters")
+        } else if name.chars().count() > MAX_MACHINE_NAME_CHARS {
+            Some(TOO_LONG)
         } else if name.chars().any(char::is_control) {
             Some("contains a control character")
         } else if name.trim() != name {
@@ -119,8 +122,9 @@ mod tests {
 
     #[test]
     fn machine_name_rules() {
-        let longest = "a".repeat(64);
-        let longest_hangul = "가".repeat(64);
+        assert!(TOO_LONG.contains(&MAX_MACHINE_NAME_CHARS.to_string()));
+        let longest = "a".repeat(MAX_MACHINE_NAME_CHARS);
+        let longest_hangul = "가".repeat(MAX_MACHINE_NAME_CHARS);
         for ok in [
             "a",
             "My Mac",
@@ -130,8 +134,8 @@ mod tests {
         ] {
             assert!(ok.parse::<MachineName>().is_ok(), "{ok}");
         }
-        let too_long = "a".repeat(65);
-        let too_long_hangul = "가".repeat(65);
+        let too_long = "a".repeat(MAX_MACHINE_NAME_CHARS + 1);
+        let too_long_hangul = "가".repeat(MAX_MACHINE_NAME_CHARS + 1);
         for bad in [
             "",
             " a",

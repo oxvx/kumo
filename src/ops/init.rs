@@ -64,8 +64,8 @@ pub fn first_run(env: &Env, kdf: KdfParams, url: &str, machine: MachineName) -> 
 fn initialize(git: &Git, machine: &MachineName) -> Result<State> {
     let work_tree = git.work_tree();
     let manifest = Manifest::default().to_toml()?;
-    atomic::write_private_no_follow(&work_tree.join(MANIFEST_FILE), manifest.as_bytes())?;
-    atomic::write_private_no_follow(
+    atomic::write_private_replacing_links(&work_tree.join(MANIFEST_FILE), manifest.as_bytes())?;
+    atomic::write_private_replacing_links(
         &work_tree.join(ATTRIBUTES_FILE),
         ATTRIBUTES_CONTENTS.as_bytes(),
     )?;

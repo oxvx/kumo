@@ -62,7 +62,7 @@ const FIXED_CONFIG: [&str; 12] = [
 ];
 
 /// Largest blob [`Git::read_blobs`] reads, in bytes.
-pub const MAX_BLOB_SIZE: u64 = 16 * 1024 * 1024;
+pub const MAX_BLOB_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Files and directories in `.git` that exist while an operation is stopped halfway, and the name
 /// of that operation.
@@ -169,33 +169,26 @@ pub struct Divergence {
     pub behind: u32,
 }
 
-/// One line of `git status --porcelain=v1`: the `XY` codes and the path.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct StatusEntry {
-    pub index: u8,
-    pub worktree: u8,
-    pub path: String,
-}
-
 /// A git working tree whose `.git` directory is directly inside it.
 #[derive(Clone, Debug)]
 pub struct Git {
     work_tree: PathBuf,
-    env: Vec<(OsString, OsString)>,
+    git_env: Vec<(OsString, OsString)>,
 }
 
 impl Git {
-    pub fn new(work_tree: &Path, env: &[(OsString, OsString)]) -> Self {
+    /// `git_env` is set on every command, as [`crate::env::Env::git_env`] describes.
+    pub fn new(work_tree: &Path, git_env: &[(OsString, OsString)]) -> Self {
         Self {
             work_tree: work_tree.to_path_buf(),
-            env: env.to_vec(),
+            git_env: git_env.to_vec(),
         }
     }
 
     /// Clones `url` into `dest`, naming the remote `origin`. `dest` must be absolute.
-    pub fn clone_repo(url: &str, dest: &Path, env: &[(OsString, OsString)]) -> Result<Self> {
+    pub fn clone_repo(url: &str, dest: &Path, git_env: &[(OsString, OsString)]) -> Result<Self> {
         let parent = dest.parent().unwrap_or(dest);
-        let mut cmd = base_command(env);
+        let mut cmd = base_command(git_env);
         cmd.arg("-C").arg(parent).args([
             "clone",
             "--quiet",
@@ -209,7 +202,7 @@ impl Git {
         if !out.status.success() {
             return Err(failure("clone", &out));
         }
-        Ok(Self::new(dest, env))
+        Ok(Self::new(dest, git_env))
     }
 
     pub fn work_tree(&self) -> &Path {
@@ -224,7 +217,7 @@ impl Git {
     /// The current branch, even before its first commit.
     pub fn branch(&self) -> Result<String> {
         let out = self.output(&["symbolic-ref", "-q", "HEAD"])?;
-        if !exit_status("symbolic-ref", &out)? {
+        if !exit_zero_or_one("symbolic-ref", &out)? {
             return Err(Error::DetachedHead);
         }
         std::str::from_utf8(&out.stdout)
@@ -238,12 +231,13 @@ impl Git {
     }
 
     /// The last fetched commit of `origin/<current branch>`.
-    pub fn remote_head(&self) -> Result<Option<CommitId>> {
+    pub fn upstream_head(&self) -> Result<Option<CommitId>> {
         self.verify_commit(&format!("refs/remotes/origin/{}", self.branch()?))
     }
 
-    pub fn contains(&self, id: &CommitId) -> Result<bool> {
-        Ok(self.verify_commit(id.as_str())?.is_some())
+    /// Whether the repository has the commit object `commit`.
+    pub fn has_commit(&self, commit: &CommitId) -> Result<bool> {
+        Ok(self.verify_commit(commit.as_str())?.is_some())
     }
 
     pub fn fetch(&self) -> Result<()> {
@@ -303,7 +297,7 @@ impl Git {
     /// Commits what is staged. `None` when nothing is staged.
     pub fn commit(&self, message: &str) -> Result<Option<CommitId>> {
         let staged = self.output(&["diff", "--cached", "--quiet"])?;
-        let nothing_staged = exit_status("diff", &staged)?;
+        let nothing_staged = exit_zero_or_one("diff", &staged)?;
         if nothing_staged {
             return Ok(None);
         }
@@ -327,10 +321,10 @@ impl Git {
             .ok_or(Error::GitOutput { command: "commit" })
     }
 
-    /// Merges `id` into the current branch, committing with `message` unless it fast-forwards.
+    /// Merges `commit` into the current branch, committing with `message` unless it fast-forwards.
     /// Renames are not detected. No merge may be in progress. A merge that cannot be committed for
     /// lack of an author is aborted.
-    pub fn merge(&self, id: &CommitId, message: &str) -> Result<MergeOutcome> {
+    pub fn merge(&self, commit: &CommitId, message: &str) -> Result<MergeOutcome> {
         let args = [
             "merge",
             "--quiet",
@@ -345,7 +339,7 @@ impl Git {
             "no-renames",
             "-m",
             message,
-            id.as_str(),
+            commit.as_str(),
         ];
         let out = self.output(&args)?;
         if out.status.success() {
@@ -365,7 +359,7 @@ impl Git {
         }
     }
 
-    pub fn merge_in_progress(&self) -> Result<bool> {
+    fn merge_in_progress(&self) -> Result<bool> {
         Ok(self.verify_commit("MERGE_HEAD")?.is_some())
     }
 
@@ -391,7 +385,7 @@ impl Git {
     /// The best common ancestor of `a` and `b`. `None` when they share no history.
     pub fn merge_base(&self, a: &CommitId, b: &CommitId) -> Result<Option<CommitId>> {
         let out = self.output(&["merge-base", a.as_str(), b.as_str()])?;
-        if !exit_status("merge-base", &out)? {
+        if !exit_zero_or_one("merge-base", &out)? {
             return Ok(None);
         }
         parse::commit_id_line(&out.stdout)
@@ -409,13 +403,13 @@ impl Git {
             ancestor.as_str(),
             descendant.as_str(),
         ];
-        exit_status("merge-base", &self.output(&args)?)
+        exit_zero_or_one("merge-base", &self.output(&args)?)
     }
 
-    /// Moves the current branch to `id`, keeping changes in the work tree that `id` does not
-    /// touch. Fails without changing anything when a changed file would be overwritten.
-    pub fn reset_keep(&self, id: &CommitId) -> Result<()> {
-        self.run("reset", &["reset", "-q", "--keep", id.as_str()])
+    /// Moves the current branch to `commit`, keeping changes in the work tree that `commit` does
+    /// not touch. Fails without changing anything when a changed file would be overwritten.
+    pub fn reset_keep(&self, commit: &CommitId) -> Result<()> {
+        self.run("reset", &["reset", "-q", "--keep", commit.as_str()])
             .map(drop)
     }
 
@@ -433,15 +427,15 @@ impl Git {
         }
     }
 
-    /// The items directly inside directory `dir` of commit `id`. Empty when `dir` is not a
-    /// directory there.
-    pub fn list_dir(&self, id: &CommitId, dir: &str) -> Result<Vec<TreeItem>> {
+    /// The items directly inside directory `dir` of `commit`. Empty when `dir` is not a directory
+    /// there.
+    pub fn list_dir(&self, commit: &CommitId, dir: &str) -> Result<Vec<TreeItem>> {
         let pathspec = format!("{dir}/");
         let args = [
             "ls-tree",
             "-z",
             "--full-tree",
-            id.as_str(),
+            commit.as_str(),
             "--",
             pathspec.as_str(),
         ];
@@ -450,7 +444,7 @@ impl Git {
     }
 
     /// The contents of the blobs `ids`, in the same order. [`Error::BlobTooLarge`] when one is
-    /// larger than [`MAX_BLOB_SIZE`]; nothing is read then.
+    /// larger than [`MAX_BLOB_BYTES`]; nothing is read then.
     pub fn read_blobs(&self, ids: &[ObjectId]) -> Result<Vec<Vec<u8>>> {
         if ids.is_empty() {
             return Ok(Vec::new());
@@ -465,20 +459,20 @@ impl Git {
         };
         let check = self.run_with_input("cat-file", &["cat-file", "--batch-check"], &input)?;
         let sizes = parse::batch_check(&check, ids).ok_or_else(bad_output)?;
-        if sizes.iter().any(|&size| size > MAX_BLOB_SIZE) {
+        if sizes.iter().any(|&size| size > MAX_BLOB_BYTES) {
             return Err(Error::BlobTooLarge);
         }
         let out = self.run_with_input("cat-file", &["cat-file", "--batch"], &input)?;
         parse::batch(&out, ids).ok_or_else(bad_output)
     }
 
-    /// The bytes of `path` in commit `id`. `None` when the commit has no such file, including when
+    /// The bytes of `path` in `commit`. `None` when the commit has no such file, including when
     /// `path` is a directory there.
-    pub fn show_file(&self, id: &CommitId, path: &str) -> Result<Option<Vec<u8>>> {
-        if !self.contains(id)? {
-            return Err(Error::MissingCommit(id.to_string()));
+    pub fn show_file(&self, commit: &CommitId, path: &str) -> Result<Option<Vec<u8>>> {
+        if !self.has_commit(commit)? {
+            return Err(Error::MissingCommit(commit.to_string()));
         }
-        let Some(object) = self.verify_object(&format!("{id}:{path}"))? else {
+        let Some(object) = self.verify_object(&format!("{commit}:{path}"))? else {
             return Ok(None);
         };
         let Some(blob) = self.verify_object(&format!("{object}^{{blob}}"))? else {
@@ -490,7 +484,7 @@ impl Git {
     /// The object id `rev` names. `None` when it names nothing.
     fn verify_object(&self, rev: &str) -> Result<Option<String>> {
         let out = self.output(&["rev-parse", "-q", "--verify", rev])?;
-        if !exit_status("rev-parse", &out)? {
+        if !exit_zero_or_one("rev-parse", &out)? {
             return Ok(None);
         }
         std::str::from_utf8(&out.stdout)
@@ -500,32 +494,6 @@ impl Git {
             .ok_or(Error::GitOutput {
                 command: "rev-parse",
             })
-    }
-
-    /// Paths that differ between two commits.
-    pub fn changed_paths(&self, from: &CommitId, to: &CommitId) -> Result<Vec<String>> {
-        let args = [
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--no-ext-diff",
-            from.as_str(),
-            to.as_str(),
-            "--",
-        ];
-        Ok(parse::nul_separated(&self.run("diff", &args)?))
-    }
-
-    pub fn status(&self) -> Result<Vec<StatusEntry>> {
-        let args = [
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-        ];
-        parse::status_z(&self.run("status", &args)?).ok_or(Error::GitOutput { command: "status" })
     }
 
     /// How far `HEAD` and `other` have moved apart.
@@ -540,7 +508,7 @@ impl Git {
     /// `None` when `rev` does not name a commit.
     fn verify_commit(&self, rev: &str) -> Result<Option<CommitId>> {
         let out = self.output(&["rev-parse", "-q", "--verify", &format!("{rev}^{{commit}}")])?;
-        if !exit_status("rev-parse", &out)? {
+        if !exit_zero_or_one("rev-parse", &out)? {
             return Ok(None);
         }
         parse::commit_id_line(&out.stdout)
@@ -597,7 +565,7 @@ impl Git {
 
     /// A command on exactly this repository; git does not search parent directories for one.
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = base_command(&self.env);
+        let mut cmd = base_command(&self.git_env);
         cmd.arg("-C")
             .arg(&self.work_tree)
             .arg("--git-dir")
@@ -610,13 +578,13 @@ impl Git {
 }
 
 /// A git command with the fixed environment and configuration, before its arguments.
-fn base_command(env: &[(OsString, OsString)]) -> Command {
+fn base_command(git_env: &[(OsString, OsString)]) -> Command {
     let mut cmd = Command::new("git");
     for var in LOCAL_ENV_VARS.iter().chain(&PATHSPEC_ENV_VARS) {
         cmd.env_remove(var);
     }
     cmd.env("GIT_TERMINAL_PROMPT", "0")
-        .envs(env.iter().map(|(key, value)| (key, value)))
+        .envs(git_env.iter().map(|(key, value)| (key, value)))
         .args(FIXED_CONFIG)
         .stdin(Stdio::null());
     cmd
@@ -627,7 +595,7 @@ fn output(cmd: &mut Command) -> Result<Output> {
 }
 
 /// `true` for exit 0, `false` for exit 1, an error for any other exit.
-fn exit_status(command: &'static str, out: &Output) -> Result<bool> {
+fn exit_zero_or_one(command: &'static str, out: &Output) -> Result<bool> {
     match out.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),

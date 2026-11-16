@@ -301,7 +301,7 @@ pub fn unchanged<'a>(m: &'a Machine, remote: &'a Remote) -> impl Fn() + 'a {
         assert_eq!(m.git().head().unwrap(), head);
         assert_eq!(m.state(), state);
         assert_eq!(remote.branch_tip("main"), tip);
-        assert_eq!(m.git().status().unwrap(), []);
+        m.assert_clean();
     }
 }
 
@@ -541,6 +541,29 @@ impl Machine {
         self.run_git(&["log", "-1", "--format=%s"])
             .trim_end()
             .to_owned()
+    }
+
+    /// `git status --porcelain` lines of the data repository, listing untracked files one by one.
+    pub fn status(&self) -> Vec<String> {
+        let args = ["status", "--porcelain=v1", "--untracked-files=all"];
+        self.run_git(&args).lines().map(str::to_owned).collect()
+    }
+
+    /// Panics unless the data repository has nothing staged, changed or untracked.
+    pub fn assert_clean(&self) {
+        assert_eq!(self.status(), Vec::<String>::new(), "git status");
+    }
+
+    /// The paths that differ between two commits.
+    pub fn changed_paths(&self, from: &CommitId, to: &CommitId) -> Vec<String> {
+        let args = [
+            "diff",
+            "--name-only",
+            "--no-renames",
+            from.as_str(),
+            to.as_str(),
+        ];
+        self.run_git(&args).lines().map(str::to_owned).collect()
     }
 
     /// Runs git in the data repository and returns whether it succeeded.

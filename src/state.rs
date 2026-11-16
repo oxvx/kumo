@@ -57,7 +57,7 @@ impl State {
 
     /// Writes the file with mode 0600. Its directory must already exist.
     pub fn save(&self, path: &Path) -> Result<()> {
-        atomic::write_private_in_existing_dir(path, self.to_json().as_bytes())
+        atomic::write_private_following_links(path, self.to_json().as_bytes())
     }
 
     /// Moves `base_commit` to `new`, the commit just made on top of `parent`, when the base was

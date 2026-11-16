@@ -14,7 +14,7 @@ use crate::fs::{Permissions, atomic};
 use crate::{Error, Result};
 
 /// Largest home file kumo reads, in bytes.
-pub const MAX_FILE_SIZE: u64 = 10 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// `O_NONBLOCK` from macOS `<fcntl.h>`. Opening a FIFO with it does not wait for a writer.
 const O_NONBLOCK: i32 = 0x0004;
@@ -35,13 +35,13 @@ impl HomePath {
     }
 
     /// The part after `~/`.
-    pub fn relative(&self) -> &str {
+    pub fn relative_to_home(&self) -> &str {
         &self.0[2..]
     }
 
     /// The path with `~` replaced by `home`.
     pub fn expand(&self, home: &Path) -> PathBuf {
-        home.join(self.relative())
+        home.join(self.relative_to_home())
     }
 }
 
@@ -119,7 +119,7 @@ pub struct HomeFile {
     pub bytes: Vec<u8>,
     /// The target's mode bits.
     pub permissions: Permissions,
-    pub id: FileId,
+    pub file_id: FileId,
 }
 
 impl fmt::Debug for HomeFile {
@@ -127,13 +127,13 @@ impl fmt::Debug for HomeFile {
         f.debug_struct("HomeFile")
             .field("len", &self.bytes.len())
             .field("permissions", &self.permissions)
-            .field("id", &self.id)
+            .field("file_id", &self.file_id)
             .finish()
     }
 }
 
 /// Reads the file `path` finally names, following symlinks in it and in its directories. Only a
-/// regular file of at most [`MAX_FILE_SIZE`] bytes outside `data_repo` is read.
+/// regular file of at most [`MAX_FILE_BYTES`] bytes outside `data_repo` is read.
 pub fn read_home_file(path: &HomePath, home: &Path, data_repo: &Path) -> Result<HomeFile> {
     let expanded = path.expand(home);
     let real = match std::fs::canonicalize(&expanded) {
@@ -169,14 +169,14 @@ pub fn read_home_file(path: &HomePath, home: &Path, data_repo: &Path) -> Result<
     let too_large = || Error::HomeFileTooLarge {
         path: path.to_string(),
     };
-    if metadata.len() > MAX_FILE_SIZE {
+    if metadata.len() > MAX_FILE_BYTES {
         return Err(too_large());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_SIZE + 1)
+    file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(Error::io("read", &real))?;
-    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_FILE_SIZE) {
+    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_FILE_BYTES) {
         return Err(too_large());
     }
     let mode = metadata.mode() & 0o777;
@@ -186,7 +186,7 @@ pub fn read_home_file(path: &HomePath, home: &Path, data_repo: &Path) -> Result<
     Ok(HomeFile {
         bytes,
         permissions,
-        id: FileId::of(&metadata),
+        file_id: FileId::of(&metadata),
     })
 }
 
@@ -242,7 +242,7 @@ pub fn read_home_file_if_present(
 }
 
 /// The id of the file `path` finally names. `None` when it cannot be inspected.
-pub fn file_id(path: &Path) -> Option<FileId> {
+pub fn file_id_of(path: &Path) -> Option<FileId> {
     std::fs::metadata(path)
         .ok()
         .map(|metadata| FileId::of(&metadata))
@@ -258,7 +258,7 @@ fn is_inside(real: &Path, data_repo: &Path) -> Result<bool> {
     };
     Ok(real
         .ancestors()
-        .any(|ancestor| file_id(ancestor) == Some(repo)))
+        .any(|ancestor| file_id_of(ancestor) == Some(repo)))
 }
 
 #[cfg(test)]
@@ -301,7 +301,8 @@ mod tests {
             read_home_file(&path, self.path(), &self.path().join(DATA_REPO_NAME))
         }
 
-        fn write_home(&self, rel: &str, bytes: &[u8], mode: u16) -> Result<()> {
+        /// Writes `~/<rel>` with [`write_home_file`].
+        fn write_with_kumo(&self, rel: &str, bytes: &[u8], mode: u16) -> Result<()> {
             let path: HomePath = format!("~/{rel}").parse().unwrap();
             write_home_file(
                 &path,
@@ -328,7 +329,7 @@ mod tests {
         let file = home.read("f").unwrap();
         assert_eq!(file.bytes, b"data");
         assert_eq!(file.permissions.mode(), 0o640);
-        assert_eq!(Some(file.id), file_id(&home.path().join("f")));
+        assert_eq!(Some(file.file_id), file_id_of(&home.path().join("f")));
     }
 
     #[test]
@@ -388,7 +389,7 @@ mod tests {
     #[test]
     fn files_over_the_limit_are_rejected() {
         let home = Home::new();
-        let limit = usize::try_from(MAX_FILE_SIZE).unwrap();
+        let limit = usize::try_from(MAX_FILE_BYTES).unwrap();
         home.write("max", &vec![b'x'; limit], 0o600);
         home.write("over", &vec![b'x'; limit + 1], 0o600);
         assert_eq!(home.read("max").unwrap().bytes.len(), limit);
@@ -442,8 +443,8 @@ mod tests {
         home.write("a", b"x", 0o600);
         std::fs::hard_link(home.path().join("a"), home.path().join("b")).unwrap();
         let a = home.read("a").unwrap();
-        assert_eq!(file_id(&home.path().join("b")), Some(a.id));
-        assert_eq!(file_id(&home.path().join("missing")), None);
+        assert_eq!(file_id_of(&home.path().join("b")), Some(a.file_id));
+        assert_eq!(file_id_of(&home.path().join("missing")), None);
     }
 
     #[test]
@@ -507,7 +508,7 @@ mod tests {
     #[test]
     fn writes_new_and_existing_files_with_the_given_mode() {
         let home = Home::new();
-        home.write_home("new/dir/f", b"one", 0o640).unwrap();
+        home.write_with_kumo("new/dir/f", b"one", 0o640).unwrap();
         assert_eq!(
             std::fs::read(home.path().join("new/dir/f")).unwrap(),
             b"one"
@@ -517,7 +518,7 @@ mod tests {
         assert_eq!(home.mode("new"), 0o700);
 
         home.write("old", b"before", 0o644);
-        home.write_home("old", b"after", 0o600).unwrap();
+        home.write_with_kumo("old", b"after", 0o600).unwrap();
         assert_eq!(std::fs::read(home.path().join("old")).unwrap(), b"after");
         assert_eq!(home.mode("old"), 0o600);
     }
@@ -528,7 +529,7 @@ mod tests {
         home.write("real/target", b"before", 0o600);
         home.link("link", "real/target");
         home.link("chain", "link");
-        home.write_home("chain", b"after", 0o600).unwrap();
+        home.write_with_kumo("chain", b"after", 0o600).unwrap();
         assert_eq!(
             std::fs::read(home.path().join("real/target")).unwrap(),
             b"after"
@@ -554,7 +555,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    home.write_home(rel, b"x", 0o600),
+                    home.write_with_kumo(rel, b"x", 0o600),
                     Err(Error::InvalidHomePath { .. })
                 ),
                 "{rel}"
@@ -574,7 +575,7 @@ mod tests {
         home.write(".kumo/kumo.toml", b"format = 1\n", 0o600);
         home.link("sneaky", "missing/../.kumo/kumo.toml");
         assert!(matches!(
-            home.write_home("sneaky", b"x", 0o600),
+            home.write_with_kumo("sneaky", b"x", 0o600),
             Err(Error::InvalidHomePath { .. })
         ));
         assert!(!home.path().join("missing").exists());
@@ -586,7 +587,7 @@ mod tests {
         std::fs::create_dir(home.path().join("dotfiles")).unwrap();
         std::fs::create_dir(home.path().join("config")).unwrap();
         home.link("config/zshrc", "../dotfiles/zshrc");
-        home.write_home("config/zshrc", b"z", 0o600).unwrap();
+        home.write_with_kumo("config/zshrc", b"z", 0o600).unwrap();
         assert_eq!(
             std::fs::read(home.path().join("dotfiles/zshrc")).unwrap(),
             b"z"
@@ -613,7 +614,7 @@ mod tests {
         let home = Home::new();
         std::fs::create_dir(home.path().join("dir")).unwrap();
         assert!(matches!(
-            home.write_home("dir", b"x", 0o600),
+            home.write_with_kumo("dir", b"x", 0o600),
             Err(Error::NotAFile { .. })
         ));
     }
@@ -622,7 +623,7 @@ mod tests {
     fn expands_the_tilde() {
         let path: HomePath = "~/.ssh/config".parse().unwrap();
         assert_eq!(path.as_str(), "~/.ssh/config");
-        assert_eq!(path.relative(), ".ssh/config");
+        assert_eq!(path.relative_to_home(), ".ssh/config");
         assert_eq!(
             path.expand(Path::new("/home/user")),
             Path::new("/home/user/.ssh/config")

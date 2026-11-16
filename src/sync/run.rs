@@ -122,7 +122,7 @@ struct Sides {
 impl Sides {
     fn read(git: &Git) -> Result<Self> {
         let head = git.head()?.ok_or(Error::NotADataRepo)?;
-        let upstream = git.remote_head()?;
+        let upstream = git.upstream_head()?;
         let our_key = sealed_key_at(git, &head)?;
         let head_tree = detect::entry_tree(git, &head)?;
         let (sealed_key, merge_base_tree, upstream_tree) = match &upstream {

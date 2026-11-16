@@ -5,7 +5,7 @@ use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::fs::{Permissions, create_private_dir, create_private_dirs, parent, sync_dir};
+use crate::fs::{Permissions, create_private_dir, create_private_dir_all, parent, sync_dir};
 use crate::{Error, Result};
 
 /// Temporary files are named `<TEMP_PREFIX><16 hex><TEMP_SUFFIX>`.
@@ -25,13 +25,13 @@ const MAX_SYMLINK_HOPS: usize = 32;
 pub fn write(path: &Path, contents: &[u8], permissions: Permissions) -> Result<()> {
     let target = resolve_target(path)?;
     let dir = parent(&target);
-    create_private_dirs(dir)?;
+    create_private_dir_all(dir)?;
     TempFile::create(dir)?.write_and_replace(contents, permissions, &target)
 }
 
-/// [`write()`] with mode 0600, except that a missing directory above `path` is an [`Error::Io`]
-/// instead of being created.
-pub fn write_private_in_existing_dir(path: &Path, contents: &[u8]) -> Result<()> {
+/// [`write()`] with mode 0600, following symlinks, except that a missing directory above `path` is
+/// an [`Error::Io`] instead of being created.
+pub fn write_private_following_links(path: &Path, contents: &[u8]) -> Result<()> {
     let dir = parent(path);
     if !dir.is_dir() {
         return Err(Error::io("find directory", dir)(ErrorKind::NotFound.into()));
@@ -44,7 +44,7 @@ pub fn write_private_in_existing_dir(path: &Path, contents: &[u8]) -> Result<()>
 /// A symlink at `path` is itself replaced, and the directory above `path` must be a real
 /// directory. When that directory is missing it is created with mode 0700, but its own parent must
 /// exist.
-pub fn write_private_no_follow(path: &Path, contents: &[u8]) -> Result<()> {
+pub fn write_private_replacing_links(path: &Path, contents: &[u8]) -> Result<()> {
     let dir = parent(path);
     match std::fs::symlink_metadata(dir) {
         Ok(metadata) if metadata.is_dir() => {}
@@ -228,10 +228,10 @@ mod tests {
     }
 
     #[test]
-    fn write_private_in_existing_dir_never_creates_dirs() {
+    fn write_private_following_links_never_creates_dirs() {
         let dir = tempfile::tempdir().unwrap();
         assert!(matches!(
-            write_private_in_existing_dir(&dir.path().join("missing/file"), b"x"),
+            write_private_following_links(&dir.path().join("missing/file"), b"x"),
             Err(Error::Io {
                 action: "find directory",
                 ..
@@ -239,17 +239,17 @@ mod tests {
         ));
         assert!(!dir.path().join("missing").exists());
         let file = dir.path().join("file");
-        write_private_in_existing_dir(&file, b"x").unwrap();
+        write_private_following_links(&file, b"x").unwrap();
         assert_eq!(file_mode(&file), 0o600);
     }
 
     #[test]
-    fn write_private_no_follow_replaces_a_symlink_instead_of_its_target() {
+    fn write_private_replacing_links_replaces_a_symlink_instead_of_its_target() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::write(root.join("outside"), b"old").unwrap();
         symlink("outside", root.join("link")).unwrap();
-        write_private_no_follow(&root.join("link"), b"new").unwrap();
+        write_private_replacing_links(&root.join("link"), b"new").unwrap();
         assert!(!is_symlink(&root.join("link")));
         assert_eq!(read(&root.join("link")), b"new");
         assert_eq!(file_mode(&root.join("link")), 0o600);
@@ -257,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn write_private_no_follow_needs_a_real_directory() {
+    fn write_private_replacing_links_needs_a_real_directory() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::create_dir(root.join("real")).unwrap();
@@ -270,7 +270,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    write_private_no_follow(&root.join(bad), b"x"),
+                    write_private_replacing_links(&root.join(bad), b"x"),
                     Err(Error::Io { action, .. }) if action == expected
                 ),
                 "{bad}"
@@ -278,7 +278,7 @@ mod tests {
         }
         assert_eq!(names(&root.join("real")), Vec::<OsString>::new());
 
-        write_private_no_follow(&root.join("new/f"), b"x").unwrap();
+        write_private_replacing_links(&root.join("new/f"), b"x").unwrap();
         assert_eq!(file_mode(&root.join("new")), 0o700);
         assert_eq!(read(&root.join("new/f")), b"x");
     }
