@@ -68,7 +68,7 @@ pub fn add(
 
     tx.write_store(id, &stored)?;
     tx.write_entry(id, &entry)?;
-    state.hashes.insert(id, ContentHash::of(&file.bytes));
+    state.record(id, path, ContentHash::of(&file.bytes));
     tx.commit(&format!("Add {path}"), state)?;
     if let Some((key_id, keys)) = new_keys {
         session.set_store_keys(key_id, keys);

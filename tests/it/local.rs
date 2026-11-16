@@ -30,9 +30,11 @@ fn machine_files_round_trip_under_the_lock() {
     config.save(&paths.config).unwrap();
 
     let mut state = State::default();
-    state
-        .hashes
-        .insert("0123456789ab".parse().unwrap(), ContentHash::of(b"content"));
+    state.record(
+        "0123456789ab".parse().unwrap(),
+        &"~/.zshrc".parse().unwrap(),
+        ContentHash::of(b"content"),
+    );
     state.set_last_sync(env.now());
     state.save(&paths.state).unwrap();
 

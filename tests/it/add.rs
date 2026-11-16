@@ -100,7 +100,8 @@ fn the_first_add_creates_the_data_key_and_commits() {
     );
     assert_eq!(decrypt(&a, id), b"export A=1\n");
     let state = State::load(&ctx.paths().state).unwrap();
-    assert_eq!(state.hashes[&id], ContentHash::of(b"export A=1\n"));
+    assert_eq!(state.recorded[&id].path, home_path(".zshrc"));
+    assert_eq!(state.recorded[&id].hash, ContentHash::of(b"export A=1\n"));
     assert_eq!(state.base_commit, Some(head));
     assert_eq!(a.git().status().unwrap(), []);
 
@@ -184,7 +185,7 @@ fn adding_on_a_cloned_data_repository_moves_its_base() {
     let id = add_first(&b, &ctx, &mut Session::default(), ".zshrc");
     let state = State::load(&ctx.paths().state).unwrap();
     assert_eq!(state.base_commit, b.git().head().unwrap());
-    assert_eq!(state.hashes[&id], ContentHash::of(b"first\n"));
+    assert_eq!(state.recorded[&id].hash, ContentHash::of(b"first\n"));
 }
 
 #[test]
@@ -358,7 +359,7 @@ fn a_failed_state_save_keeps_the_commit_but_not_the_new_key() {
         .unwrap();
     let state = State::load(&ctx.paths().state).unwrap();
     assert_eq!(state.base_commit, Some(init));
-    assert_eq!(state.hashes.len(), 1);
+    assert_eq!(state.recorded.len(), 1);
 }
 
 #[test]

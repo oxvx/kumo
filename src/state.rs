@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::crypto::ContentHash;
 use crate::data::entry::EntryId;
+use crate::fs::home::HomePath;
 use crate::fs::{self, atomic};
 use crate::git::CommitId;
 use crate::{Error, Result};
@@ -16,15 +17,32 @@ use crate::{Error, Result};
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
-    /// Hash of each entry's decrypted content as last written to or read from its home file.
-    pub hashes: BTreeMap<EntryId, ContentHash>,
-    /// The commit the recorded hashes belong to.
+    /// What each entry's home file had when it was last written or read.
+    pub recorded: BTreeMap<EntryId, Recorded>,
+    /// The commit the state was last brought up to date with. The first run sets it; a sync that
+    /// applies without error moves it to `HEAD`, and so does a commit made on it.
     pub base_commit: Option<CommitId>,
     /// When the last sync finished, in seconds since the Unix epoch.
     pub last_sync: Option<u64>,
 }
 
+/// One entry's home file as last written or read.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recorded {
+    /// The entry's path at that time.
+    pub path: HomePath,
+    /// The hash of the decoded content.
+    pub hash: ContentHash,
+}
+
 impl State {
+    /// Records that the home file of entry `id`, at `path`, has content with hash `hash`.
+    pub fn record(&mut self, id: EntryId, path: &HomePath, hash: ContentHash) {
+        let path = path.clone();
+        self.recorded.insert(id, Recorded { path, hash });
+    }
+
     /// Reads the file at `path`. A missing file gives an empty state; content that does not parse
     /// gives [`Error::CorruptState`].
     pub fn load(path: &Path) -> Result<Self> {
@@ -56,7 +74,7 @@ impl State {
 
     fn to_json(&self) -> String {
         let mut text = serde_json::to_string_pretty(self)
-            .expect("ids, hashes, strings and integers always serialize");
+            .expect("ids, paths, hashes, strings and integers always serialize");
         text.push('\n');
         text
     }
@@ -78,11 +96,15 @@ mod tests {
             base_commit: Some(COMMIT.parse().unwrap()),
             ..State::default()
         };
-        state
-            .hashes
-            .insert(ID.parse().unwrap(), ContentHash::of(b""));
+        let path = "~/.zshrc".parse().unwrap();
+        state.record(ID.parse().unwrap(), &path, ContentHash::of(b""));
         state.set_last_sync(UNIX_EPOCH + Duration::from_secs(1_700_000_000));
         state
+    }
+
+    /// A state file whose only entry has `path` and `hash`.
+    fn one_entry(path: &str, hash: &str) -> String {
+        format!(r#"{{"recorded": {{"{ID}": {{"path": "{path}", "hash": "{hash}"}}}}}}"#)
     }
 
     fn write_state_file(dir: &Path, text: &str) -> PathBuf {
@@ -95,14 +117,15 @@ mod tests {
     fn writes_the_documented_json() {
         assert_eq!(
             state().to_json(),
-            "{\n  \"hashes\": {\n    \"0123456789ab\": \
-             \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n  },\n  \
+            "{\n  \"recorded\": {\n    \"0123456789ab\": {\n      \"path\": \"~/.zshrc\",\n      \
+             \"hash\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n    \
+             }\n  },\n  \
              \"base_commit\": \"0123456789abcdef0123456789abcdef01234567\",\n  \
              \"last_sync\": 1700000000\n}\n"
         );
         assert_eq!(
             State::default().to_json(),
-            "{\n  \"hashes\": {},\n  \"base_commit\": null,\n  \"last_sync\": null\n}\n"
+            "{\n  \"recorded\": {},\n  \"base_commit\": null,\n  \"last_sync\": null\n}\n"
         );
     }
 
@@ -152,13 +175,17 @@ mod tests {
         for bad in [
             "not json".to_owned(),
             "{}".to_owned(),
-            r#"{"hashes": {}, "extra": 1}"#.to_owned(),
-            format!(r#"{{"hashes": {{"{ID}": "{}"}}}}"#, hash.to_uppercase()),
-            format!(r#"{{"hashes": {{"{ID}": "{}"}}}}"#, &hash[..8]),
-            format!(r#"{{"hashes": {{"0123": "{hash}"}}}}"#),
-            r#"{"hashes": {}, "base_commit": "abc123"}"#.to_owned(),
+            r#"{"recorded": {}, "extra": 1}"#.to_owned(),
+            one_entry("~/.a", &hash.to_uppercase()),
+            one_entry("~/.a", &hash[..8]),
+            one_entry("/abs", &hash),
+            one_entry("~/.kumo/x", &hash),
+            format!(r#"{{"recorded": {{"{ID}": {{"hash": "{hash}"}}}}}}"#),
+            format!(r#"{{"recorded": {{"{ID}": "{hash}"}}}}"#),
+            format!(r#"{{"recorded": {{"0123": {{"path": "~/.a", "hash": "{hash}"}}}}}}"#),
+            r#"{"recorded": {}, "base_commit": "abc123"}"#.to_owned(),
             format!(
-                r#"{{"hashes": {{}}, "base_commit": "{}"}}"#,
+                r#"{{"recorded": {{}}, "base_commit": "{}"}}"#,
                 COMMIT.to_uppercase()
             ),
         ] {
@@ -176,7 +203,7 @@ mod tests {
     #[test]
     fn missing_optional_fields_are_none() {
         let dir = tempfile::tempdir().unwrap();
-        let path = write_state_file(dir.path(), r#"{"hashes": {}}"#);
+        let path = write_state_file(dir.path(), r#"{"recorded": {}}"#);
         assert_eq!(State::load(&path).unwrap(), State::default());
     }
 

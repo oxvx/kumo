@@ -50,7 +50,7 @@ fn an_empty_remote_is_initialized_and_pushed() {
 
     let state = State::load(&ctx.paths().state).unwrap();
     assert_eq!(state.base_commit, Some(head));
-    assert!(state.hashes.is_empty());
+    assert!(state.recorded.is_empty());
     let config = Config::load(&ctx.paths().config).unwrap().unwrap();
     assert_eq!(config.machine.as_str(), "Test A");
     assert_eq!(ctx.machine().as_str(), "Test A");
