@@ -126,6 +126,26 @@ fn stored_files_decode_and_encode_byte_for_byte() {
 }
 
 #[test]
+fn stored_files_do_not_decode_with_changed_metadata() {
+    let data_key = sealed_key().open(&SecretString::from(PASSPHRASE)).unwrap();
+    let keys = StoreKeys::derive(&data_key);
+    for fixture in fixtures() {
+        let id: EntryId = fixture.id.parse().unwrap();
+        let stored = read(&format!("store/{}", fixture.id));
+        let mut moved = fixture.entry.clone();
+        moved.path = "~/.ssh/authorized_keys".parse().unwrap();
+        let mut opened = fixture.entry.clone();
+        opened.permissions = "0644".parse().unwrap();
+        for changed in [moved, opened] {
+            assert!(
+                codec::decode(id, &changed, &keys, &stored).is_err(),
+                "{id} {changed:?}"
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "writes tests/fixtures/v1"]
 fn generate_v1_fixtures() {
     let root = root();

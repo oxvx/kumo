@@ -326,6 +326,7 @@ dependencies = [
  "base64",
  "getrandom",
  "hkdf",
+ "hmac",
  "kumo",
  "proptest",
  "scrypt",

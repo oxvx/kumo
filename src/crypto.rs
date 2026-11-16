@@ -4,6 +4,7 @@
 
 pub(crate) mod file;
 pub mod kdf;
+pub(crate) mod mac;
 pub mod sealed;
 pub(crate) mod values;
 
@@ -32,6 +33,7 @@ pub(crate) const TAG_LEN: usize = 16;
 
 const FILE_INFO: &[u8] = b"kumo-v1 file";
 const VALUES_INFO: &[u8] = b"kumo-v1 values";
+const MAC_INFO: &[u8] = b"kumo-v1 mac";
 
 /// The random key that encrypts every store in a data repository.
 pub struct DataKey(Zeroizing<[u8; 32]>);
@@ -74,10 +76,11 @@ impl KeyId {
     }
 }
 
-/// The two store keys (file and values) derived from a [`DataKey`].
+/// The store keys derived from a [`DataKey`]: file and values encryption, and the MAC.
 pub struct StoreKeys {
     file: Zeroizing<[u8; 32]>,
     values: Zeroizing<[u8; 32]>,
+    mac: Zeroizing<[u8; 32]>,
 }
 
 impl StoreKeys {
@@ -92,6 +95,7 @@ impl StoreKeys {
         Self {
             file: expand(FILE_INFO),
             values: expand(VALUES_INFO),
+            mac: expand(MAC_INFO),
         }
     }
 
@@ -101,6 +105,10 @@ impl StoreKeys {
 
     pub(crate) fn values(&self) -> &[u8; 32] {
         &self.values
+    }
+
+    pub(crate) fn mac(&self) -> &[u8; 32] {
+        &self.mac
     }
 }
 
@@ -245,7 +253,10 @@ mod tests {
         let b = StoreKeys::derive(&data_key);
         assert_eq!(a.file(), b.file());
         assert_eq!(a.values(), b.values());
+        assert_eq!(a.mac(), b.mac());
         assert_ne!(a.file(), a.values());
+        assert_ne!(a.file(), a.mac());
+        assert_ne!(a.values(), a.mac());
     }
 
     #[test]

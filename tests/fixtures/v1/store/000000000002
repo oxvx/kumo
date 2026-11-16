@@ -1,9 +1,9 @@
-# Example service settings
+KUMO1V˚Å¸›√LÅï$€ÊÜçöÒ∆[Zmõùªã≈Ûgú∞ Ä# Example service settings
 
-export API_TOKEN=ENC[Ozga3/mW0dnitmzwzJa/RDkIgJydx50c/DiS9om5lg==]
+export API_TOKEN=ENC[BSToTOak/1Xa+/JlFruqm/n1iKfXn6PR7zrXRU3x1w==]
 APP_NAME = example
-DB_PASSWORD=ENC[ClEqgHWy7YCwYqomulZxMlMc8v3wWwfWq5/cIiooSuNTwp4iJTLqZg==]
-API_TOKEN=ENC[yIiIXWyFrlHD3gkFdEj5qEIStR+l3UFfPRq35O4cdw==]
-EMPTY_SECRET=ENC[ssERHZi0yO9MxdZQYd4jOQ==]
+DB_PASSWORD=ENC[2I3g1OLD2wrOQ2B3dXBNuAfTitMG8At9UnVbnOcSBQDfLU5djX5/Lw==]
+API_TOKEN=ENC[N9hdfHZBVJhlsmI8f9BtlzDq4dJO1ZNtg9A+9s0y3A==]
+EMPTY_SECRET=ENC[M/d+wOdqI3lCObRGbkS9Ow==]
 GREETING=ÏïàÎÖï
-DB_PASSWORD=ENC[hJvNnISlcOZHM2Et/KY+8bjM4IJTrWoM]
+DB_PASSWORD=ENC[tIdSRsSeCZIQTPbSSsSvJk2eMoE0RDRR]

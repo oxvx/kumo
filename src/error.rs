@@ -57,11 +57,12 @@ pub enum Error {
     #[error("stored content does not match the entry's encryption")]
     EncryptionMismatch,
 
-    #[error("stored content is corrupt or was encrypted with another key")]
+    #[error("stored content is corrupt, was made with another key or does not match its entry")]
     CorruptStore,
 
     #[error(
-        "encrypted value of '{var}' on line {line} is corrupt or was encrypted with another key"
+        "encrypted value of '{var}' on line {line} is corrupt, was made with another key or \
+         belongs to another entry"
     )]
     CorruptToken { var: String, line: usize },
 
@@ -157,7 +158,7 @@ pub enum Error {
     #[error("the new passphrase is empty")]
     EmptyPassphrase,
 
-    #[error("the new {0} does not decrypt back")]
+    #[error("the new {0} does not read back")]
     SelfCheckFailed(&'static str),
 }
 

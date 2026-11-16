@@ -1,38 +1,56 @@
 //! Converts between a home file's bytes and the bytes stored in `store/<id>`.
+//!
+//! A store is a 6-byte header naming the encryption, then a body that authenticates the entry's
+//! metadata as well as the content: a store decodes only with the entry it was encoded for.
 
-use crate::crypto::{StoreKeys, file, values};
+use crate::crypto::{StoreKeys, file, mac, values};
 use crate::data::entry::{Encryption, Entry, EntryId};
 use crate::{Error, Result};
 
+const HEADER_LEN: usize = 6;
+const HEADER_NONE: &[u8; HEADER_LEN] = b"KUMO1N";
+const HEADER_VALUES: &[u8; HEADER_LEN] = b"KUMO1V";
+const HEADER_FILE: &[u8; HEADER_LEN] = b"KUMO1F";
+const HEADERS: [&[u8; HEADER_LEN]; 3] = [HEADER_NONE, HEADER_VALUES, HEADER_FILE];
+
+/// First field of every entry context.
+const CONTEXT_TAG: &[u8] = b"kumo-v1 entry";
+
 /// Encodes `plaintext` as the store of entry `id`.
 pub fn encode(id: EntryId, entry: &Entry, keys: &StoreKeys, plaintext: &[u8]) -> Result<Vec<u8>> {
-    match &entry.encryption {
-        Encryption::None => Ok(plaintext.to_vec()),
-        Encryption::File => file::seal(keys, &file_aad(id), plaintext),
+    let context = entry_context(id, entry);
+    let body = match &entry.encryption {
+        Encryption::None => add_mac(keys, &context, plaintext),
+        Encryption::File => file::seal(keys, &context, plaintext)?,
         Encryption::Values(secrets) => {
             let text = std::str::from_utf8(plaintext).map_err(|_| Error::NotUtf8)?;
-            let encoded = secrets.encode(text, |var, value| {
-                values::seal_token(keys, &value_aad(id, var), value)
+            let encoded = secrets.encode(text, |identifier, value| {
+                values::seal_token(keys, &token_aad(&context, identifier), value)
             })?;
-            Ok(encoded.into_bytes())
+            add_mac(keys, &context, encoded.as_bytes())
         }
-    }
+    };
+    Ok([header(&entry.encryption).as_slice(), &body].concat())
 }
 
-/// Reverses [`encode`].
+/// Reverses [`encode`]. Fails with [`Error::EncryptionMismatch`] when the store was encoded for
+/// another encryption, and [`Error::CorruptStore`] when it does not authenticate with `entry`.
 pub fn decode(id: EntryId, entry: &Entry, keys: &StoreKeys, stored: &[u8]) -> Result<Vec<u8>> {
+    let (found, body) = split_header(stored)?;
+    if found != header(&entry.encryption) {
+        return Err(Error::EncryptionMismatch);
+    }
+    let context = entry_context(id, entry);
     match &entry.encryption {
-        Encryption::None => Ok(stored.to_vec()),
-        Encryption::File => file::open(keys, &file_aad(id), stored),
+        Encryption::None => strip_verified_mac(keys, &context, body).map(<[u8]>::to_vec),
+        Encryption::File => file::open(keys, &context, body),
         Encryption::Values(secrets) => {
-            if stored.starts_with(file::HEADER) {
-                return Err(Error::EncryptionMismatch);
-            }
-            let text = std::str::from_utf8(stored).map_err(|_| Error::NotUtf8)?;
-            let decoded = secrets.decode(text, |var, token, line| {
-                values::open_token(keys, &value_aad(id, var), token).ok_or_else(|| {
+            let text = strip_verified_mac(keys, &context, body)?;
+            let text = std::str::from_utf8(text).map_err(|_| Error::NotUtf8)?;
+            let decoded = secrets.decode(text, |identifier, token, line| {
+                values::open_token(keys, &token_aad(&context, identifier), token).ok_or_else(|| {
                     Error::CorruptToken {
-                        var: var.to_owned(),
+                        var: identifier.to_owned(),
                         line,
                     }
                 })
@@ -42,17 +60,79 @@ pub fn decode(id: EntryId, entry: &Entry, keys: &StoreKeys, stored: &[u8]) -> Re
     }
 }
 
-/// Associated data for file encryption: the entry id as ASCII hex.
-fn file_aad(id: EntryId) -> Vec<u8> {
-    id.to_string().into_bytes()
+fn header(encryption: &Encryption) -> &'static [u8; HEADER_LEN] {
+    match encryption {
+        Encryption::None => HEADER_NONE,
+        Encryption::Values(_) => HEADER_VALUES,
+        Encryption::File => HEADER_FILE,
+    }
 }
 
-/// Associated data for one value: `id hex ‖ 0x00 ‖ secret identifier`.
-fn value_aad(id: EntryId, secret: &str) -> Vec<u8> {
-    let mut aad = file_aad(id);
-    aad.push(0);
-    aad.extend_from_slice(secret.as_bytes());
+/// The header and the body. [`Error::CorruptStore`] for an unknown header.
+fn split_header(stored: &[u8]) -> Result<(&[u8; HEADER_LEN], &[u8])> {
+    let (found, body) = stored.split_first_chunk().ok_or(Error::CorruptStore)?;
+    if HEADERS.contains(&found) {
+        Ok((found, body))
+    } else {
+        Err(Error::CorruptStore)
+    }
+}
+
+/// `MAC(context ‖ bytes) ‖ bytes`.
+fn add_mac(keys: &StoreKeys, context: &[u8], bytes: &[u8]) -> Vec<u8> {
+    [mac::compute(keys, context, bytes).as_slice(), bytes].concat()
+}
+
+/// The bytes of a body made by [`add_mac`]. [`Error::CorruptStore`] unless it authenticates.
+fn strip_verified_mac<'a>(keys: &StoreKeys, context: &[u8], body: &'a [u8]) -> Result<&'a [u8]> {
+    let (found, bytes) = body
+        .split_at_checked(mac::MAC_LEN)
+        .ok_or(Error::CorruptStore)?;
+    if mac::verify(keys, context, bytes, found) {
+        Ok(bytes)
+    } else {
+        Err(Error::CorruptStore)
+    }
+}
+
+/// The metadata of entry `id` that its store authenticates, each field length-prefixed:
+/// [`CONTEXT_TAG`], id, path, permissions, encryption, then for values the syntax, the number of
+/// secrets and each secret in sorted order.
+fn entry_context(id: EntryId, entry: &Entry) -> Vec<u8> {
+    let mut context = Vec::new();
+    push_field(&mut context, CONTEXT_TAG);
+    push_field(&mut context, id.to_string().as_bytes());
+    push_field(&mut context, entry.path.as_str().as_bytes());
+    push_field(&mut context, entry.permissions.to_string().as_bytes());
+    push_field(&mut context, entry.encryption.name().as_bytes());
+    if let Encryption::Values(secrets) = &entry.encryption {
+        push_field(&mut context, secrets.syntax().name().as_bytes());
+        let names = secrets.names();
+        push_len(&mut context, names.len());
+        for name in names {
+            push_field(&mut context, name.as_bytes());
+        }
+    }
+    context
+}
+
+/// Associated data for one value: the entry context, then the identifier as a field.
+fn token_aad(context: &[u8], identifier: &str) -> Vec<u8> {
+    let mut aad = context.to_vec();
+    push_field(&mut aad, identifier.as_bytes());
     aad
+}
+
+/// Appends `bytes`, preceded by their length.
+fn push_field(out: &mut Vec<u8>, bytes: &[u8]) {
+    push_len(out, bytes.len());
+    out.extend_from_slice(bytes);
+}
+
+/// Appends `len` as a big-endian u32.
+fn push_len(out: &mut Vec<u8>, len: usize) {
+    let len = u32::try_from(len).expect("entry fields are far shorter than 4 GiB");
+    out.extend_from_slice(&len.to_be_bytes());
 }
 
 #[cfg(test)]
@@ -87,94 +167,216 @@ mod tests {
         ))
     }
 
-    #[test]
-    fn aad_bytes_match_the_spec() {
-        assert_eq!(file_aad(id()), b"0123456789ab");
-        assert_eq!(value_aad(id(), "NAME"), b"0123456789ab\0NAME");
+    /// `content` under a header and a valid MAC, as an attacker without the keys cannot make.
+    fn with_header_and_mac(entry: &Entry, keys: &StoreKeys, content: &[u8]) -> Vec<u8> {
+        let body = add_mac(keys, &entry_context(id(), entry), content);
+        [header(&entry.encryption).as_slice(), &body].concat()
+    }
+
+    /// The text of a values store, after its header and MAC.
+    fn values_text(stored: &[u8]) -> &str {
+        std::str::from_utf8(&stored[HEADER_LEN + mac::MAC_LEN..]).unwrap()
     }
 
     #[test]
-    fn aad_binds_entry_id_and_var_name() {
-        let keys = keys();
-        let values = values_entry(&["A", "B"]);
-        let stored = encode(id(), &values, &keys, b"A=x\nB=y\n").unwrap();
-        let stored = String::from_utf8(stored).unwrap();
-        let a_token = stored.lines().next().unwrap().strip_prefix("A=").unwrap();
-        let moved = format!("A={a_token}\nB={a_token}\n");
-        assert!(matches!(
-            decode(id(), &values, &keys, moved.as_bytes()),
-            Err(Error::CorruptToken { var, line: 2 }) if var == "B"
-        ));
+    fn context_bytes_match_the_spec() {
+        let file = b"\0\0\0\x0dkumo-v1 entry\0\0\0\x0c0123456789ab\0\0\0\x06~/.env\
+                     \0\0\0\x040600\0\0\0\x04file";
+        assert_eq!(entry_context(id(), &entry(Encryption::File)), file);
 
-        let other: EntryId = "0123456789ac".parse().unwrap();
-        assert!(matches!(
-            decode(other, &values, &keys, stored.as_bytes()),
-            Err(Error::CorruptToken { line: 1, .. })
-        ));
-        let file = entry(Encryption::File);
-        let stored = encode(id(), &file, &keys, b"x").unwrap();
-        assert!(matches!(
-            decode(other, &file, &keys, &stored),
-            Err(Error::CorruptStore)
-        ));
+        let values = b"\0\0\0\x0dkumo-v1 entry\0\0\0\x0c0123456789ab\0\0\0\x06~/.env\
+                       \0\0\0\x040600\0\0\0\x06values\0\0\0\x06dotenv\0\0\0\x02\
+                       \0\0\0\x01A\0\0\0\x02BB";
+        let context = entry_context(id(), &values_entry(&["BB", "A"]));
+        assert_eq!(context, values);
+        assert_eq!(
+            token_aad(&context, "A"),
+            [&values[..], b"\0\0\0\x01A"].concat()
+        );
+
+        let mut short = entry(Encryption::File);
+        short.permissions = "600".parse().unwrap();
+        assert_eq!(entry_context(id(), &short), file);
     }
 
     #[test]
-    fn no_encryption_is_identity() {
-        let bytes = [0, 0xFF, b'a'];
-        let none = entry(Encryption::None);
-        assert_eq!(encode(id(), &none, &keys(), &bytes).unwrap(), bytes);
-        assert_eq!(decode(id(), &none, &keys(), &bytes).unwrap(), bytes);
-    }
-
-    #[test]
-    fn round_trips_file_and_values_encryption() {
+    fn round_trips_every_encryption_deterministically() {
         let keys = keys();
         for (entry, input) in [
-            (entry(Encryption::File), &b"\0binary\xff"[..]),
+            (entry(Encryption::None), &b"\0plain\xff"[..]),
+            (entry(Encryption::File), b"\0binary\xff"),
             (values_entry(&["A"]), b"A=secret\r\nB=open\n"),
         ] {
             let stored = encode(id(), &entry, &keys, input).unwrap();
-            assert_ne!(stored, input);
+            assert!(stored.starts_with(header(&entry.encryption)));
+            assert_eq!(encode(id(), &entry, &keys, input).unwrap(), stored);
             assert_eq!(decode(id(), &entry, &keys, &stored).unwrap(), input);
         }
     }
 
     #[test]
-    fn values_need_utf8() {
+    fn other_keys_are_rejected() {
+        let other = StoreKeys::derive(&DataKey::from_bytes([6; 32]));
+        for entry in [
+            entry(Encryption::None),
+            entry(Encryption::File),
+            values_entry(&["A"]),
+        ] {
+            let stored = encode(id(), &entry, &keys(), b"A=1\n").unwrap();
+            assert!(
+                matches!(
+                    decode(id(), &entry, &other, &stored),
+                    Err(Error::CorruptStore)
+                ),
+                "{entry:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn changed_metadata_is_rejected() {
         let keys = keys();
+        let other_id: EntryId = "0123456789ac".parse().unwrap();
+        for original in [
+            entry(Encryption::None),
+            entry(Encryption::File),
+            values_entry(&["A", "B"]),
+        ] {
+            let stored = encode(id(), &original, &keys, b"A=1\nB=2\n").unwrap();
+            assert!(matches!(
+                decode(other_id, &original, &keys, &stored),
+                Err(Error::CorruptStore)
+            ));
+            let mut moved = original.clone();
+            moved.path = "~/.ssh/authorized_keys".parse().unwrap();
+            let mut opened = original.clone();
+            opened.permissions = "0644".parse().unwrap();
+            for changed in [moved, opened] {
+                assert!(
+                    matches!(
+                        decode(id(), &changed, &keys, &stored),
+                        Err(Error::CorruptStore)
+                    ),
+                    "{changed:?}"
+                );
+            }
+            for encryption in [
+                Encryption::None,
+                Encryption::File,
+                values_entry(&["A", "B"]).encryption,
+            ] {
+                if encryption.name() != original.encryption.name() {
+                    assert!(matches!(
+                        decode(id(), &entry(encryption), &keys, &stored),
+                        Err(Error::EncryptionMismatch)
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changed_secrets_are_rejected() {
+        let keys = keys();
+        let both = values_entry(&["A", "B"]);
+        let stored = encode(id(), &both, &keys, b"B=2\n").unwrap();
+        for changed in [values_entry(&["A"]), values_entry(&["A", "B", "C"])] {
+            assert!(
+                matches!(
+                    decode(id(), &changed, &keys, &stored),
+                    Err(Error::CorruptStore)
+                ),
+                "{changed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn changed_stores_are_rejected() {
+        let keys = keys();
+        let values = values_entry(&["A", "B"]);
+        let stored = encode(id(), &values, &keys, b"A=1\nB=2\nX=3\n").unwrap();
+        let text = values_text(&stored);
+        let tokens: Vec<&str> = text.lines().take(2).map(|l| &l[2..]).collect();
+        let edits = [
+            text.replace("X=3", "X=4"),
+            format!("A={}\nB={}\nX=3\n", tokens[1], tokens[0]),
+            format!("B={}\nA={}\nX=3\n", tokens[1], tokens[0]),
+        ];
+        let prefix = &stored[..HEADER_LEN + mac::MAC_LEN];
+        for edit in edits {
+            let tampered = [prefix, edit.as_bytes()].concat();
+            assert!(matches!(
+                decode(id(), &values, &keys, &tampered),
+                Err(Error::CorruptStore)
+            ));
+        }
+
+        for entry in [entry(Encryption::None), entry(Encryption::File)] {
+            let mut stored = encode(id(), &entry, &keys, b"content").unwrap();
+            *stored.last_mut().unwrap() ^= 1;
+            assert!(matches!(
+                decode(id(), &entry, &keys, &stored),
+                Err(Error::CorruptStore)
+            ));
+            let header = header(&entry.encryption);
+            for short in [&b""[..], b"KUMO1", header, &stored[..header.len() + 15]] {
+                assert!(
+                    matches!(decode(id(), &entry, &keys, short), Err(Error::CorruptStore)),
+                    "{short:?}"
+                );
+            }
+        }
         assert!(matches!(
-            encode(id(), &values_entry(&["A"]), &keys, b"A=\xff"),
-            Err(Error::NotUtf8)
-        ));
-        assert!(matches!(
-            decode(id(), &values_entry(&["A"]), &keys, b"A=\xff"),
-            Err(Error::NotUtf8)
+            decode(id(), &entry(Encryption::File), &keys, b"KUMO1\0rest"),
+            Err(Error::CorruptStore)
         ));
     }
 
     #[test]
-    fn reports_corrupt_tokens_and_encryption_mismatch() {
+    fn tokens_are_bound_to_their_entry_and_identifier() {
+        let keys = keys();
+        let values = values_entry(&["A", "B"]);
+        let tokens = |id: EntryId| -> Vec<String> {
+            let stored = encode(id, &values, &keys, b"A=1\nB=2\n").unwrap();
+            values_text(&stored)
+                .lines()
+                .map(|line| line[2..].to_owned())
+                .collect()
+        };
+        let own = tokens(id());
+        let swapped = format!("A={}\nB={}\n", own[1], own[0]);
+        let other = tokens("0123456789ac".parse().unwrap());
+        let copied = format!("A={}\nB={}\n", other[0], own[1]);
+        for text in [swapped, copied] {
+            let forged = with_header_and_mac(&values, &keys, text.as_bytes());
+            assert!(
+                matches!(
+                    decode(id(), &values, &keys, &forged),
+                    Err(Error::CorruptToken { var, line: 1 }) if var == "A"
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn values_need_utf8_and_valid_tokens() {
         let keys = keys();
         let values = values_entry(&["A"]);
-        let stored = encode(id(), &values, &keys, b"X=1\nA=s\n").unwrap();
-        let tampered = String::from_utf8(stored)
-            .unwrap()
-            .replace("ENC[", "ENC[AAAA");
         assert!(matches!(
-            decode(id(), &values, &keys, tampered.as_bytes()),
-            Err(Error::CorruptToken { line: 2, .. })
+            encode(id(), &values, &keys, b"A=\xff"),
+            Err(Error::NotUtf8)
         ));
-
-        let file = entry(Encryption::File);
-        let stored = encode(id(), &file, &keys, b"A=1\n").unwrap();
+        let not_utf8 = with_header_and_mac(&values, &keys, b"A=\xff");
         assert!(matches!(
-            decode(id(), &values, &keys, &stored),
-            Err(Error::EncryptionMismatch)
+            decode(id(), &values, &keys, &not_utf8),
+            Err(Error::NotUtf8)
         ));
+        let bad_token = with_header_and_mac(&values, &keys, b"X=1\nA=ENC[AAAA]\n");
         assert!(matches!(
-            decode(id(), &file, &keys, b"A=1\n"),
-            Err(Error::EncryptionMismatch)
+            decode(id(), &values, &keys, &bad_token),
+            Err(Error::CorruptToken { var, line: 2 }) if var == "A"
         ));
     }
 
@@ -270,7 +472,7 @@ mod tests {
             let decoded = decode(id(), &values, &keys, &stored).unwrap();
             prop_assert_eq!(&decoded, text.as_bytes());
 
-            let stored = String::from_utf8(stored).unwrap();
+            let stored = values_text(&stored);
             let before: Vec<&str> = text.split('\n').collect();
             let after: Vec<&str> = stored.split('\n').collect();
             prop_assert_eq!(before.len(), after.len());
