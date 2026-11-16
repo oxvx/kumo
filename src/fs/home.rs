@@ -4,13 +4,13 @@ use std::fmt;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
 use crate::env::DATA_REPO_NAME;
-use crate::fs::Permissions;
+use crate::fs::{Permissions, atomic};
 use crate::{Error, Result};
 
 /// Largest home file kumo reads, in bytes.
@@ -190,6 +190,57 @@ pub fn read_home_file(path: &HomePath, home: &Path, data_repo: &Path) -> Result<
     })
 }
 
+/// Replaces the file `path` finally names with `bytes` and mode `permissions`, as [`atomic::write`]
+/// does. Refuses a target inside `data_repo`, including one reached through a symlinked directory.
+pub fn write_home_file(
+    path: &HomePath,
+    home: &Path,
+    data_repo: &Path,
+    bytes: &[u8],
+    permissions: Permissions,
+) -> Result<()> {
+    check_write_target(path, home, data_repo)?;
+    atomic::write(&path.expand(home), bytes, permissions)
+}
+
+/// Checks that writing `path` would not write inside `data_repo`: the file it finally names, or
+/// when that does not exist yet, its nearest existing directory, must be outside `data_repo`. A
+/// `..` after that directory is refused, since it can only be resolved once the missing
+/// directories are created.
+pub fn check_write_target(path: &HomePath, home: &Path, data_repo: &Path) -> Result<()> {
+    let refuse = |reason| Error::InvalidHomePath {
+        path: path.to_string(),
+        reason,
+    };
+    let target = atomic::resolve_target(&path.expand(home))?;
+    let existing = target
+        .ancestors()
+        .find(|ancestor| std::fs::symlink_metadata(ancestor).is_ok())
+        .unwrap_or(&target);
+    let missing = target.strip_prefix(existing).unwrap_or(Path::new(""));
+    if missing.components().any(|c| c == Component::ParentDir) {
+        return Err(refuse("links to '..' inside a missing directory"));
+    }
+    let real = std::fs::canonicalize(existing).map_err(Error::io("resolve", existing))?;
+    if is_inside(&real, data_repo)? {
+        return Err(refuse("points into the data repository"));
+    }
+    Ok(())
+}
+
+/// [`read_home_file`], except that a missing file is `None`.
+pub fn read_home_file_if_present(
+    path: &HomePath,
+    home: &Path,
+    data_repo: &Path,
+) -> Result<Option<HomeFile>> {
+    match read_home_file(path, home, data_repo) {
+        Ok(file) => Ok(Some(file)),
+        Err(Error::HomeFileMissing { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The id of the file `path` finally names. `None` when it cannot be inspected.
 pub fn file_id(path: &Path) -> Option<FileId> {
     std::fs::metadata(path)
@@ -248,6 +299,25 @@ mod tests {
         fn read(&self, rel: &str) -> Result<HomeFile> {
             let path: HomePath = format!("~/{rel}").parse().unwrap();
             read_home_file(&path, self.path(), &self.path().join(DATA_REPO_NAME))
+        }
+
+        fn write_home(&self, rel: &str, bytes: &[u8], mode: u16) -> Result<()> {
+            let path: HomePath = format!("~/{rel}").parse().unwrap();
+            write_home_file(
+                &path,
+                self.path(),
+                &self.path().join(DATA_REPO_NAME),
+                bytes,
+                Permissions::new(mode).unwrap(),
+            )
+        }
+
+        fn mode(&self, rel: &str) -> u32 {
+            std::fs::metadata(self.path().join(rel))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
         }
     }
 
@@ -432,6 +502,120 @@ mod tests {
         let shown = err.to_string();
         assert!(!shown.chars().any(char::is_control), "{shown:?}");
         assert!(shown.contains(r"~/a\u{1b}[31m\n"), "{shown}");
+    }
+
+    #[test]
+    fn writes_new_and_existing_files_with_the_given_mode() {
+        let home = Home::new();
+        home.write_home("new/dir/f", b"one", 0o640).unwrap();
+        assert_eq!(
+            std::fs::read(home.path().join("new/dir/f")).unwrap(),
+            b"one"
+        );
+        assert_eq!(home.mode("new/dir/f"), 0o640);
+        assert_eq!(home.mode("new/dir"), 0o700);
+        assert_eq!(home.mode("new"), 0o700);
+
+        home.write("old", b"before", 0o644);
+        home.write_home("old", b"after", 0o600).unwrap();
+        assert_eq!(std::fs::read(home.path().join("old")).unwrap(), b"after");
+        assert_eq!(home.mode("old"), 0o600);
+    }
+
+    #[test]
+    fn writes_through_symlinks_and_keeps_them() {
+        let home = Home::new();
+        home.write("real/target", b"before", 0o600);
+        home.link("link", "real/target");
+        home.link("chain", "link");
+        home.write_home("chain", b"after", 0o600).unwrap();
+        assert_eq!(
+            std::fs::read(home.path().join("real/target")).unwrap(),
+            b"after"
+        );
+        for link in ["link", "chain"] {
+            let metadata = std::fs::symlink_metadata(home.path().join(link)).unwrap();
+            assert!(metadata.file_type().is_symlink(), "{link}");
+        }
+    }
+
+    #[test]
+    fn refuses_targets_in_the_data_repository() {
+        let home = Home::new();
+        home.write(".kumo/kumo.toml", b"format = 1\n", 0o600);
+        home.link("file_link", ".kumo/kumo.toml");
+        home.link("new_link", ".kumo/new");
+        home.link("dir_link", ".kumo");
+        for rel in [
+            "file_link",
+            "new_link",
+            "dir_link/kumo.toml",
+            "dir_link/sub/new",
+        ] {
+            assert!(
+                matches!(
+                    home.write_home(rel, b"x", 0o600),
+                    Err(Error::InvalidHomePath { .. })
+                ),
+                "{rel}"
+            );
+        }
+        assert_eq!(
+            std::fs::read(home.path().join(".kumo/kumo.toml")).unwrap(),
+            b"format = 1\n"
+        );
+        assert!(!home.path().join(".kumo/new").exists());
+        assert!(!home.path().join(".kumo/sub").exists());
+    }
+
+    #[test]
+    fn a_dot_dot_inside_a_missing_directory_is_refused() {
+        let home = Home::new();
+        home.write(".kumo/kumo.toml", b"format = 1\n", 0o600);
+        home.link("sneaky", "missing/../.kumo/kumo.toml");
+        assert!(matches!(
+            home.write_home("sneaky", b"x", 0o600),
+            Err(Error::InvalidHomePath { .. })
+        ));
+        assert!(!home.path().join("missing").exists());
+        assert_eq!(
+            std::fs::read(home.path().join(".kumo/kumo.toml")).unwrap(),
+            b"format = 1\n"
+        );
+
+        std::fs::create_dir(home.path().join("dotfiles")).unwrap();
+        std::fs::create_dir(home.path().join("config")).unwrap();
+        home.link("config/zshrc", "../dotfiles/zshrc");
+        home.write_home("config/zshrc", b"z", 0o600).unwrap();
+        assert_eq!(
+            std::fs::read(home.path().join("dotfiles/zshrc")).unwrap(),
+            b"z"
+        );
+    }
+
+    #[test]
+    fn a_missing_file_reads_as_none() {
+        let home = Home::new();
+        let path: HomePath = "~/missing".parse().unwrap();
+        let repo = home.path().join(DATA_REPO_NAME);
+        assert!(
+            read_home_file_if_present(&path, home.path(), &repo)
+                .unwrap()
+                .is_none()
+        );
+        home.write("dir/f", b"x", 0o600);
+        let dir: HomePath = "~/dir".parse().unwrap();
+        assert!(read_home_file_if_present(&dir, home.path(), &repo).is_err());
+    }
+
+    #[test]
+    fn refuses_to_replace_a_directory() {
+        let home = Home::new();
+        std::fs::create_dir(home.path().join("dir")).unwrap();
+        assert!(matches!(
+            home.write_home("dir", b"x", 0o600),
+            Err(Error::NotAFile { .. })
+        ));
     }
 
     #[test]

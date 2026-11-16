@@ -60,7 +60,7 @@ pub fn write_private_no_follow(path: &Path, contents: &[u8]) -> Result<()> {
 }
 
 /// Follows symlinks from `path` to the file to write. The result may not exist yet.
-fn resolve_target(path: &Path) -> Result<PathBuf> {
+pub(crate) fn resolve_target(path: &Path) -> Result<PathBuf> {
     let mut current = path.to_path_buf();
     for _ in 0..=MAX_SYMLINK_HOPS {
         let metadata = match std::fs::symlink_metadata(&current) {
