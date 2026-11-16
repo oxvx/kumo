@@ -7,6 +7,7 @@ mod fixtures;
 mod git;
 mod init;
 mod local;
+mod recovery;
 mod session;
 mod support;
 mod sync;

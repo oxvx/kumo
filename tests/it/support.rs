@@ -33,6 +33,8 @@ pub enum Answer {
     },
     NewPassphrase(Option<&'static str>),
     Confirm(bool),
+    /// Runs the closure while the confirmation is asked, then answers.
+    ConfirmAfter(Box<dyn FnOnce()>, bool),
 }
 
 /// Answers questions from a script. Panics on a question that is not the next one in the script,
@@ -79,6 +81,10 @@ impl Prompts for ScriptedPrompts {
     fn confirm(&mut self, _plan: &SyncPlan) -> bool {
         match self.next("confirm") {
             Answer::Confirm(reply) => reply,
+            Answer::ConfirmAfter(during, reply) => {
+                during();
+                reply
+            }
             _ => panic!("asked to confirm"),
         }
     }
