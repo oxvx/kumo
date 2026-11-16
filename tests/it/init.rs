@@ -84,8 +84,13 @@ fn an_existing_data_repository_is_used_as_it_is() {
     drop(a.first_run(&remote));
     let b = Machine::new("Test B");
     let ctx = b.first_run(&remote);
-    assert_eq!(b.git().head().unwrap(), a.git().head().unwrap());
-    assert_eq!(State::load(&ctx.paths().state).unwrap(), State::default());
+    let head = a.git().head().unwrap();
+    assert_eq!(b.git().head().unwrap(), head);
+    let state = State {
+        base_commit: head,
+        ..State::default()
+    };
+    assert_eq!(State::load(&ctx.paths().state).unwrap(), state);
     assert_eq!(ctx.machine().as_str(), "Test B");
 
     let bare = Remote::new();

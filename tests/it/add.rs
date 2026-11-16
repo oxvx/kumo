@@ -177,12 +177,14 @@ fn cancelled_or_refused_keys_change_nothing() {
 }
 
 #[test]
-fn adding_on_a_cloned_data_repository_keeps_its_base() {
+fn adding_on_a_cloned_data_repository_moves_its_base() {
     let (remote, _a, _ctx) = started();
     let b = Machine::new("Test B");
     let ctx = b.first_run(&remote);
-    add_first(&b, &ctx, &mut Session::default(), ".zshrc");
-    assert_eq!(State::load(&ctx.paths().state).unwrap().base_commit, None);
+    let id = add_first(&b, &ctx, &mut Session::default(), ".zshrc");
+    let state = State::load(&ctx.paths().state).unwrap();
+    assert_eq!(state.base_commit, b.git().head().unwrap());
+    assert_eq!(state.hashes[&id], ContentHash::of(b"first\n"));
 }
 
 #[test]

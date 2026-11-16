@@ -21,7 +21,8 @@ use crate::{Error, Result};
 /// Everything happens in a temporary directory next to the data repository, which is renamed into
 /// place only at the end: when this returns an error before the rename, nothing is left in the
 /// home directory. A remote with no branches is initialized and pushed. Otherwise its `HEAD` must
-/// be a branch with a `kumo.toml` in a format this build reads.
+/// be a branch with a `kumo.toml` in a format this build reads, and the state starts at that
+/// commit with nothing recorded.
 pub fn first_run(env: &Env, kdf: KdfParams, url: &str, machine: MachineName) -> Result<Ctx> {
     let paths = env.paths();
     ensure_absent(&paths.data_repo)?;
@@ -38,7 +39,11 @@ pub fn first_run(env: &Env, kdf: KdfParams, url: &str, machine: MachineName) -> 
                 .show_file(&head, META_FILE)?
                 .ok_or(Error::NotADataRepo)?;
             Meta::from_toml_bytes(&bytes)?;
-            (State::default(), false)
+            let state = State {
+                base_commit: Some(head),
+                ..State::default()
+            };
+            (state, false)
         }
     };
     Config {
