@@ -157,10 +157,10 @@ impl<'de, const N: usize> Deserialize<'de> for B64<N> {
 mod tests {
     use super::*;
     use crate::crypto::SecretString;
-    use crate::crypto::kdf::test_params;
+    use crate::crypto::kdf::test_kdf;
 
     fn with_sealed_key() -> Meta {
-        let (sealed, _) = SealedKey::create(&SecretString::from("p"), test_params()).unwrap();
+        let (sealed, _) = SealedKey::create(&SecretString::from("p"), test_kdf()).unwrap();
         Meta {
             sealed_key: Some(sealed),
         }

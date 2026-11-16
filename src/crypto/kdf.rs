@@ -31,12 +31,6 @@ pub struct KdfParams {
 }
 
 impl KdfParams {
-    pub const DEFAULT: Self = Self {
-        log_n: 19,
-        r: 8,
-        p: 1,
-    };
-
     pub fn new(log_n: u8, r: u32, p: u32) -> Result<Self> {
         Self::with_min(log_n, r, p, MIN_LOG_N)
     }
@@ -101,8 +95,20 @@ pub(crate) fn derive_kek(
     kek
 }
 
+/// The parameters for a new data key.
+impl Default for KdfParams {
+    fn default() -> Self {
+        Self {
+            log_n: 19,
+            r: 8,
+            p: 1,
+        }
+    }
+}
+
+/// Scrypt parameters far below the production minimum.
 #[cfg(test)]
-pub(crate) fn test_params() -> KdfParams {
+pub(crate) fn test_kdf() -> KdfParams {
     KdfParams::with_min(4, 8, 1, 1).unwrap()
 }
 
@@ -130,14 +136,14 @@ mod tests {
 
     #[test]
     fn default_is_valid_in_production() {
-        let d = KdfParams::DEFAULT;
+        let d = KdfParams::default();
         assert_eq!(production(d.log_n(), d.r(), d.p()).unwrap(), d);
     }
 
     #[test]
     fn same_input_same_kek_and_salt_matters() {
         let pass = SecretString::from("correct horse");
-        let params = test_params();
+        let params = test_kdf();
         let salt = Salt::from_bytes([1; 32]);
         let a = derive_kek(&pass, &params, &salt);
         let b = derive_kek(&pass, &params, &salt);

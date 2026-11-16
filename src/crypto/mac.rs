@@ -7,7 +7,7 @@ use sha2::Sha256;
 use crate::crypto::StoreKeys;
 
 /// Length of a MAC in bytes.
-pub const MAC_LEN: usize = 32;
+pub(crate) const MAC_LEN: usize = 32;
 
 fn hmac(keys: &StoreKeys, context: &[u8], bytes: &[u8]) -> Hmac<Sha256> {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(keys.mac())
@@ -18,12 +18,12 @@ fn hmac(keys: &StoreKeys, context: &[u8], bytes: &[u8]) -> Hmac<Sha256> {
 }
 
 /// The MAC of `context ‖ bytes`.
-pub fn compute(keys: &StoreKeys, context: &[u8], bytes: &[u8]) -> [u8; MAC_LEN] {
+pub(crate) fn compute(keys: &StoreKeys, context: &[u8], bytes: &[u8]) -> [u8; MAC_LEN] {
     hmac(keys, context, bytes).finalize().into_bytes().into()
 }
 
 /// Whether `mac` is the MAC of `context ‖ bytes`. Compares in constant time.
-pub fn verify(keys: &StoreKeys, context: &[u8], bytes: &[u8], mac: &[u8]) -> bool {
+pub(crate) fn verify(keys: &StoreKeys, context: &[u8], bytes: &[u8], mac: &[u8]) -> bool {
     hmac(keys, context, bytes).verify_slice(mac).is_ok()
 }
 

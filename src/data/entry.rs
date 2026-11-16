@@ -194,8 +194,8 @@ impl TryFrom<EntryToml> for Entry {
 
     fn try_from(raw: EntryToml) -> Result<Self> {
         let encryption = match (raw.encryption, raw.syntax, raw.secrets) {
-            (EncryptionName::Values, Some(syntax), Some(names)) => {
-                Encryption::Values(Secrets::new(syntax, names)?)
+            (EncryptionName::Values, Some(syntax), Some(identifiers)) => {
+                Encryption::Values(Secrets::new(syntax, identifiers)?)
             }
             (EncryptionName::Values, _, _) => {
                 return Err(Error::InvalidEntry(
@@ -223,7 +223,13 @@ impl From<Entry> for EntryToml {
         let (syntax, secrets) = match &entry.encryption {
             Encryption::Values(secrets) => (
                 Some(secrets.syntax()),
-                Some(secrets.names().into_iter().map(str::to_owned).collect()),
+                Some(
+                    secrets
+                        .identifiers()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                ),
             ),
             Encryption::None | Encryption::File => (None, None),
         };
@@ -286,9 +292,9 @@ mod tests {
         }
     }
 
-    fn dotenv(names: &[&str]) -> Encryption {
-        let names = names.iter().map(|&n| n.to_owned()).collect();
-        Encryption::Values(Secrets::new(Syntax::Dotenv, names).unwrap())
+    fn dotenv(identifiers: &[&str]) -> Encryption {
+        let identifiers = identifiers.iter().map(|&i| i.to_owned()).collect();
+        Encryption::Values(Secrets::new(Syntax::Dotenv, identifiers).unwrap())
     }
 
     #[test]

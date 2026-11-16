@@ -101,16 +101,6 @@ impl TryFrom<Vec<VarName>> for SecretVars {
     }
 }
 
-/// Yields the names in sorted order.
-impl IntoIterator for SecretVars {
-    type Item = VarName;
-    type IntoIter = std::collections::btree_set::IntoIter<VarName>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
-    }
-}
-
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum LineKind<'a> {
     Blank,
@@ -170,11 +160,11 @@ fn ends_inside_quote(value: &str) -> bool {
     quote.is_some()
 }
 
-/// Replaces every value of a secret variable with `seal(var, value)`. Every other byte is kept.
-pub(crate) fn encode(
+/// Replaces every value of a secret variable with `encrypt(var, value)`. Every other byte is kept.
+pub(crate) fn encrypt_values(
     text: &str,
     vars: &SecretVars,
-    mut seal: impl FnMut(&str, &str) -> Result<String>,
+    mut encrypt: impl FnMut(&str, &str) -> Result<String>,
 ) -> Result<String> {
     if let Some(line) = first_unparseable_line(text) {
         return Err(Error::UnparseableLine { line });
@@ -186,19 +176,19 @@ pub(crate) fn encode(
                 line,
             });
         }
-        seal(var, value).map(Some)
+        encrypt(var, value).map(Some)
     })
 }
 
-/// Replaces every secret variable's value that is a token with `open(var, token, line)`.
-pub(crate) fn decode(
+/// Replaces every secret variable's value that is a token with `decrypt(var, token, line)`.
+pub(crate) fn decrypt_values(
     text: &str,
     vars: &SecretVars,
-    mut open: impl FnMut(&str, &str, usize) -> Result<String>,
+    mut decrypt: impl FnMut(&str, &str, usize) -> Result<String>,
 ) -> Result<String> {
     rewrite(text, vars, |var, value, line| {
         if is_token(value) {
-            open(var, value, line).map(Some)
+            decrypt(var, value, line).map(Some)
         } else {
             Ok(None)
         }
@@ -381,31 +371,32 @@ mod tests {
     }
 
     /// Stands in for encryption: `<NAME:value length>`.
-    fn fake_seal() -> impl FnMut(&str, &str) -> Result<String> {
+    fn fake_encrypt() -> impl FnMut(&str, &str) -> Result<String> {
         |var, value| Ok(format!("<{var}:{}>", value.len()))
     }
 
     #[test]
-    fn encode_replaces_only_secret_values() {
+    fn encrypts_only_secret_values() {
         let text = "# c\r\nexport A=one\r\nB = two\nA=three\n\nC=\"x\" # y";
-        let out = encode(text, &vars(&["A", "C"]), fake_seal()).unwrap();
+        let out = encrypt_values(text, &vars(&["A", "C"]), fake_encrypt()).unwrap();
         assert_eq!(out, "# c\r\nexport A=<A:3>\r\nB = two\nA=<A:5>\n\nC=<C:7>");
     }
 
     #[test]
-    fn encode_rejects_without_echoing_values() {
-        let err = encode("A=1\nsecret garbage\n", &vars(&["A"]), fake_seal()).unwrap_err();
+    fn rejects_without_echoing_values() {
+        let err =
+            encrypt_values("A=1\nsecret garbage\n", &vars(&["A"]), fake_encrypt()).unwrap_err();
         assert!(matches!(err, Error::UnparseableLine { line: 2 }));
         assert!(!err.to_string().contains("garbage"));
 
-        let err = encode("A='sec\n", &vars(&["A"]), fake_seal()).unwrap_err();
+        let err = encrypt_values("A='sec\n", &vars(&["A"]), fake_encrypt()).unwrap_err();
         assert!(matches!(err, Error::UnclosedQuote { line: 1, .. }));
         assert!(!err.to_string().contains("sec"));
 
-        assert!(encode("B='open\n", &vars(&["A"]), fake_seal()).is_ok());
+        assert!(encrypt_values("B='open\n", &vars(&["A"]), fake_encrypt()).is_ok());
 
         assert!(matches!(
-            encode("\u{feff}A=1", &vars(&["A"]), fake_seal()),
+            encrypt_values("\u{feff}A=1", &vars(&["A"]), fake_encrypt()),
             Err(Error::UnparseableLine { line: 1 })
         ));
     }
@@ -413,19 +404,19 @@ mod tests {
     #[test]
     fn unparseable_lines_take_precedence_over_open_quotes() {
         assert!(matches!(
-            encode("A=\"l1\nl2\"\n", &vars(&["A"]), fake_seal()),
+            encrypt_values("A=\"l1\nl2\"\n", &vars(&["A"]), fake_encrypt()),
             Err(Error::UnparseableLine { line: 2 })
         ));
         assert!(matches!(
-            encode("A=\"l1\n#l2\"\n", &vars(&["A"]), fake_seal()),
+            encrypt_values("A=\"l1\n#l2\"\n", &vars(&["A"]), fake_encrypt()),
             Err(Error::UnclosedQuote { line: 1, .. })
         ));
     }
 
     #[test]
-    fn decode_opens_only_tokens_of_secret_vars() {
+    fn decrypts_only_tokens_of_secret_vars() {
         let text = "A=ENC[AA==]\nB=ENC[AA==]\nA=plain\nA= ENC[AA==]\nbad line\n";
-        let out = decode(text, &vars(&["A"]), |var, token, line| {
+        let out = decrypt_values(text, &vars(&["A"]), |var, token, line| {
             Ok(format!("{var}{line}{}", token.len()))
         })
         .unwrap();

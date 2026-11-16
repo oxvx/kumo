@@ -368,11 +368,11 @@ fn is_up_to_date(
 mod tests {
     use super::*;
     use crate::crypto::SecretString;
-    use crate::crypto::kdf::test_params;
+    use crate::crypto::kdf::test_kdf;
 
     fn key() -> SealedKey {
         let passphrase = SecretString::from("p");
-        SealedKey::create(&passphrase, test_params()).unwrap().0
+        SealedKey::create(&passphrase, test_kdf()).unwrap().0
     }
 
     #[test]

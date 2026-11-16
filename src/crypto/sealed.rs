@@ -4,7 +4,7 @@ use secrecy::SecretString;
 use zeroize::Zeroizing;
 
 use crate::crypto::kdf::{KdfParams, Salt, derive_kek};
-use crate::crypto::{DataKey, KeyId, TAG_LEN, random, siv_open, siv_seal};
+use crate::crypto::{DataKey, KeyId, TAG_LEN, random, siv_decrypt, siv_encrypt};
 use crate::{Error, Result};
 
 /// Prefix of the sealed plaintext. A passphrase is correct when decryption succeeds and this matches.
@@ -48,10 +48,10 @@ impl SealedKey {
         plaintext[..MAGIC.len()].copy_from_slice(MAGIC);
         plaintext[MAGIC.len()..].copy_from_slice(data_key.as_bytes());
 
-        let ciphertext = siv_seal(&kek, &nonce, key_id.as_bytes(), plaintext.as_slice())?;
+        let ciphertext = siv_encrypt(&kek, &nonce, key_id.as_bytes(), plaintext.as_slice())?;
         let ciphertext = ciphertext
             .try_into()
-            .expect("sealing the fixed-size plaintext gives CIPHERTEXT_LEN bytes");
+            .expect("encrypting the fixed-size plaintext gives CIPHERTEXT_LEN bytes");
         Ok(Self {
             key_id,
             params,
@@ -68,7 +68,7 @@ impl SealedKey {
     /// Opens the sealed key. Fails with [`Error::WrongPassphrase`] for any wrong or tampered input.
     pub fn open(&self, passphrase: &SecretString) -> Result<DataKey> {
         let kek = derive_kek(passphrase, &self.params, &self.salt);
-        let plaintext = siv_open(&kek, &self.nonce, self.key_id.as_bytes(), &self.ciphertext)
+        let plaintext = siv_decrypt(&kek, &self.nonce, self.key_id.as_bytes(), &self.ciphertext)
             .map(Zeroizing::new)
             .ok_or(Error::WrongPassphrase)?;
         let key = plaintext
@@ -82,7 +82,7 @@ impl SealedKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::kdf::test_params;
+    use crate::crypto::kdf::test_kdf;
 
     fn pass(s: &str) -> SecretString {
         SecretString::from(s)
@@ -94,20 +94,20 @@ mod tests {
 
     #[test]
     fn create_then_open_returns_the_data_key() {
-        let (sealed, key) = SealedKey::create(&pass("right"), test_params()).unwrap();
+        let (sealed, key) = SealedKey::create(&pass("right"), test_kdf()).unwrap();
         let opened = sealed.open(&pass("right")).unwrap();
         assert_eq!(opened.as_bytes(), key.as_bytes());
     }
 
     #[test]
     fn wrong_passphrase_is_rejected() {
-        let (sealed, _) = SealedKey::create(&pass("right"), test_params()).unwrap();
+        let (sealed, _) = SealedKey::create(&pass("right"), test_kdf()).unwrap();
         assert!(is_wrong_passphrase(&sealed.open(&pass("wrong"))));
     }
 
     #[test]
     fn tampering_is_reported_as_wrong_passphrase() {
-        let (sealed, _) = SealedKey::create(&pass("right"), test_params()).unwrap();
+        let (sealed, _) = SealedKey::create(&pass("right"), test_kdf()).unwrap();
 
         let mut other_id = sealed.clone();
         other_id.key_id = KeyId::from_bytes([9; 16]);
@@ -124,34 +124,34 @@ mod tests {
 
     #[test]
     fn bad_magic_is_rejected() {
-        let mut sealed = SealedKey::create(&pass("right"), test_params()).unwrap().0;
+        let mut sealed = SealedKey::create(&pass("right"), test_kdf()).unwrap().0;
         let kek = derive_kek(&pass("right"), &sealed.params, &sealed.salt);
         let mut plaintext = [0u8; PLAINTEXT_LEN];
         plaintext[..MAGIC.len()].copy_from_slice(b"other-1");
         let ciphertext =
-            siv_seal(&kek, &sealed.nonce, sealed.key_id.as_bytes(), &plaintext).unwrap();
+            siv_encrypt(&kek, &sealed.nonce, sealed.key_id.as_bytes(), &plaintext).unwrap();
         sealed.ciphertext = ciphertext.try_into().unwrap();
         assert!(is_wrong_passphrase(&sealed.open(&pass("right"))));
     }
 
     #[test]
     fn every_seal_uses_fresh_randomness() {
-        let (a, key_a) = SealedKey::create(&pass("p"), test_params()).unwrap();
-        let (b, key_b) = SealedKey::create(&pass("p"), test_params()).unwrap();
+        let (a, key_a) = SealedKey::create(&pass("p"), test_kdf()).unwrap();
+        let (b, key_b) = SealedKey::create(&pass("p"), test_kdf()).unwrap();
         assert_ne!(a.key_id, b.key_id);
         assert_eq!(a.key_id(), a.key_id);
         assert_ne!(a.salt, b.salt);
         assert_ne!(a.nonce, b.nonce);
         assert_ne!(key_a.as_bytes(), key_b.as_bytes());
 
-        let again = SealedKey::seal(a.key_id, &key_a, &pass("p"), test_params()).unwrap();
+        let again = SealedKey::seal(a.key_id, &key_a, &pass("p"), test_kdf()).unwrap();
         assert_ne!(again.nonce, a.nonce);
     }
 
     #[test]
     fn resealing_changes_the_passphrase_but_keeps_the_key() {
-        let (sealed, key) = SealedKey::create(&pass("old"), test_params()).unwrap();
-        let resealed = SealedKey::seal(sealed.key_id, &key, &pass("new"), test_params()).unwrap();
+        let (sealed, key) = SealedKey::create(&pass("old"), test_kdf()).unwrap();
+        let resealed = SealedKey::seal(sealed.key_id, &key, &pass("new"), test_kdf()).unwrap();
         assert_eq!(resealed.key_id, sealed.key_id);
         assert_ne!(resealed.salt, sealed.salt);
         assert!(is_wrong_passphrase(&resealed.open(&pass("old"))));

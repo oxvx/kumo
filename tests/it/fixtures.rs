@@ -126,7 +126,7 @@ fn stored_files_decode_and_encode_byte_for_byte() {
 }
 
 #[test]
-fn stored_files_do_not_decode_with_changed_metadata() {
+fn stored_files_do_not_decode_with_changed_entry_fields() {
     let data_key = sealed_key().open(&SecretString::from(PASSPHRASE)).unwrap();
     let keys = StoreKeys::derive(&data_key);
     for fixture in fixtures() {
@@ -134,9 +134,9 @@ fn stored_files_do_not_decode_with_changed_metadata() {
         let stored = read(&format!("store/{}", fixture.id));
         let mut moved = fixture.entry.clone();
         moved.path = "~/.ssh/authorized_keys".parse().unwrap();
-        let mut opened = fixture.entry.clone();
-        opened.permissions = "0644".parse().unwrap();
-        for changed in [moved, opened] {
+        let mut widened = fixture.entry.clone();
+        widened.permissions = "0644".parse().unwrap();
+        for changed in [moved, widened] {
             assert!(
                 codec::decode(id, &changed, &keys, &stored).is_err(),
                 "{id} {changed:?}"

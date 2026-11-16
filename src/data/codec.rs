@@ -14,18 +14,18 @@ const HEADER_FILE: &[u8; HEADER_LEN] = b"KUMO1F";
 const HEADERS: [&[u8; HEADER_LEN]; 3] = [HEADER_NONE, HEADER_VALUES, HEADER_FILE];
 
 /// First field of every entry context.
-const CONTEXT_TAG: &[u8] = b"kumo-v1 entry";
+const CONTEXT_LABEL: &[u8] = b"kumo-v1 entry";
 
 /// Encodes `plaintext` as the store of entry `id`.
 pub fn encode(id: EntryId, entry: &Entry, keys: &StoreKeys, plaintext: &[u8]) -> Result<Vec<u8>> {
     let context = entry_context(id, entry);
     let body = match &entry.encryption {
         Encryption::None => add_mac(keys, &context, plaintext),
-        Encryption::File => file::seal(keys, &context, plaintext)?,
+        Encryption::File => file::encrypt(keys, &context, plaintext)?,
         Encryption::Values(secrets) => {
             let text = std::str::from_utf8(plaintext).map_err(|_| Error::NotUtf8)?;
-            let encoded = secrets.encode(text, |identifier, value| {
-                values::seal_token(keys, &token_aad(&context, identifier), value)
+            let encoded = secrets.encrypt_values(text, |identifier, value| {
+                values::encrypt_token(keys, &token_aad(&context, identifier), value)
             })?;
             add_mac(keys, &context, encoded.as_bytes())
         }
@@ -43,17 +43,17 @@ pub fn decode(id: EntryId, entry: &Entry, keys: &StoreKeys, stored: &[u8]) -> Re
     let context = entry_context(id, entry);
     match &entry.encryption {
         Encryption::None => strip_verified_mac(keys, &context, body).map(<[u8]>::to_vec),
-        Encryption::File => file::open(keys, &context, body),
+        Encryption::File => file::decrypt(keys, &context, body).ok_or(Error::CorruptStore),
         Encryption::Values(secrets) => {
             let text = strip_verified_mac(keys, &context, body)?;
             let text = std::str::from_utf8(text).map_err(|_| Error::NotUtf8)?;
-            let decoded = secrets.decode(text, |identifier, token, line| {
-                values::open_token(keys, &token_aad(&context, identifier), token).ok_or_else(|| {
-                    Error::CorruptToken {
+            let decoded = secrets.decrypt_values(text, |identifier, token, line| {
+                values::decrypt_token(keys, &token_aad(&context, identifier), token).ok_or_else(
+                    || Error::CorruptToken {
                         var: identifier.to_owned(),
                         line,
-                    }
-                })
+                    },
+                )
             })?;
             Ok(decoded.into_bytes())
         }
@@ -96,21 +96,21 @@ fn strip_verified_mac<'a>(keys: &StoreKeys, context: &[u8], body: &'a [u8]) -> R
 }
 
 /// The metadata of entry `id` that its store authenticates, each field length-prefixed:
-/// [`CONTEXT_TAG`], id, path, permissions, encryption, then for values the syntax, the number of
-/// secrets and each secret in sorted order.
+/// [`CONTEXT_LABEL`], id, path, permissions, encryption, then for values the syntax, the number of
+/// identifiers and each identifier in sorted order.
 fn entry_context(id: EntryId, entry: &Entry) -> Vec<u8> {
     let mut context = Vec::new();
-    push_field(&mut context, CONTEXT_TAG);
+    push_field(&mut context, CONTEXT_LABEL);
     push_field(&mut context, id.to_string().as_bytes());
     push_field(&mut context, entry.path.as_str().as_bytes());
     push_field(&mut context, entry.permissions.to_string().as_bytes());
     push_field(&mut context, entry.encryption.name().as_bytes());
     if let Encryption::Values(secrets) = &entry.encryption {
         push_field(&mut context, secrets.syntax().name().as_bytes());
-        let names = secrets.names();
-        push_len(&mut context, names.len());
-        for name in names {
-            push_field(&mut context, name.as_bytes());
+        let identifiers = secrets.identifiers();
+        push_len(&mut context, identifiers.len());
+        for identifier in identifiers {
+            push_field(&mut context, identifier.as_bytes());
         }
     }
     context
@@ -160,10 +160,10 @@ mod tests {
         }
     }
 
-    fn values_entry(names: &[&str]) -> Entry {
-        let names = names.iter().map(|&n| n.to_owned()).collect();
+    fn values_entry(identifiers: &[&str]) -> Entry {
+        let identifiers = identifiers.iter().map(|&i| i.to_owned()).collect();
         entry(Encryption::Values(
-            Secrets::new(Syntax::Dotenv, names).unwrap(),
+            Secrets::new(Syntax::Dotenv, identifiers).unwrap(),
         ))
     }
 
@@ -234,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn changed_metadata_is_rejected() {
+    fn changed_entry_fields_are_rejected() {
         let keys = keys();
         let other_id: EntryId = "0123456789ac".parse().unwrap();
         for original in [
@@ -249,9 +249,9 @@ mod tests {
             ));
             let mut moved = original.clone();
             moved.path = "~/.ssh/authorized_keys".parse().unwrap();
-            let mut opened = original.clone();
-            opened.permissions = "0644".parse().unwrap();
-            for changed in [moved, opened] {
+            let mut widened = original.clone();
+            widened.permissions = "0644".parse().unwrap();
+            for changed in [moved, widened] {
                 assert!(
                     matches!(
                         decode(id(), &changed, &keys, &stored),

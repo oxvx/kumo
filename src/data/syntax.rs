@@ -54,11 +54,11 @@ impl Secrets {
         }
     }
 
-    /// Fails on an empty list, a duplicate or a name the syntax does not allow.
-    pub fn new(syntax: Syntax, names: Vec<String>) -> Result<Self> {
+    /// Fails on an empty list, a duplicate or an identifier the syntax does not allow.
+    pub fn new(syntax: Syntax, identifiers: Vec<String>) -> Result<Self> {
         match syntax {
             Syntax::Dotenv => {
-                let vars = names
+                let vars = identifiers
                     .into_iter()
                     .map(dotenv::VarName::try_from)
                     .collect::<Result<Vec<_>>>()?;
@@ -68,31 +68,31 @@ impl Secrets {
     }
 
     /// The identifiers in sorted order.
-    pub fn names(&self) -> Vec<&str> {
+    pub fn identifiers(&self) -> Vec<&str> {
         match self {
             Self::Dotenv(vars) => vars.names().collect(),
         }
     }
 
-    /// Replaces every secret value with `seal(identifier, value)`.
-    pub(crate) fn encode(
+    /// Replaces every secret value with `encrypt(identifier, value)`.
+    pub(crate) fn encrypt_values(
         &self,
         text: &str,
-        seal: impl FnMut(&str, &str) -> Result<String>,
+        encrypt: impl FnMut(&str, &str) -> Result<String>,
     ) -> Result<String> {
         match self {
-            Self::Dotenv(vars) => dotenv::encode(text, vars, seal),
+            Self::Dotenv(vars) => dotenv::encrypt_values(text, vars, encrypt),
         }
     }
 
-    /// Replaces every secret value that is a token with `open(identifier, token, line)`.
-    pub(crate) fn decode(
+    /// Replaces every secret value that is a token with `decrypt(identifier, token, line)`.
+    pub(crate) fn decrypt_values(
         &self,
         text: &str,
-        open: impl FnMut(&str, &str, usize) -> Result<String>,
+        decrypt: impl FnMut(&str, &str, usize) -> Result<String>,
     ) -> Result<String> {
         match self {
-            Self::Dotenv(vars) => dotenv::decode(text, vars, open),
+            Self::Dotenv(vars) => dotenv::decrypt_values(text, vars, decrypt),
         }
     }
 }
@@ -101,10 +101,10 @@ impl Secrets {
 mod tests {
     use super::*;
 
-    fn dotenv_secrets(names: &[&str]) -> Result<Secrets> {
+    fn dotenv_secrets(identifiers: &[&str]) -> Result<Secrets> {
         Secrets::new(
             Syntax::Dotenv,
-            names.iter().map(|&n| n.to_owned()).collect(),
+            identifiers.iter().map(|&i| i.to_owned()).collect(),
         )
     }
 
@@ -113,7 +113,7 @@ mod tests {
         let secrets = dotenv_secrets(&["B", "A"]).unwrap();
         assert_eq!(secrets.syntax(), Syntax::Dotenv);
         assert_eq!(secrets.syntax().name(), "dotenv");
-        assert_eq!(secrets.names(), ["A", "B"]);
+        assert_eq!(secrets.identifiers(), ["A", "B"]);
         assert!(matches!(dotenv_secrets(&[]), Err(Error::InvalidEntry(_))));
         assert!(matches!(
             dotenv_secrets(&["A", "A"]),

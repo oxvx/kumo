@@ -213,7 +213,7 @@ fn cipher(key: &[u8; 32]) -> Aes256GcmSiv {
 }
 
 /// AES-256-GCM-SIV encryption. Returns `ciphertext ‖ tag`.
-pub(crate) fn siv_seal(
+pub(crate) fn siv_encrypt(
     key: &[u8; 32],
     nonce: &[u8; 12],
     aad: &[u8],
@@ -230,15 +230,22 @@ pub(crate) fn siv_seal(
         .map_err(|_| Error::Encrypt)
 }
 
-/// Reverses [`siv_seal`]. `None` when the input is shorter than a tag or does not authenticate.
-pub(crate) fn siv_open(
+/// Reverses [`siv_encrypt`]. `None` when the input is shorter than a tag or does not
+/// authenticate.
+pub(crate) fn siv_decrypt(
     key: &[u8; 32],
     nonce: &[u8; 12],
     aad: &[u8],
-    sealed: &[u8],
+    ciphertext: &[u8],
 ) -> Option<Vec<u8>> {
     cipher(key)
-        .decrypt(&Nonce::from(*nonce), Payload { msg: sealed, aad })
+        .decrypt(
+            &Nonce::from(*nonce),
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
         .ok()
 }
 
@@ -272,14 +279,17 @@ mod tests {
     #[test]
     fn siv_round_trips_and_binds_aad() {
         let key = [1; 32];
-        let sealed = siv_seal(&key, &FIXED_NONCE, b"aad", b"hello").unwrap();
-        assert_eq!(sealed.len(), 5 + 16);
+        let ciphertext = siv_encrypt(&key, &FIXED_NONCE, b"aad", b"hello").unwrap();
+        assert_eq!(ciphertext.len(), 5 + 16);
         assert_eq!(
-            siv_open(&key, &FIXED_NONCE, b"aad", &sealed).as_deref(),
+            siv_decrypt(&key, &FIXED_NONCE, b"aad", &ciphertext).as_deref(),
             Some(&b"hello"[..])
         );
-        assert_eq!(siv_open(&key, &FIXED_NONCE, b"other", &sealed), None);
-        assert_eq!(siv_open(&[2; 32], &FIXED_NONCE, b"aad", &sealed), None);
+        assert_eq!(siv_decrypt(&key, &FIXED_NONCE, b"other", &ciphertext), None);
+        assert_eq!(
+            siv_decrypt(&[2; 32], &FIXED_NONCE, b"aad", &ciphertext),
+            None
+        );
     }
 
     #[test]

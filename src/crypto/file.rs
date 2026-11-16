@@ -1,15 +1,15 @@
 //! File encryption: `ciphertext ‖ tag` of a whole file.
 
-use crate::crypto::{FIXED_NONCE, StoreKeys, siv_open, siv_seal};
-use crate::{Error, Result};
+use crate::Result;
+use crate::crypto::{FIXED_NONCE, StoreKeys, siv_decrypt, siv_encrypt};
 
-pub fn seal(keys: &StoreKeys, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
-    siv_seal(keys.file(), &FIXED_NONCE, aad, plaintext)
+pub(crate) fn encrypt(keys: &StoreKeys, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
+    siv_encrypt(keys.file(), &FIXED_NONCE, aad, plaintext)
 }
 
-/// Fails with [`Error::CorruptStore`] when `sealed` does not authenticate.
-pub fn open(keys: &StoreKeys, aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
-    siv_open(keys.file(), &FIXED_NONCE, aad, sealed).ok_or(Error::CorruptStore)
+/// `None` when `ciphertext` does not authenticate.
+pub(crate) fn decrypt(keys: &StoreKeys, aad: &[u8], ciphertext: &[u8]) -> Option<Vec<u8>> {
+    siv_decrypt(keys.file(), &FIXED_NONCE, aad, ciphertext)
 }
 
 #[cfg(test)]
@@ -25,9 +25,9 @@ mod tests {
     fn round_trips_any_bytes() {
         let keys = keys();
         for input in [&b""[..], b"text\n", &[0, 0xFF, 0xFE, b'\n', 0]] {
-            let sealed = seal(&keys, b"aad", input).unwrap();
-            assert_eq!(sealed.len(), input.len() + TAG_LEN);
-            assert_eq!(open(&keys, b"aad", &sealed).unwrap(), input);
+            let ciphertext = encrypt(&keys, b"aad", input).unwrap();
+            assert_eq!(ciphertext.len(), input.len() + TAG_LEN);
+            assert_eq!(decrypt(&keys, b"aad", &ciphertext).unwrap(), input);
         }
     }
 
@@ -35,23 +35,23 @@ mod tests {
     fn same_input_gives_same_output() {
         let keys = keys();
         assert_eq!(
-            seal(&keys, b"aad", b"x").unwrap(),
-            seal(&keys, b"aad", b"x").unwrap()
+            encrypt(&keys, b"aad", b"x").unwrap(),
+            encrypt(&keys, b"aad", b"x").unwrap()
         );
     }
 
     #[test]
-    fn open_rejects_unauthenticated_content() {
+    fn unauthenticated_input_does_not_decrypt() {
         let keys = keys();
-        let sealed = seal(&keys, b"aad", b"secret").unwrap();
+        let ciphertext = encrypt(&keys, b"aad", b"secret").unwrap();
         let other = StoreKeys::derive(&DataKey::from_bytes([9; 32]));
-        for (keys, aad, sealed) in [
-            (&keys, &b"other"[..], &sealed[..]),
-            (&keys, b"aad", &sealed[..TAG_LEN - 1]),
+        for (keys, aad, ciphertext) in [
+            (&keys, &b"other"[..], &ciphertext[..]),
+            (&keys, b"aad", &ciphertext[..TAG_LEN - 1]),
             (&keys, b"aad", b""),
-            (&other, b"aad", &sealed[..]),
+            (&other, b"aad", &ciphertext[..]),
         ] {
-            assert!(matches!(open(keys, aad, sealed), Err(Error::CorruptStore)));
+            assert_eq!(decrypt(keys, aad, ciphertext), None);
         }
     }
 }
