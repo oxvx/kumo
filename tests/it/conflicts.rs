@@ -338,6 +338,6 @@ fn a_sealed_key_removed_on_the_remote_is_refused() {
 fn an_entry_without_a_store_is_refused() {
     tampering_is_refused_before_the_key(
         |work| std::fs::remove_file(only_file(work, "store")).unwrap(),
-        |err| matches!(err, Error::InvalidEntry(_)),
+        |err| matches!(err, Error::InvalidRepoLayout(_)),
     );
 }

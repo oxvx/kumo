@@ -168,6 +168,7 @@ pub fn read_home_file(path: &HomePath, home: &Path, data_repo: &Path) -> Result<
     }
     let too_large = || Error::HomeFileTooLarge {
         path: path.to_string(),
+        limit: MAX_FILE_BYTES,
     };
     if metadata.len() > MAX_FILE_BYTES {
         return Err(too_large());

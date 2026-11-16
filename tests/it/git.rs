@@ -503,7 +503,7 @@ fn read_blobs_returns_exact_bytes_in_order_up_to_the_limit() {
         .unwrap();
     assert!(matches!(
         git.read_blobs(&[x, large]),
-        Err(Error::BlobTooLarge)
+        Err(Error::BlobTooLarge { .. })
     ));
     let missing: ObjectId = "0".repeat(40).parse().unwrap();
     assert!(matches!(

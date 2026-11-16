@@ -50,7 +50,7 @@ pub fn decode(id: EntryId, entry: &Entry, keys: &StoreKeys, stored: &[u8]) -> Re
             let decoded = secrets.decrypt_values(text, |identifier, token, line| {
                 values::decrypt_token(keys, &token_aad(&context, identifier), token).ok_or_else(
                     || Error::CorruptToken {
-                        var: identifier.to_owned(),
+                        identifier: identifier.to_owned(),
                         line,
                     },
                 )
@@ -353,7 +353,7 @@ mod tests {
             assert!(
                 matches!(
                     decode(id(), &values, &keys, &forged),
-                    Err(Error::CorruptToken { var, line: 1 }) if var == "A"
+                    Err(Error::CorruptToken { identifier, line: 1 }) if identifier == "A"
                 ),
                 "{text}"
             );
@@ -376,7 +376,7 @@ mod tests {
         let bad_token = with_header_and_mac(&values, &keys, b"X=1\nA=ENC[AAAA]\n");
         assert!(matches!(
             decode(id(), &values, &keys, &bad_token),
-            Err(Error::CorruptToken { var, line: 2 }) if var == "A"
+            Err(Error::CorruptToken { identifier, line: 2 }) if identifier == "A"
         ));
     }
 

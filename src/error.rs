@@ -1,6 +1,10 @@
 //! The crate error type. No variant holds a secret or a decrypted value.
 
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
+
+/// Bytes in a mebibyte, for sizes in messages.
+const MIB: u64 = 1024 * 1024;
 
 /// Errors returned by the kumo library.
 #[derive(Debug, thiserror::Error)]
@@ -24,22 +28,28 @@ pub enum Error {
     #[error("invalid entry: {0}")]
     InvalidEntry(&'static str),
 
-    #[error("invalid entry id '{}'", .0.escape_debug())]
+    #[error("invalid entry id '{}'", shown(.0))]
     InvalidEntryId(String),
 
-    #[error("invalid path '{}': {reason}", .path.escape_debug())]
+    #[error("'{}' in entries/ or store/ is not named for an entry id", shown(.0))]
+    InvalidEntryFileName(String),
+
+    #[error("the data repository does not have the layout kumo writes: {0}")]
+    InvalidRepoLayout(&'static str),
+
+    #[error("invalid path '{}': {reason}", shown(path))]
     InvalidHomePath { path: String, reason: &'static str },
 
-    #[error("invalid permissions '{}'", .0.escape_debug())]
+    #[error("invalid permissions '{}'", shown(.0))]
     InvalidPermissions(String),
 
-    #[error("invalid variable name '{}'", .0.escape_debug())]
+    #[error("invalid variable name '{}'", shown(.0))]
     InvalidVarName(String),
 
-    #[error("duplicate secret '{}'", .0.escape_debug())]
+    #[error("duplicate secret '{}'", shown(.0))]
     DuplicateSecret(String),
 
-    #[error("unsupported scrypt parameters (log_n {log_n}, r {r}, p {p})")]
+    #[error("invalid scrypt parameters (log_n {log_n}, r {r}, p {p})")]
     InvalidKdfParams { log_n: u8, r: u32, p: u32 },
 
     #[error("wrong passphrase")]
@@ -51,8 +61,8 @@ pub enum Error {
     #[error("line {line} is not a NAME=value assignment, comment or blank line")]
     UnparseableLine { line: usize },
 
-    #[error("value of '{var}' on line {line} ends inside an open quote")]
-    UnclosedQuote { var: String, line: usize },
+    #[error("value of '{identifier}' on line {line} ends inside an open quote")]
+    UnclosedQuote { identifier: String, line: usize },
 
     #[error("stored content does not match the entry's encryption")]
     EncryptionMismatch,
@@ -61,10 +71,10 @@ pub enum Error {
     CorruptStore,
 
     #[error(
-        "encrypted value of '{var}' on line {line} is corrupt, was made with another key or \
-         belongs to another entry"
+        "encrypted value of '{identifier}' on line {line} is corrupt, was made with another key \
+         or belongs to another entry"
     )]
-    CorruptToken { var: String, line: usize },
+    CorruptToken { identifier: String, line: usize },
 
     #[error("cannot get random bytes from the system")]
     Random(#[source] getrandom::Error),
@@ -72,7 +82,7 @@ pub enum Error {
     #[error("cannot encrypt")]
     Encrypt,
 
-    #[error("cannot {action} '{}'", shown(path))]
+    #[error("cannot {action} '{}'", shown(path.display()))]
     Io {
         action: &'static str,
         path: PathBuf,
@@ -80,31 +90,31 @@ pub enum Error {
         source: std::io::Error,
     },
 
-    #[error("'{}' is locked; another kumo is running", shown(path))]
+    #[error("'{}' is locked; another kumo is running", shown(path.display()))]
     Locked { path: PathBuf },
 
-    #[error("'{}' is not a regular file", shown(path))]
+    #[error("'{}' is not a regular file", shown(path.display()))]
     NotAFile { path: PathBuf },
 
-    #[error("too many levels of symbolic links at '{}'", shown(path))]
+    #[error("too many levels of symbolic links at '{}'", shown(path.display()))]
     SymlinkLoop { path: PathBuf },
 
-    #[error("'{}' does not exist", .path.escape_debug())]
+    #[error("'{}' does not exist", shown(path))]
     HomeFileMissing { path: String },
 
-    #[error("'{}' is larger than 10 MiB", .path.escape_debug())]
-    HomeFileTooLarge { path: String },
+    #[error("'{}' is larger than {} MiB", shown(path), limit / MIB)]
+    HomeFileTooLarge { path: String, limit: u64 },
 
-    #[error("'{}' is already tracked", .path.escape_debug())]
+    #[error("'{}' is already tracked", shown(path))]
     AlreadyTracked { path: String },
 
-    #[error("invalid machine name '{}': {reason}", .name.escape_debug())]
+    #[error("invalid machine name '{}': {reason}", shown(name))]
     InvalidMachineName { name: String, reason: &'static str },
 
-    #[error("invalid content hash '{}'", .0.escape_debug())]
+    #[error("invalid content hash '{}'", shown(.0))]
     InvalidContentHash(String),
 
-    #[error("'{}' is corrupt; delete it and kumo will rebuild it", shown(path))]
+    #[error("'{}' is corrupt; delete it and kumo will rebuild it", shown(path.display()))]
     CorruptState {
         path: PathBuf,
         #[source]
@@ -125,7 +135,7 @@ pub enum Error {
     #[error("unexpected output from git {command}")]
     GitOutput { command: &'static str },
 
-    #[error("invalid git object id '{}'", .0.escape_debug())]
+    #[error("invalid git object id '{}'", shown(.0))]
     InvalidObjectId(String),
 
     #[error(
@@ -137,7 +147,7 @@ pub enum Error {
     #[error("the data repository is not on a branch")]
     DetachedHead,
 
-    #[error("commit {} is not in the data repository", .0.escape_debug())]
+    #[error("commit {} is not in the data repository", shown(.0))]
     MissingCommit(String),
 
     #[error("this machine has no name yet")]
@@ -146,7 +156,7 @@ pub enum Error {
     #[error("the repository is not a kumo data repository; use an empty repository")]
     NotADataRepo,
 
-    #[error("'{}' already exists", shown(path))]
+    #[error("'{}' already exists", shown(path.display()))]
     DataRepoExists { path: PathBuf },
 
     #[error("a git {0} is in progress in the data repository; finish or abort it first")]
@@ -160,18 +170,18 @@ pub enum Error {
 
     #[error(
         "more than one entry tracks the same file as '{}'; stop tracking all but one of them",
-        .path.escape_debug()
+        shown(path)
     )]
     DuplicateEntry { path: String },
 
-    #[error("'{}' changed during the sync; sync again", .path.escape_debug())]
+    #[error("'{}' changed during the sync; sync again", shown(path))]
     HomeFileChanged { path: String },
 
     #[error("the remote has new changes; sync again")]
     PushRejected,
 
-    #[error("a file in the data repository is larger than 16 MiB")]
-    BlobTooLarge,
+    #[error("a file in the data repository is larger than {} MiB", limit / MIB)]
+    BlobTooLarge { limit: u64 },
 
     #[error("the remote branch shares no history with the data repository")]
     UnrelatedHistories,
@@ -185,13 +195,13 @@ pub enum Error {
     #[error("the new passphrase is empty")]
     EmptyPassphrase,
 
-    #[error("the new {0} does not read back")]
+    #[error("the new {0} cannot be read back")]
     SelfCheckFailed(&'static str),
 }
 
-/// A path for a message, with control characters escaped.
-fn shown(path: &Path) -> String {
-    path.display().to_string().escape_debug().to_string()
+/// Text for a message, with control characters escaped.
+fn shown(text: impl Display) -> String {
+    text.to_string().escape_debug().to_string()
 }
 
 fn exit_text(code: Option<i32>) -> String {
@@ -229,11 +239,22 @@ mod tests {
 
     #[test]
     fn paths_in_messages_escape_control_characters() {
-        let shown = Error::NotAFile {
+        let message = Error::NotAFile {
             path: PathBuf::from("/a\u{1b}[31m\n"),
         }
         .to_string();
-        assert!(!shown.chars().any(char::is_control), "{shown:?}");
-        assert!(shown.contains(r"/a\u{1b}[31m\n"), "{shown}");
+        assert!(!message.chars().any(char::is_control), "{message:?}");
+        assert!(message.contains(r"/a\u{1b}[31m\n"), "{message}");
+        let message = Error::HomeFileMissing {
+            path: "~/a\u{1b}".to_owned(),
+        }
+        .to_string();
+        assert!(message.contains(r"~/a\u{1b}"), "{message}");
+    }
+
+    #[test]
+    fn sizes_are_shown_in_mebibytes() {
+        let message = Error::BlobTooLarge { limit: 16 * MIB }.to_string();
+        assert!(message.contains("16 MiB"), "{message}");
     }
 }

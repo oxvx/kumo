@@ -460,7 +460,9 @@ impl Git {
         let check = self.run_with_input("cat-file", &["cat-file", "--batch-check"], &input)?;
         let sizes = parse::batch_check(&check, ids).ok_or_else(bad_output)?;
         if sizes.iter().any(|&size| size > MAX_BLOB_BYTES) {
-            return Err(Error::BlobTooLarge);
+            return Err(Error::BlobTooLarge {
+                limit: MAX_BLOB_BYTES,
+            });
         }
         let out = self.run_with_input("cat-file", &["cat-file", "--batch"], &input)?;
         parse::batch(&out, ids).ok_or_else(bad_output)

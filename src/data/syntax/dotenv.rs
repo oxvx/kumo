@@ -172,7 +172,7 @@ pub(crate) fn encrypt_values(
     rewrite(text, vars, |var, value, line| {
         if ends_inside_quote(value) {
             return Err(Error::UnclosedQuote {
-                var: var.to_owned(),
+                identifier: var.to_owned(),
                 line,
             });
         }

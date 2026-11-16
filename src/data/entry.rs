@@ -128,7 +128,7 @@ pub fn load_entries(dir: &Path) -> Result<BTreeMap<EntryId, Entry>> {
 pub fn id_from_file_name(name: &str) -> Result<EntryId> {
     name.strip_suffix(".toml")
         .and_then(|id| id.parse().ok())
-        .ok_or_else(|| Error::InvalidEntryId(name.to_owned()))
+        .ok_or_else(|| Error::InvalidEntryFileName(name.to_owned()))
 }
 
 /// The `encryption` field of an entry file.
@@ -278,7 +278,7 @@ mod tests {
             ".toml",
         ] {
             assert!(
-                matches!(id_from_file_name(bad), Err(Error::InvalidEntryId(n)) if n == bad),
+                matches!(id_from_file_name(bad), Err(Error::InvalidEntryFileName(n)) if n == bad),
                 "{bad}"
             );
         }
@@ -382,7 +382,7 @@ mod tests {
             std::fs::create_dir(&dir).unwrap();
             std::fs::write(dir.join(name), &text).unwrap();
             assert!(
-                matches!(load_entries(&dir), Err(Error::InvalidEntryId(n)) if n == name),
+                matches!(load_entries(&dir), Err(Error::InvalidEntryFileName(n)) if n == name),
                 "{name}"
             );
         }

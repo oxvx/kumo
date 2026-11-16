@@ -28,7 +28,7 @@ pub(crate) fn entry_tree(git: &Git, commit: &CommitId) -> Result<EntryTree> {
     let mut entry_blobs = BTreeMap::new();
     for item in git.list_dir(commit, ENTRIES_DIR)? {
         if !item.is_blob {
-            return Err(Error::InvalidEntry(
+            return Err(Error::InvalidRepoLayout(
                 "an item in entries/ is a directory or a submodule",
             ));
         }
@@ -37,14 +37,18 @@ pub(crate) fn entry_tree(git: &Git, commit: &CommitId) -> Result<EntryTree> {
     let mut store_blobs = BTreeMap::new();
     for item in git.list_dir(commit, STORE_DIR)? {
         if !item.is_blob {
-            return Err(Error::InvalidEntry(
+            return Err(Error::InvalidRepoLayout(
                 "an item in store/ is a directory or a submodule",
             ));
         }
-        store_blobs.insert(item.name.parse::<EntryId>()?, item.object);
+        let id = item
+            .name
+            .parse::<EntryId>()
+            .map_err(|_| Error::InvalidEntryFileName(item.name.clone()))?;
+        store_blobs.insert(id, item.object);
     }
     if !entry_blobs.keys().eq(store_blobs.keys()) {
-        return Err(Error::InvalidEntry(
+        return Err(Error::InvalidRepoLayout(
             "entries/ and store/ do not name the same ids",
         ));
     }
