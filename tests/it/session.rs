@@ -2,7 +2,7 @@ use kumo::Error;
 use kumo::crypto::sealed::SealedKey;
 use kumo::crypto::{SecretString, StoreKeys};
 use kumo::data::codec;
-use kumo::data::entry::{Encryption, EntryId};
+use kumo::data::entry::{Encryption, Entry, EntryId};
 use kumo::sync::{Session, new_sealed_key};
 
 use crate::support::{Answer, ScriptedPrompts, test_kdf};
@@ -30,9 +30,14 @@ fn again(reply: &'static str) -> Answer {
 /// Whether `keys` decrypt what the keys behind `sealed` and `passphrase` encrypt.
 fn same_keys(keys: &StoreKeys, sealed: &SealedKey, passphrase: &str) -> bool {
     let id: EntryId = "000000000001".parse().unwrap();
+    let entry = Entry {
+        path: "~/.zshrc".parse().unwrap(),
+        permissions: "0600".parse().unwrap(),
+        encryption: Encryption::File,
+    };
     let expected = StoreKeys::derive(&sealed.open(&SecretString::from(passphrase)).unwrap());
-    let stored = codec::encode(id, &Encryption::File, Some(&expected), b"x").unwrap();
-    codec::decode(id, &Encryption::File, Some(keys), &stored).is_ok_and(|plain| plain == b"x")
+    let stored = codec::encode(id, &entry, &expected, b"x").unwrap();
+    codec::decode(id, &entry, keys, &stored).is_ok_and(|plain| plain == b"x")
 }
 
 #[test]

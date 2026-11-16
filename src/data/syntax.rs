@@ -4,13 +4,41 @@ pub mod dotenv;
 
 use serde::{Deserialize, Serialize};
 
-use crate::Result;
+use crate::{Error, Result};
 
 /// The syntax of a file under values encryption.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(try_from = "String", into = "&'static str")]
 pub enum Syntax {
     Dotenv,
+}
+
+impl Syntax {
+    const ALL: [Self; 1] = [Self::Dotenv];
+
+    /// The name written in `entries/<id>.toml` and authenticated by stores.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dotenv => "dotenv",
+        }
+    }
+}
+
+impl TryFrom<String> for Syntax {
+    type Error = Error;
+
+    fn try_from(name: String) -> Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|syntax| syntax.name() == name)
+            .ok_or(Error::InvalidEntry("unknown syntax"))
+    }
+}
+
+impl From<Syntax> for &'static str {
+    fn from(syntax: Syntax) -> Self {
+        syntax.name()
+    }
 }
 
 /// The identifiers whose values are encrypted, checked by the rules of their syntax.
@@ -40,9 +68,9 @@ impl Secrets {
     }
 
     /// The identifiers in sorted order.
-    pub(crate) fn into_names(self) -> Vec<String> {
+    pub fn names(&self) -> Vec<&str> {
         match self {
-            Self::Dotenv(vars) => vars.into_iter().map(String::from).collect(),
+            Self::Dotenv(vars) => vars.names().collect(),
         }
     }
 
@@ -72,7 +100,6 @@ impl Secrets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Error;
 
     fn dotenv_secrets(names: &[&str]) -> Result<Secrets> {
         Secrets::new(
@@ -85,7 +112,8 @@ mod tests {
     fn dotenv_names_are_checked_and_sorted() {
         let secrets = dotenv_secrets(&["B", "A"]).unwrap();
         assert_eq!(secrets.syntax(), Syntax::Dotenv);
-        assert_eq!(secrets.into_names(), ["A", "B"]);
+        assert_eq!(secrets.syntax().name(), "dotenv");
+        assert_eq!(secrets.names(), ["A", "B"]);
         assert!(matches!(dotenv_secrets(&[]), Err(Error::InvalidEntry(_))));
         assert!(matches!(
             dotenv_secrets(&["A", "A"]),

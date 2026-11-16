@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use kumo::Error;
 use kumo::crypto::{ContentHash, SecretString, StoreKeys};
 use kumo::data::codec;
-use kumo::data::entry::{Encryption, EntryId};
+use kumo::data::entry::{Entry, EntryId};
 use kumo::data::meta::Meta;
 use kumo::fs::home::{HomePath, MAX_FILE_SIZE};
 use kumo::git::CommitId;
@@ -38,7 +38,7 @@ fn add_first(m: &Machine, ctx: &Ctx, session: &mut Session, rel: &str) -> EntryI
         .unwrap()
 }
 
-/// What the store of `id` decrypts to with `PASSPHRASE`.
+/// What the store of `id` decodes to with its committed entry and `PASSPHRASE`.
 fn decrypt(m: &Machine, id: EntryId) -> Vec<u8> {
     let meta = Meta::load(&m.repo()).unwrap();
     let data_key = meta
@@ -46,11 +46,12 @@ fn decrypt(m: &Machine, id: EntryId) -> Vec<u8> {
         .unwrap()
         .open(&SecretString::from(PASSPHRASE))
         .unwrap();
+    let entry = std::fs::read_to_string(m.repo().join(format!("entries/{id}.toml"))).unwrap();
     let stored = std::fs::read(m.repo().join(format!("store/{id}"))).unwrap();
     codec::decode(
         id,
-        &Encryption::File,
-        Some(&StoreKeys::derive(&data_key)),
+        &Entry::from_toml(&entry).unwrap(),
+        &StoreKeys::derive(&data_key),
         &stored,
     )
     .unwrap()

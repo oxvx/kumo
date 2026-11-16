@@ -29,6 +29,11 @@ const O_NOFOLLOW_ANY: i32 = 0x2000_0000;
 pub struct HomePath(String);
 
 impl HomePath {
+    /// The whole path, `~/` included.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// The part after `~/`.
     pub fn relative(&self) -> &str {
         &self.0[2..]
@@ -432,6 +437,7 @@ mod tests {
     #[test]
     fn expands_the_tilde() {
         let path: HomePath = "~/.ssh/config".parse().unwrap();
+        assert_eq!(path.as_str(), "~/.ssh/config");
         assert_eq!(path.relative(), ".ssh/config");
         assert_eq!(
             path.expand(Path::new("/home/user")),

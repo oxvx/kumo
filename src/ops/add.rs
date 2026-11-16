@@ -43,17 +43,22 @@ pub fn add(
     let mut state = State::load(&ctx.paths().state)?;
 
     let id = unused_id(repo)?;
+    let entry = Entry {
+        path: path.clone(),
+        permissions: file.permissions,
+        encryption: Encryption::File,
+    };
     let mut new_keys = None;
     let stored = if let Some(sealed) = &meta.sealed_key {
         let Some(keys) = session.store_keys(sealed, prompts)? else {
             return Ok(None);
         };
-        encode_checked(id, keys, &file.bytes)?
+        encode_checked(id, &entry, keys, &file.bytes)?
     } else {
         let Some((sealed, keys)) = new_sealed_key(ctx.kdf(), prompts)? else {
             return Ok(None);
         };
-        let stored = encode_checked(id, &keys, &file.bytes)?;
+        let stored = encode_checked(id, &entry, &keys, &file.bytes)?;
         new_keys = Some((sealed.key_id(), keys));
         tx.write_meta(&Meta {
             sealed_key: Some(sealed),
@@ -62,11 +67,6 @@ pub fn add(
     };
 
     tx.write_store(id, &stored)?;
-    let entry = Entry {
-        path: path.clone(),
-        permissions: file.permissions,
-        encryption: Encryption::File,
-    };
     tx.write_entry(id, &entry)?;
     state.hashes.insert(id, ContentHash::of(&file.bytes));
     tx.commit(&format!("Add {path}"), state)?;
@@ -88,10 +88,10 @@ fn unused_id(repo: &Path) -> Result<EntryId> {
     }
 }
 
-/// Encrypts `bytes` as the whole-file store of `id` and checks that it decrypts back.
-fn encode_checked(id: EntryId, keys: &StoreKeys, bytes: &[u8]) -> Result<Vec<u8>> {
-    let stored = codec::encode(id, &Encryption::File, Some(keys), bytes)?;
-    let back = codec::decode(id, &Encryption::File, Some(keys), &stored).ok();
+/// Encodes `bytes` as the store of entry `id` and checks that it decodes back.
+fn encode_checked(id: EntryId, entry: &Entry, keys: &StoreKeys, bytes: &[u8]) -> Result<Vec<u8>> {
+    let stored = codec::encode(id, entry, keys, bytes)?;
+    let back = codec::decode(id, entry, keys, &stored).ok();
     if back.as_deref() != Some(bytes) {
         return Err(Error::SelfCheckFailed("store"));
     }

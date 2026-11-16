@@ -76,6 +76,11 @@ impl SecretVars {
     pub fn contains(&self, var: &str) -> bool {
         self.0.contains(var)
     }
+
+    /// The names in sorted order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|var| var.0.as_str())
+    }
 }
 
 impl TryFrom<Vec<VarName>> for SecretVars {

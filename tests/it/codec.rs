@@ -2,7 +2,7 @@ use kumo::crypto::kdf::KdfParams;
 use kumo::crypto::sealed::SealedKey;
 use kumo::crypto::{SecretString, StoreKeys};
 use kumo::data::codec;
-use kumo::data::entry::{Encryption, EntryId};
+use kumo::data::entry::{Encryption, Entry, EntryId};
 use kumo::data::meta::Meta;
 use kumo::data::syntax::{Secrets, Syntax};
 
@@ -26,12 +26,14 @@ fn passphrase_to_stored_content_and_back() {
     let keys = StoreKeys::derive(&data_key);
 
     let id = EntryId::generate().unwrap();
-    let encryption =
-        Encryption::Values(Secrets::new(Syntax::Dotenv, vec!["TOKEN".to_owned()]).unwrap());
+    let entry = Entry {
+        path: "~/.env".parse().unwrap(),
+        permissions: "0600".parse().unwrap(),
+        encryption: Encryption::Values(
+            Secrets::new(Syntax::Dotenv, vec!["TOKEN".to_owned()]).unwrap(),
+        ),
+    };
     let content = b"TOKEN=abc\nNAME=kumo\n";
-    let stored = codec::encode(id, &encryption, Some(&keys), content).unwrap();
-    assert_eq!(
-        codec::decode(id, &encryption, Some(&keys), &stored).unwrap(),
-        content
-    );
+    let stored = codec::encode(id, &entry, &keys, content).unwrap();
+    assert_eq!(codec::decode(id, &entry, &keys, &stored).unwrap(), content);
 }

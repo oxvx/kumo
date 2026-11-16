@@ -45,9 +45,6 @@ pub enum Error {
     #[error("wrong passphrase")]
     WrongPassphrase,
 
-    #[error("store keys are required for an encrypted entry")]
-    StoreKeysRequired,
-
     #[error("file is not UTF-8 text")]
     NotUtf8,
 

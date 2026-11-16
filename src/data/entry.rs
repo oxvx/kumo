@@ -70,6 +70,13 @@ pub enum Encryption {
     File,
 }
 
+impl Encryption {
+    /// The name written in `entries/<id>.toml` and authenticated by stores.
+    pub fn name(&self) -> &'static str {
+        EncryptionName::of(self).as_str()
+    }
+}
+
 /// A tracked file. The id is the file name, not part of the content.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(try_from = "EntryToml", into = "EntryToml")]
@@ -121,12 +128,50 @@ pub fn load_entries(dir: &Path) -> Result<BTreeMap<EntryId, Entry>> {
     Ok(entries)
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// The `encryption` field of an entry file.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "&'static str")]
 enum EncryptionName {
     None,
     Values,
     File,
+}
+
+impl EncryptionName {
+    const ALL: [Self; 3] = [Self::None, Self::Values, Self::File];
+
+    fn of(encryption: &Encryption) -> Self {
+        match encryption {
+            Encryption::None => Self::None,
+            Encryption::Values(_) => Self::Values,
+            Encryption::File => Self::File,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Values => "values",
+            Self::File => "file",
+        }
+    }
+}
+
+impl TryFrom<String> for EncryptionName {
+    type Error = Error;
+
+    fn try_from(name: String) -> Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|encryption| encryption.as_str() == name)
+            .ok_or(Error::InvalidEntry("unknown encryption"))
+    }
+}
+
+impl From<EncryptionName> for &'static str {
+    fn from(name: EncryptionName) -> Self {
+        name.as_str()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -172,19 +217,17 @@ impl TryFrom<EntryToml> for Entry {
 
 impl From<Entry> for EntryToml {
     fn from(entry: Entry) -> Self {
-        let (encryption, syntax, secrets) = match entry.encryption {
-            Encryption::None => (EncryptionName::None, None, None),
+        let (syntax, secrets) = match &entry.encryption {
             Encryption::Values(secrets) => (
-                EncryptionName::Values,
                 Some(secrets.syntax()),
-                Some(secrets.into_names()),
+                Some(secrets.names().into_iter().map(str::to_owned).collect()),
             ),
-            Encryption::File => (EncryptionName::File, None, None),
+            Encryption::None | Encryption::File => (None, None),
         };
         Self {
+            encryption: EncryptionName::of(&entry.encryption),
             path: entry.path,
             permissions: entry.permissions,
-            encryption,
             syntax,
             secrets,
         }
@@ -230,7 +273,12 @@ mod tests {
     fn round_trips_every_encryption() {
         for encryption in [Encryption::None, Encryption::File, dotenv(&["B", "A"])] {
             let e = entry(encryption);
-            assert_eq!(Entry::from_toml(&e.to_toml().unwrap()).unwrap(), e);
+            let text = e.to_toml().unwrap();
+            assert!(
+                text.contains(&format!("encryption = \"{}\"", e.encryption.name())),
+                "{text}"
+            );
+            assert_eq!(Entry::from_toml(&text).unwrap(), e);
         }
     }
 

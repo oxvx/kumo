@@ -111,14 +111,14 @@ fn stored_files_decode_and_encode_byte_for_byte() {
         assert_eq!(Entry::from_toml(&entry).unwrap(), fixture.entry, "{id}");
         assert_eq!(fixture.entry.to_toml().unwrap(), entry, "{id}");
         let id: EntryId = id.parse().unwrap();
-        let encryption = &fixture.entry.encryption;
+        let entry = &fixture.entry;
         assert_eq!(
-            codec::decode(id, encryption, Some(&keys), &stored).unwrap(),
+            codec::decode(id, entry, &keys, &stored).unwrap(),
             fixture.content,
             "{id}"
         );
         assert_eq!(
-            codec::encode(id, encryption, Some(&keys), fixture.content).unwrap(),
+            codec::encode(id, entry, &keys, fixture.content).unwrap(),
             stored,
             "{id}"
         );
@@ -144,13 +144,8 @@ fn generate_v1_fixtures() {
 
     for fixture in fixtures() {
         let id = fixture.id;
-        let stored = codec::encode(
-            id.parse().unwrap(),
-            &fixture.entry.encryption,
-            Some(&keys),
-            fixture.content,
-        )
-        .unwrap();
+        let stored =
+            codec::encode(id.parse().unwrap(), &fixture.entry, &keys, fixture.content).unwrap();
         std::fs::write(
             root.join(format!("entries/{id}.toml")),
             fixture.entry.to_toml().unwrap(),
