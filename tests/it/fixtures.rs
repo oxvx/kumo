@@ -12,7 +12,7 @@ use kumo::crypto::sealed::SealedKey;
 use kumo::crypto::{SecretString, StoreKeys};
 use kumo::data::codec;
 use kumo::data::entry::{Encryption, Entry, EntryId};
-use kumo::data::meta::Meta;
+use kumo::data::manifest::Manifest;
 use kumo::data::syntax::{Secrets, Syntax};
 
 const PASSPHRASE: &str = "kumo-fixture-passphrase";
@@ -78,7 +78,7 @@ fn read_text(path: &str) -> String {
 }
 
 fn sealed_key() -> SealedKey {
-    Meta::from_toml(&read_text("kumo.toml"))
+    Manifest::from_toml(&read_text("kumo.toml"))
         .unwrap()
         .sealed_key
         .unwrap()
@@ -97,7 +97,7 @@ fn sealed_key_opens_only_with_its_passphrase() {
 #[test]
 fn kumo_toml_round_trips_byte_for_byte() {
     let text = read_text("kumo.toml");
-    assert_eq!(Meta::from_toml(&text).unwrap().to_toml().unwrap(), text);
+    assert_eq!(Manifest::from_toml(&text).unwrap().to_toml().unwrap(), text);
 }
 
 #[test]
@@ -157,10 +157,10 @@ fn generate_v1_fixtures() {
     let params = KdfParams::new(8, 8, 1).unwrap();
     let (sealed, data_key) = SealedKey::create(&SecretString::from(PASSPHRASE), params).unwrap();
     let keys = StoreKeys::derive(&data_key);
-    let meta = Meta {
+    let manifest = Manifest {
         sealed_key: Some(sealed),
     };
-    std::fs::write(root.join("kumo.toml"), meta.to_toml().unwrap()).unwrap();
+    std::fs::write(root.join("kumo.toml"), manifest.to_toml().unwrap()).unwrap();
 
     for fixture in fixtures() {
         let id = fixture.id;

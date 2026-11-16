@@ -1,4 +1,4 @@
-//! `kumo.toml`: the format version and the sealed data key.
+//! `kumo.toml`: the format version and the sealed key.
 
 use std::path::Path;
 
@@ -12,12 +12,7 @@ use crate::{Error, Result};
 /// The data format this build reads and writes.
 pub const FORMAT: i64 = 1;
 
-const FILE: &str = super::META_FILE;
-
-/// Reads `format` from any TOML text, without checking the other fields.
-pub fn read_format(text: &str) -> Result<i64> {
-    format_of(&parse_table(text)?)
-}
+const FILE: &str = super::MANIFEST_FILE;
 
 fn parse_table(text: &str) -> Result<toml::Table> {
     toml::from_str(text).map_err(|source| Error::Parse { file: FILE, source })
@@ -26,38 +21,40 @@ fn parse_table(text: &str) -> Result<toml::Table> {
 fn format_of(table: &toml::Table) -> Result<i64> {
     match table.get("format") {
         Some(toml::Value::Integer(format)) => Ok(*format),
-        Some(_) => Err(Error::InvalidMeta("format is not an integer")),
-        None => Err(Error::InvalidMeta("format is missing")),
+        Some(_) => Err(Error::InvalidManifest("format is not an integer")),
+        None => Err(Error::InvalidManifest("format is missing")),
     }
 }
 
-/// The contents of `kumo.toml`. The sealed key is absent until the first encrypted entry is added.
+/// The contents of `kumo.toml`. The sealed key is absent until the first entry is added.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct Meta {
+pub struct Manifest {
     pub sealed_key: Option<SealedKey>,
 }
 
-impl Meta {
-    /// Reads and parses `kumo.toml` in the work tree `data_repo`.
-    pub fn load(data_repo: &Path) -> Result<Self> {
-        let path = data_repo.join(FILE);
-        let bytes = std::fs::read(&path).map_err(Error::io("read", &path))?;
+impl Manifest {
+    /// Reads and parses the `kumo.toml` file at `path`.
+    pub fn load(path: &Path) -> Result<Self> {
+        let bytes = std::fs::read(path).map_err(Error::io("read", path))?;
         Self::from_toml_bytes(&bytes)
     }
 
-    /// [`Meta::from_toml`] on file contents, which must be UTF-8.
+    /// [`Manifest::from_toml`] on file contents, which must be UTF-8.
     pub fn from_toml_bytes(bytes: &[u8]) -> Result<Self> {
-        let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidMeta("not UTF-8"))?;
+        let text =
+            std::str::from_utf8(bytes).map_err(|_| Error::InvalidManifest("not UTF-8 text"))?;
         Self::from_toml(text)
     }
 
+    /// Parses `kumo.toml`. [`Error::UnsupportedFormat`] for another format, before any other
+    /// check.
     pub fn from_toml(text: &str) -> Result<Self> {
         let table = parse_table(text)?;
         let format = format_of(&table)?;
         if format != FORMAT {
             return Err(Error::UnsupportedFormat { found: format });
         }
-        let raw: MetaToml = table
+        let raw: ManifestToml = table
             .try_into()
             .map_err(|source| Error::Parse { file: FILE, source })?;
         let sealed_key = raw.sealed_key.map(SealedKey::try_from).transpose()?;
@@ -65,7 +62,7 @@ impl Meta {
     }
 
     pub fn to_toml(&self) -> Result<String> {
-        let raw = MetaToml {
+        let raw = ManifestToml {
             format: FORMAT,
             sealed_key: self.sealed_key.as_ref().map(SealedKeyToml::from),
         };
@@ -75,7 +72,7 @@ impl Meta {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MetaToml {
+struct ManifestToml {
     format: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed_key: Option<SealedKeyToml>,
@@ -114,16 +111,16 @@ impl TryFrom<SealedKeyToml> for SealedKey {
 }
 
 impl From<&SealedKey> for SealedKeyToml {
-    fn from(sealed: &SealedKey) -> Self {
+    fn from(sealed_key: &SealedKey) -> Self {
         Self {
-            key_id: B64(*sealed.key_id.as_bytes()),
-            nonce: B64(sealed.nonce),
-            ciphertext: B64(sealed.ciphertext),
+            key_id: B64(*sealed_key.key_id.as_bytes()),
+            nonce: B64(sealed_key.nonce),
+            ciphertext: B64(sealed_key.ciphertext),
             scrypt: ScryptToml {
-                log_n: sealed.params.log_n(),
-                r: sealed.params.r(),
-                p: sealed.params.p(),
-                salt: B64(*sealed.salt.as_bytes()),
+                log_n: sealed_key.params.log_n(),
+                r: sealed_key.params.r(),
+                p: sealed_key.params.p(),
+                salt: B64(*sealed_key.salt.as_bytes()),
             },
         }
     }
@@ -159,63 +156,67 @@ mod tests {
     use crate::crypto::SecretString;
     use crate::crypto::kdf::test_kdf;
 
-    fn with_sealed_key() -> Meta {
-        let (sealed, _) = SealedKey::create(&SecretString::from("p"), test_kdf()).unwrap();
-        Meta {
-            sealed_key: Some(sealed),
+    fn with_sealed_key() -> Manifest {
+        let (sealed_key, _) = SealedKey::create(&SecretString::from("p"), test_kdf()).unwrap();
+        Manifest {
+            sealed_key: Some(sealed_key),
         }
     }
 
     #[test]
     fn round_trips_with_and_without_sealed_key() {
-        let empty = Meta::default();
+        let empty = Manifest::default();
         assert_eq!(empty.to_toml().unwrap(), "format = 1\n");
-        assert_eq!(Meta::from_toml(&empty.to_toml().unwrap()).unwrap(), empty);
+        assert_eq!(
+            Manifest::from_toml(&empty.to_toml().unwrap()).unwrap(),
+            empty
+        );
 
-        let meta = with_sealed_key();
-        let text = meta.to_toml().unwrap();
+        let manifest = with_sealed_key();
+        let text = manifest.to_toml().unwrap();
         assert!(
             text.contains("[sealed_key]\nkey_id = ")
                 && text.contains("\nciphertext = ")
                 && text.contains("[sealed_key.scrypt]"),
             "{text}"
         );
-        assert_eq!(Meta::from_toml(&text).unwrap(), meta);
+        assert_eq!(Manifest::from_toml(&text).unwrap(), manifest);
     }
 
     #[test]
-    fn load_reads_kumo_toml_in_the_work_tree() {
+    fn load_reads_the_file() {
         let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kumo.toml");
         assert!(matches!(
-            Meta::load(dir.path()),
+            Manifest::load(&path),
             Err(Error::Io { action: "read", .. })
         ));
-        std::fs::write(dir.path().join("kumo.toml"), "format = 1\n").unwrap();
-        assert_eq!(Meta::load(dir.path()).unwrap(), Meta::default());
+        std::fs::write(&path, "format = 1\n").unwrap();
+        assert_eq!(Manifest::load(&path).unwrap(), Manifest::default());
     }
 
     #[test]
     fn from_toml_bytes_needs_utf8() {
         assert_eq!(
-            Meta::from_toml_bytes(b"format = 1\n").unwrap(),
-            Meta::default()
+            Manifest::from_toml_bytes(b"format = 1\n").unwrap(),
+            Manifest::default()
         );
         assert!(matches!(
-            Meta::from_toml_bytes(b"format = 1\n# \xff\n"),
-            Err(Error::InvalidMeta("not UTF-8"))
+            Manifest::from_toml_bytes(b"format = 1\n# \xff\n"),
+            Err(Error::InvalidManifest("not UTF-8 text"))
         ));
     }
 
     #[test]
     fn newer_format_is_reported_before_other_errors() {
-        let err = Meta::from_toml("format = 99\nfuture = true\n").unwrap_err();
+        let err = Manifest::from_toml("format = 99\nfuture = true\n").unwrap_err();
         assert!(matches!(err, Error::UnsupportedFormat { found: 99 }));
     }
 
     #[test]
     fn other_formats_are_unsupported_with_a_hint() {
         for format in [0, 2] {
-            let err = Meta::from_toml(&format!("format = {format}\n")).unwrap_err();
+            let err = Manifest::from_toml(&format!("format = {format}\n")).unwrap_err();
             assert!(
                 matches!(err, Error::UnsupportedFormat { found } if found == format),
                 "{format}"
@@ -225,20 +226,17 @@ mod tests {
     }
 
     #[test]
-    fn read_format_ignores_other_fields() {
-        let text = "format = 99\nfuture = true\n[new_table]\nx = 1\n";
-        assert_eq!(read_format(text).unwrap(), 99);
-    }
-
-    #[test]
     fn rejects_bad_files() {
-        assert!(matches!(Meta::from_toml(""), Err(Error::InvalidMeta(_))));
         assert!(matches!(
-            Meta::from_toml("format = \"1\"\n"),
-            Err(Error::InvalidMeta(_))
+            Manifest::from_toml(""),
+            Err(Error::InvalidManifest(_))
         ));
         assert!(matches!(
-            Meta::from_toml("format = 1\nextra = 1\n"),
+            Manifest::from_toml("format = \"1\"\n"),
+            Err(Error::InvalidManifest(_))
+        ));
+        assert!(matches!(
+            Manifest::from_toml("format = 1\nextra = 1\n"),
             Err(Error::Parse { .. })
         ));
 
@@ -248,13 +246,13 @@ mod tests {
             assert!(text.contains(&prefix), "{field}");
             let longer = text.replacen(&prefix, &format!("{prefix}AAAA"), 1);
             assert!(
-                matches!(Meta::from_toml(&longer), Err(Error::Parse { .. })),
+                matches!(Manifest::from_toml(&longer), Err(Error::Parse { .. })),
                 "{field}"
             );
         }
         let unknown_in_key = text.replacen("[sealed_key]\n", "[sealed_key]\nextra = 1\n", 1);
         assert!(matches!(
-            Meta::from_toml(&unknown_in_key),
+            Manifest::from_toml(&unknown_in_key),
             Err(Error::Parse { .. })
         ));
         let unknown_in_scrypt = text.replacen(
@@ -263,22 +261,22 @@ mod tests {
             1,
         );
         assert!(matches!(
-            Meta::from_toml(&unknown_in_scrypt),
+            Manifest::from_toml(&unknown_in_scrypt),
             Err(Error::Parse { .. })
         ));
-        let old_table = text.replace("[sealed_key", "[key");
+        let wrong_table = text.replace("[sealed_key", "[key");
         assert!(matches!(
-            Meta::from_toml(&old_table),
+            Manifest::from_toml(&wrong_table),
             Err(Error::Parse { .. })
         ));
         let no_scrypt = text.split("[sealed_key.scrypt]").next().unwrap();
         assert!(matches!(
-            Meta::from_toml(no_scrypt),
+            Manifest::from_toml(no_scrypt),
             Err(Error::Parse { .. })
         ));
         let weak = text.replace("log_n = 4", "log_n = 0");
         assert!(matches!(
-            Meta::from_toml(&weak),
+            Manifest::from_toml(&weak),
             Err(Error::InvalidKdfParams { .. })
         ));
     }

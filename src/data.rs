@@ -2,19 +2,19 @@
 
 pub mod codec;
 pub mod entry;
-pub mod meta;
+pub mod manifest;
 pub mod syntax;
 
 use crate::data::entry::EntryId;
 
-pub const META_FILE: &str = "kumo.toml";
+pub const MANIFEST_FILE: &str = "kumo.toml";
 pub const ATTRIBUTES_FILE: &str = ".gitattributes";
 /// Contents of `.gitattributes` in a new data repository.
-pub const ATTRIBUTES: &str = "store/* binary\n";
+pub const ATTRIBUTES_CONTENTS: &str = "store/* binary\n";
 pub const ENTRIES_DIR: &str = "entries";
 pub const STORE_DIR: &str = "store";
 /// The top-level paths kumo writes in the work tree, apart from temporary files.
-pub const KUMO_PATHS: [&str; 4] = [META_FILE, ATTRIBUTES_FILE, ENTRIES_DIR, STORE_DIR];
+pub const KUMO_PATHS: [&str; 4] = [MANIFEST_FILE, ATTRIBUTES_FILE, ENTRIES_DIR, STORE_DIR];
 
 /// `entries/<id>.toml`, relative to the work tree.
 pub fn entry_file(id: EntryId) -> String {

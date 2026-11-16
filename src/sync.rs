@@ -14,7 +14,8 @@ use crate::config::{Config, MachineName};
 use crate::crypto::kdf::KdfParams;
 use crate::crypto::sealed::SealedKey;
 use crate::crypto::{KeyId, SecretString, StoreKeys};
-use crate::data::meta::Meta;
+use crate::data::MANIFEST_FILE;
+use crate::data::manifest::Manifest;
 use crate::env::{Env, Paths};
 use crate::fs::home::HomePath;
 use crate::fs::lock::Lock;
@@ -97,7 +98,7 @@ impl Ctx {
         let machine = Config::load(&paths.config)?
             .ok_or(Error::MachineNotSet)?
             .machine;
-        Meta::load(&paths.data_repo)?;
+        Manifest::load(&paths.data_repo.join(MANIFEST_FILE))?;
         Ok(Self::new(env.clone(), kdf, machine, lock))
     }
 

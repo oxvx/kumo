@@ -19,7 +19,7 @@ pub enum Error {
     Serialize(#[from] toml::ser::Error),
 
     #[error("invalid kumo.toml: {0}")]
-    InvalidMeta(&'static str),
+    InvalidManifest(&'static str),
 
     #[error("invalid entry: {0}")]
     InvalidEntry(&'static str),
@@ -153,7 +153,7 @@ pub enum Error {
     OperationInProgress(&'static str),
 
     #[error(
-        "this machine and the remote changed the sealed data key differently; remove the entries \
+        "this machine and the remote changed the sealed key differently; remove the entries \
          added on one machine, or change the passphrase on one machine only"
     )]
     SealedKeyConflict,
@@ -176,7 +176,7 @@ pub enum Error {
     #[error("the remote branch shares no history with the data repository")]
     UnrelatedHistories,
 
-    #[error("the merge did not give the expected entries or sealed data key; it was undone")]
+    #[error("the merge did not give the expected entries or sealed key; it was undone")]
     UnexpectedMerge,
 
     #[error("nothing changed to commit")]

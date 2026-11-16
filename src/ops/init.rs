@@ -4,8 +4,8 @@ use std::path::Path;
 
 use crate::config::{Config, MachineName};
 use crate::crypto::kdf::KdfParams;
-use crate::data::meta::Meta;
-use crate::data::{ATTRIBUTES, ATTRIBUTES_FILE, META_FILE};
+use crate::data::manifest::Manifest;
+use crate::data::{ATTRIBUTES_CONTENTS, ATTRIBUTES_FILE, MANIFEST_FILE};
 use crate::env::{Env, Paths};
 use crate::fs::lock::Lock;
 use crate::fs::{self, PendingDir, atomic};
@@ -36,9 +36,9 @@ pub fn first_run(env: &Env, kdf: KdfParams, url: &str, machine: MachineName) -> 
         None => (initialize(&git, &machine)?, true),
         Some(head) => {
             let bytes = git
-                .show_file(&head, META_FILE)?
+                .show_file(&head, MANIFEST_FILE)?
                 .ok_or(Error::NotADataRepo)?;
-            Meta::from_toml_bytes(&bytes)?;
+            Manifest::from_toml_bytes(&bytes)?;
             let state = State {
                 base_commit: Some(head),
                 ..State::default()
@@ -63,10 +63,13 @@ pub fn first_run(env: &Env, kdf: KdfParams, url: &str, machine: MachineName) -> 
 /// that commit.
 fn initialize(git: &Git, machine: &MachineName) -> Result<State> {
     let work_tree = git.work_tree();
-    let meta = Meta::default().to_toml()?;
-    atomic::write_private_no_follow(&work_tree.join(META_FILE), meta.as_bytes())?;
-    atomic::write_private_no_follow(&work_tree.join(ATTRIBUTES_FILE), ATTRIBUTES.as_bytes())?;
-    git.stage(&[META_FILE, ATTRIBUTES_FILE])?;
+    let manifest = Manifest::default().to_toml()?;
+    atomic::write_private_no_follow(&work_tree.join(MANIFEST_FILE), manifest.as_bytes())?;
+    atomic::write_private_no_follow(
+        &work_tree.join(ATTRIBUTES_FILE),
+        ATTRIBUTES_CONTENTS.as_bytes(),
+    )?;
+    git.stage(&[MANIFEST_FILE, ATTRIBUTES_FILE])?;
     let id = git
         .commit(&commit_message("Initialize kumo", machine))?
         .ok_or(Error::NothingToCommit)?;

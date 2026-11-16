@@ -330,7 +330,7 @@ fn a_corrupt_store_is_refused() {
 fn a_sealed_key_removed_on_the_remote_is_refused() {
     tampering_is_refused_before_the_key(
         |work| std::fs::write(work.join("kumo.toml"), "format = 1\n").unwrap(),
-        |err| matches!(err, Error::InvalidMeta(_)),
+        |err| matches!(err, Error::InvalidManifest(_)),
     );
 }
 

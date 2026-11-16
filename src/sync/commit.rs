@@ -4,8 +4,8 @@ use crate::config::MachineName;
 use crate::crypto::StoreKeys;
 use crate::data::codec;
 use crate::data::entry::{Entry, EntryId};
-use crate::data::meta::Meta;
-use crate::data::{KUMO_PATHS, META_FILE, entry_file, store_file};
+use crate::data::manifest::Manifest;
+use crate::data::{KUMO_PATHS, MANIFEST_FILE, entry_file, store_file};
 use crate::fs::atomic;
 use crate::fs::home::HomePath;
 use crate::git::{CommitId, Git};
@@ -88,8 +88,8 @@ impl<'a> RepoWrite<'a> {
         self.write(entry_file(id), entry.to_toml()?.as_bytes())
     }
 
-    pub fn write_meta(&mut self, meta: &Meta) -> Result<()> {
-        self.write(META_FILE.to_owned(), meta.to_toml()?.as_bytes())
+    pub fn write_manifest(&mut self, manifest: &Manifest) -> Result<()> {
+        self.write(MANIFEST_FILE.to_owned(), manifest.to_toml()?.as_bytes())
     }
 
     fn write(&mut self, rel: String, bytes: &[u8]) -> Result<()> {

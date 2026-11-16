@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use crate::crypto::sealed::SealedKey;
 use crate::crypto::{ContentHash, StoreKeys};
-use crate::data::META_FILE;
+use crate::data::MANIFEST_FILE;
 use crate::data::entry::{Entry, EntryId};
-use crate::data::meta::Meta;
+use crate::data::manifest::Manifest;
 use crate::fs::home::{HomeFile, HomePath, check_write_target};
 use crate::git::{CommitId, Git, MergeOutcome};
 use crate::state::State;
@@ -107,7 +107,7 @@ struct Sides {
     /// `HEAD` before this sync commits anything.
     head: CommitId,
     upstream: Option<CommitId>,
-    /// The sealed data key after the merge.
+    /// The sealed key after the merge.
     sealed_key: Option<SealedKey>,
     /// The entries at the merge base. The head's when there is no upstream.
     merge_base_tree: EntryTree,
@@ -149,7 +149,9 @@ impl Sides {
             EntryTree::new()
         };
         if !predicted.is_empty() && sealed_key.is_none() {
-            return Err(Error::InvalidMeta("entries exist but there is no data key"));
+            return Err(Error::InvalidManifest(
+                "entries exist but there is no sealed key",
+            ));
         }
         Ok(Self {
             head,
@@ -258,8 +260,8 @@ fn commit_sends(
 }
 
 /// Merges the upstream unless `HEAD` already contains it, then checks that the merge gave the
-/// predicted entries and sealed data key; when it did not, or the check failed, `HEAD` goes back to
-/// the commit before the merge. `false` when git stopped on a conflict; the merge is aborted then.
+/// predicted entries and sealed key; when it did not, or the check failed, `HEAD` goes back to the
+/// commit before the merge. `false` when git stopped on a conflict; the merge is aborted then.
 fn merge_upstream(ctx: &Ctx, git: &Git, sides: &Sides) -> Result<bool> {
     let Some(upstream) = &sides.upstream else {
         return Ok(true);
@@ -283,8 +285,7 @@ fn merge_upstream(ctx: &Ctx, git: &Git, sides: &Sides) -> Result<bool> {
     }
 }
 
-/// Whether `HEAD`, the merge made on `head_before_merge`, has the predicted entries and sealed
-/// data key.
+/// Whether `HEAD`, the merge made on `head_before_merge`, has the predicted entries and sealed key.
 fn merged_as_predicted(git: &Git, sides: &Sides, head_before_merge: &CommitId) -> Result<bool> {
     let ours = detect::entry_tree(git, head_before_merge)?;
     let expected = detect::predict_merge(&sides.merge_base_tree, &ours, &sides.upstream_tree);
@@ -300,7 +301,7 @@ fn record_sync_time(ctx: &Ctx, state: &mut State) -> Result<()> {
     state.save(&ctx.paths().state)
 }
 
-/// The sealed data key a merge gives, from the keys at the merge base, here and at the upstream.
+/// The sealed key a merge gives, from the keys at the merge base, here and at the upstream.
 /// [`Error::SealedKeyConflict`] when both sides changed it differently.
 fn merge_sealed_keys(
     base: Option<&SealedKey>,
@@ -316,12 +317,12 @@ fn merge_sealed_keys(
     }
 }
 
-/// The sealed data key in the `kumo.toml` of `commit`, which must be in a format this build reads.
+/// The sealed key in the `kumo.toml` of `commit`, which must be in a format this build reads.
 fn sealed_key_at(git: &Git, commit: &CommitId) -> Result<Option<SealedKey>> {
     let bytes = git
-        .show_file(commit, META_FILE)?
+        .show_file(commit, MANIFEST_FILE)?
         .ok_or(Error::NotADataRepo)?;
-    Ok(Meta::from_toml_bytes(&bytes)?.sealed_key)
+    Ok(Manifest::from_toml_bytes(&bytes)?.sealed_key)
 }
 
 /// The paths of the entries `ids` in `ours`, or in `theirs` for those `ours` does not have.

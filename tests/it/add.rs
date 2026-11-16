@@ -4,7 +4,7 @@ use kumo::Error;
 use kumo::crypto::{ContentHash, SecretString, StoreKeys};
 use kumo::data::codec;
 use kumo::data::entry::{Entry, EntryId};
-use kumo::data::meta::Meta;
+use kumo::data::manifest::Manifest;
 use kumo::fs::home::MAX_FILE_SIZE;
 use kumo::git::CommitId;
 use kumo::ops::add::add;
@@ -33,8 +33,8 @@ fn add_first(m: &Machine, ctx: &Ctx, session: &mut Session, rel: &str) -> EntryI
 
 /// What the store of `id` decodes to with its committed entry and `PASSPHRASE`.
 fn decode_store(m: &Machine, id: EntryId) -> Vec<u8> {
-    let meta = Meta::load(&m.repo()).unwrap();
-    let data_key = meta
+    let manifest = Manifest::load(&m.repo().join("kumo.toml")).unwrap();
+    let data_key = manifest
         .sealed_key
         .unwrap()
         .open(&SecretString::from(PASSPHRASE))

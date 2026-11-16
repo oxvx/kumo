@@ -4,8 +4,8 @@ use std::path::Path;
 
 use crate::crypto::ContentHash;
 use crate::data::entry::{Encryption, Entry, EntryId, load_entries};
-use crate::data::meta::Meta;
-use crate::data::{ENTRIES_DIR, entry_file, store_file};
+use crate::data::manifest::Manifest;
+use crate::data::{ENTRIES_DIR, MANIFEST_FILE, entry_file, store_file};
 use crate::fs;
 use crate::fs::home::{HomePath, file_id, read_home_file};
 use crate::state::State;
@@ -38,7 +38,7 @@ pub fn add(
             path: path.to_string(),
         });
     }
-    let meta = Meta::load(repo)?;
+    let manifest = Manifest::load(&repo.join(MANIFEST_FILE))?;
     let mut state = State::load(&ctx.paths().state)?;
 
     let id = unused_id(repo)?;
@@ -48,7 +48,7 @@ pub fn add(
         encryption: Encryption::File,
     };
     let mut new_keys = None;
-    let stored = if let Some(sealed) = &meta.sealed_key {
+    let stored = if let Some(sealed) = &manifest.sealed_key {
         let Some(keys) = session.store_keys(sealed, prompts)? else {
             return Ok(None);
         };
@@ -59,7 +59,7 @@ pub fn add(
         };
         let stored = encode_store(id, &entry, &keys, &file.bytes)?;
         new_keys = Some((sealed.key_id(), keys));
-        tx.write_meta(&Meta {
+        tx.write_manifest(&Manifest {
             sealed_key: Some(sealed),
         })?;
         stored
