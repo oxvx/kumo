@@ -152,11 +152,32 @@ pub enum Error {
     #[error("a git {0} is in progress in the data repository; finish or abort it first")]
     OperationInProgress(&'static str),
 
+    #[error(
+        "this machine and the remote changed the sealed data key differently; remove the entries \
+         added on one machine, or change the passphrase on one machine only"
+    )]
+    SealedKeyConflict,
+
+    #[error(
+        "more than one entry tracks the same file as '{}'; stop tracking all but one of them",
+        .path.escape_debug()
+    )]
+    DuplicateEntry { path: String },
+
+    #[error("'{}' changed during the sync; sync again", .path.escape_debug())]
+    HomeFileChanged { path: String },
+
     #[error("the remote has new changes; sync again")]
     PushRejected,
 
     #[error("a file in the data repository is larger than 16 MiB")]
     BlobTooLarge,
+
+    #[error("the remote branch shares no history with the data repository")]
+    UnrelatedHistories,
+
+    #[error("the merge did not give the expected entries or sealed data key; it was undone")]
+    UnexpectedMerge,
 
     #[error("nothing changed to commit")]
     NothingToCommit,

@@ -1,9 +1,14 @@
-//! What every operation on the data repository shares: the run context, the session, the
-//! questions asked of the user and creating a data key.
+//! What every operation on the data repository shares (the run context, the session, the
+//! questions asked of the user and creating a data key), and the sync.
 
+mod apply;
 pub mod commit;
+mod detect;
+mod run;
 
 use secrecy::ExposeSecret;
+
+pub use run::run_sync;
 
 use crate::config::{Config, MachineName};
 use crate::crypto::kdf::KdfParams;
@@ -11,8 +16,9 @@ use crate::crypto::sealed::SealedKey;
 use crate::crypto::{KeyId, SecretString, StoreKeys};
 use crate::data::meta::Meta;
 use crate::env::{Env, Paths};
+use crate::fs::home::HomePath;
 use crate::fs::lock::Lock;
-use crate::git::Git;
+use crate::git::{Divergence, Git};
 use crate::{Error, Result};
 
 /// Times the passphrase is asked for before giving up.
@@ -25,6 +31,46 @@ pub trait Prompts {
     /// A passphrase for a new data key. Implementations ask for it twice and return it only when
     /// both match.
     fn new_passphrase(&mut self) -> Option<SecretString>;
+    /// Whether to go ahead with `plan`.
+    fn confirm(&mut self, plan: &SyncPlan) -> bool;
+}
+
+/// What a sync is about to do.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct SyncPlan {
+    /// Home files whose changes are committed and pushed.
+    pub send: Vec<HomePath>,
+    /// Home files written with content from the remote.
+    pub receive: Vec<HomePath>,
+    /// Recorded entries the merge removes. Their home files stay.
+    pub forget: Vec<HomePath>,
+    /// Commits on each side, when the data repository and the remote differ.
+    pub divergence: Option<Divergence>,
+}
+
+impl SyncPlan {
+    fn is_empty(&self) -> bool {
+        self.send.is_empty()
+            && self.receive.is_empty()
+            && self.forget.is_empty()
+            && self.divergence.is_none()
+    }
+}
+
+/// How a sync ended, other than with an error.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum SyncOutcome {
+    /// Nothing to send or receive. Nothing was asked.
+    UpToDate,
+    Synced(SyncPlan),
+    /// The user cancelled. Nothing was committed or written.
+    Cancelled,
+    /// The paths of entries whose home files changed both here and on the remote, or that this
+    /// machine and the remote committed differently. Nothing was committed, written or pushed.
+    LocalConflicts(Vec<HomePath>),
+    /// git could not merge the remote. The merge was aborted; a local commit made by this sync
+    /// stays and nothing was pushed.
+    MergeConflict,
 }
 
 /// Everything an operation needs that does not change during a run. Holding a `Ctx` means holding

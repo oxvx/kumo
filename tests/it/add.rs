@@ -5,29 +5,22 @@ use kumo::crypto::{ContentHash, SecretString, StoreKeys};
 use kumo::data::codec;
 use kumo::data::entry::{Entry, EntryId};
 use kumo::data::meta::Meta;
-use kumo::fs::home::{HomePath, MAX_FILE_SIZE};
+use kumo::fs::home::MAX_FILE_SIZE;
 use kumo::git::CommitId;
 use kumo::ops::add::add;
 use kumo::state::State;
 use kumo::sync::{Ctx, Session};
 
-use crate::support::{Answer, Machine, ScriptedPrompts, started};
-
-const PASSPHRASE: &str = "correct horse";
-
-fn home_path(rel: &str) -> HomePath {
-    format!("~/{rel}").parse().unwrap()
-}
+use crate::support::{
+    Answer, Machine, PASSPHRASE, ScriptedPrompts, home_path, new_pass, pass, started,
+};
 
 fn new_passphrase() -> ScriptedPrompts {
-    ScriptedPrompts::new([Answer::NewPassphrase(Some(PASSPHRASE))])
+    ScriptedPrompts::new([new_pass()])
 }
 
 fn passphrase() -> ScriptedPrompts {
-    ScriptedPrompts::new([Answer::Passphrase {
-        retry: false,
-        reply: Some(PASSPHRASE),
-    }])
+    ScriptedPrompts::new([pass()])
 }
 
 /// Writes `first\n` to `~/<rel>` and adds it, creating the data key with `PASSPHRASE`.
@@ -39,7 +32,7 @@ fn add_first(m: &Machine, ctx: &Ctx, session: &mut Session, rel: &str) -> EntryI
 }
 
 /// What the store of `id` decodes to with its committed entry and `PASSPHRASE`.
-fn decrypt(m: &Machine, id: EntryId) -> Vec<u8> {
+fn decode_store(m: &Machine, id: EntryId) -> Vec<u8> {
     let meta = Meta::load(&m.repo()).unwrap();
     let data_key = meta
         .sealed_key
@@ -98,7 +91,7 @@ fn the_first_add_creates_the_data_key_and_commits() {
         std::fs::read_to_string(a.repo().join(format!("entries/{id}.toml"))).unwrap(),
         "path = \"~/.zshrc\"\npermissions = \"0640\"\nencryption = \"file\"\n"
     );
-    assert_eq!(decrypt(&a, id), b"export A=1\n");
+    assert_eq!(decode_store(&a, id), b"export A=1\n");
     let state = State::load(&ctx.paths().state).unwrap();
     assert_eq!(state.recorded[&id].path, home_path(".zshrc"));
     assert_eq!(state.recorded[&id].hash, ContentHash::of(b"export A=1\n"));
@@ -114,7 +107,7 @@ fn the_first_add_creates_the_data_key_and_commits() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(decrypt(&a, second), b"b\n");
+    assert_eq!(decode_store(&a, second), b"b\n");
 }
 
 #[test]
@@ -130,7 +123,7 @@ fn a_new_session_asks_for_the_passphrase() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(decrypt(&a, id), b"b\n");
+    assert_eq!(decode_store(&a, id), b"b\n");
 }
 
 #[test]

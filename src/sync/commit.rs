@@ -7,6 +7,7 @@ use crate::data::entry::{Entry, EntryId};
 use crate::data::meta::Meta;
 use crate::data::{KUMO_PATHS, META_FILE, entry_file, store_file};
 use crate::fs::atomic;
+use crate::fs::home::HomePath;
 use crate::git::{CommitId, Git};
 use crate::state::State;
 use crate::sync::Ctx;
@@ -18,6 +19,15 @@ const TEMP_FILES: &str = ":(glob).kumo-*.tmp";
 /// A commit message: `subject`, a blank line and the `Machine:` trailer.
 pub(crate) fn commit_message(subject: &str, machine: &MachineName) -> String {
     format!("{subject}\n\nMachine: {machine}")
+}
+
+/// The subject of a commit that changes the stores of `paths`: `Update <path>` for one path,
+/// `Update <n> files` for more.
+pub(crate) fn update_subject(paths: &[&HomePath]) -> String {
+    match paths {
+        [path] => format!("Update {path}"),
+        _ => format!("Update {} files", paths.len()),
+    }
 }
 
 /// Encodes `bytes` as the store of entry `id` and checks that it decodes back.
@@ -121,6 +131,14 @@ mod tests {
     fn temp_files_match_the_names_of_atomic_writes() {
         let pattern = format!("{}*{}", atomic::TEMP_PREFIX, atomic::TEMP_SUFFIX);
         assert_eq!(TEMP_FILES.strip_prefix(":(glob)"), Some(pattern.as_str()));
+    }
+
+    #[test]
+    fn update_subjects_name_one_path_or_count_them() {
+        let a: HomePath = "~/.zshrc".parse().unwrap();
+        let b: HomePath = "~/.gitconfig".parse().unwrap();
+        assert_eq!(update_subject(&[&a]), "Update ~/.zshrc");
+        assert_eq!(update_subject(&[&a, &b]), "Update 2 files");
     }
 
     #[test]

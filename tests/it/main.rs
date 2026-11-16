@@ -8,6 +8,7 @@ mod init;
 mod local;
 mod session;
 mod support;
+mod sync;
 
 /// Tests use scrypt `log_n` values below the production minimum, which needs `insecure-test-kdf`.
 #[test]

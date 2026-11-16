@@ -8,12 +8,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant, SystemTime};
 
-use kumo::crypto::SecretString;
 use kumo::crypto::kdf::KdfParams;
+use kumo::crypto::{ContentHash, SecretString};
+use kumo::data::entry::EntryId;
 use kumo::env::{Clock, Env};
+use kumo::fs::home::HomePath;
 use kumo::git::{CommitId, Git};
+use kumo::ops::add::add;
 use kumo::ops::init::first_run;
-use kumo::sync::{Ctx, Prompts};
+use kumo::state::State;
+use kumo::sync::{Ctx, Prompts, Session, SyncOutcome, SyncPlan, run_sync};
 use tempfile::TempDir;
 
 /// Scrypt parameters far below the production minimum.
@@ -28,6 +32,7 @@ pub enum Answer {
         reply: Option<&'static str>,
     },
     NewPassphrase(Option<&'static str>),
+    Confirm(bool),
 }
 
 /// Answers questions from a script. Panics on a question that is not the next one in the script,
@@ -60,14 +65,21 @@ impl Prompts for ScriptedPrompts {
                 assert_eq!(retry, expected, "retry flag of the passphrase question");
                 reply.map(SecretString::from)
             }
-            Answer::NewPassphrase(_) => panic!("asked for the passphrase, not a new one"),
+            _ => panic!("asked for the passphrase"),
         }
     }
 
     fn new_passphrase(&mut self) -> Option<SecretString> {
         match self.next("new passphrase") {
             Answer::NewPassphrase(reply) => reply.map(SecretString::from),
-            Answer::Passphrase { .. } => panic!("asked for a new passphrase, not the passphrase"),
+            _ => panic!("asked for a new passphrase"),
+        }
+    }
+
+    fn confirm(&mut self, _plan: &SyncPlan) -> bool {
+        match self.next("confirm") {
+            Answer::Confirm(reply) => reply,
+            _ => panic!("asked to confirm"),
         }
     }
 }
@@ -202,6 +214,123 @@ impl Remote {
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Commits whatever `change` does to a fresh clone and pushes it to `main`. A change that
+    /// must outlive the borrow of the remote calls [`push_change`] with the URL instead.
+    pub fn edit(&self, change: impl FnOnce(&Path)) {
+        push_change(self.url(), change);
+    }
+}
+
+/// Commits whatever `change` does to a fresh clone of `url` and pushes it, as another machine
+/// would.
+pub fn push_change(url: &str, change: impl FnOnce(&Path)) {
+    let dir = tempfile::tempdir().unwrap();
+    let env = git_env(dir.path(), Some(("Test Other", "test.other@example.com")));
+    let work = dir.path().join("work");
+    run_git(
+        dir.path(),
+        &env,
+        &["clone", "--quiet", url, work.to_str().unwrap()],
+    );
+    change(&work);
+    run_git(&work, &env, &["add", "-A"]);
+    run_git(&work, &env, &["commit", "--quiet", "-m", "Edit"]);
+    run_git(&work, &env, &["push", "--quiet", "origin", "HEAD"]);
+}
+
+/// The passphrase the tests use for new data keys.
+pub const PASSPHRASE: &str = "correct horse";
+
+/// `~/<rel>`.
+pub fn home_path(rel: &str) -> HomePath {
+    format!("~/{rel}").parse().unwrap()
+}
+
+/// The first answer to the passphrase question.
+pub fn pass() -> Answer {
+    Answer::Passphrase {
+        retry: false,
+        reply: Some(PASSPHRASE),
+    }
+}
+
+/// [`run_sync`] with a new session and scripted answers.
+pub fn sync(ctx: &Ctx, answers: impl IntoIterator<Item = Answer>) -> kumo::Result<SyncOutcome> {
+    run_sync(
+        ctx,
+        &mut Session::default(),
+        &mut ScriptedPrompts::new(answers),
+    )
+}
+
+/// [`sync`] that must succeed with [`SyncOutcome::Synced`]; returns the plan.
+pub fn synced(ctx: &Ctx, answers: impl IntoIterator<Item = Answer>) -> SyncPlan {
+    match sync(ctx, answers).unwrap() {
+        SyncOutcome::Synced(plan) => plan,
+        other => panic!("expected a sync, got {other:?}"),
+    }
+}
+
+/// Prepares to check that a sync on `m` changes nothing: sets `last_sync` to a time the fixed clock
+/// never gives, then records `HEAD`, the state and the tip of `remote`. The returned check also
+/// requires a clean work tree.
+pub fn unchanged<'a>(m: &'a Machine, remote: &'a Remote) -> impl Fn() + 'a {
+    m.mark_last_sync();
+    let state = m.state();
+    let head = m.git().head().unwrap();
+    let tip = remote.branch_tip("main");
+    move || {
+        assert_eq!(m.git().head().unwrap(), head);
+        assert_eq!(m.state(), state);
+        assert_eq!(remote.branch_tip("main"), tip);
+        assert_eq!(m.git().status().unwrap(), []);
+    }
+}
+
+/// Answers the passphrase question and confirms.
+pub fn pass_and_confirm() -> [Answer; 2] {
+    [pass(), Answer::Confirm(true)]
+}
+
+/// [`synced`] answering the passphrase and confirming.
+pub fn confirmed(ctx: &Ctx) -> SyncPlan {
+    synced(ctx, pass_and_confirm())
+}
+
+/// Answers the question for a new passphrase with [`PASSPHRASE`].
+pub fn new_pass() -> Answer {
+    Answer::NewPassphrase(Some(PASSPHRASE))
+}
+
+/// Two machines that track `~/.zshrc`: A added it with `zsh 1\n` and mode 0640 and pushed, and B
+/// received it. Bind it to a name, not `_`, so that nothing is deleted.
+pub struct World {
+    pub remote: Remote,
+    pub a: Machine,
+    pub a_ctx: Ctx,
+    pub b: Machine,
+    pub b_ctx: Ctx,
+    pub zshrc: EntryId,
+}
+
+impl World {
+    pub fn new() -> Self {
+        let (remote, a, a_ctx) = started();
+        let zshrc = a.add(&a_ctx, ".zshrc", b"zsh 1\n", 0o640, new_pass());
+        confirmed(&a_ctx);
+        let b = Machine::new("Test B");
+        let b_ctx = b.first_run(&remote);
+        confirmed(&b_ctx);
+        Self {
+            remote,
+            a,
+            a_ctx,
+            b,
+            b_ctx,
+            zshrc,
+        }
     }
 }
 
@@ -341,6 +470,61 @@ impl Machine {
     /// Runs git in the data repository for setup or inspection.
     pub fn run_git(&self, args: &[&str]) -> String {
         String::from_utf8(run_git(&self.repo(), &self.env.git_env, args)).unwrap()
+    }
+
+    /// Writes `~/<rel>` and adds it with a new session that gets `answer`.
+    pub fn add(&self, ctx: &Ctx, rel: &str, bytes: &[u8], mode: u32, answer: Answer) -> EntryId {
+        self.write_home(rel, bytes, mode);
+        add(
+            ctx,
+            &mut Session::default(),
+            &mut ScriptedPrompts::new([answer]),
+            &home_path(rel),
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    /// The contents of `~/<rel>`. `None` when it does not exist.
+    pub fn read_home(&self, rel: &str) -> Option<Vec<u8>> {
+        match std::fs::read(self.home().join(rel)) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => panic!("read ~/{rel}: {e}"),
+        }
+    }
+
+    /// The permission bits of `~/<rel>`.
+    pub fn home_mode(&self, rel: &str) -> u32 {
+        std::fs::metadata(self.home().join(rel))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    pub fn state(&self) -> State {
+        State::load(&self.env.paths().state).unwrap()
+    }
+
+    /// The hash recorded for entry `id`.
+    pub fn recorded_hash(&self, id: EntryId) -> ContentHash {
+        self.state().recorded[&id].hash
+    }
+
+    /// Sets `last_sync` to 1, a time the fixed clock never gives, so that a test can tell whether
+    /// a sync recorded its time.
+    pub fn mark_last_sync(&self) {
+        let mut state = self.state();
+        state.last_sync = Some(1);
+        state.save(&self.env.paths().state).unwrap();
+    }
+
+    /// The subject of the last commit.
+    pub fn last_subject(&self) -> String {
+        self.run_git(&["log", "-1", "--format=%s"])
+            .trim_end()
+            .to_owned()
     }
 
     /// Runs git in the data repository and returns whether it succeeded.
