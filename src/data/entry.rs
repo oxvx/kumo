@@ -113,11 +113,7 @@ pub fn load_entries(dir: &Path) -> Result<BTreeMap<EntryId, Entry>> {
     for item in std::fs::read_dir(dir).map_err(Error::io("list", dir))? {
         let item = item.map_err(Error::io("list", dir))?;
         let path = item.path();
-        let name = item.file_name().to_string_lossy().into_owned();
-        let id: EntryId = name
-            .strip_suffix(".toml")
-            .and_then(|id| id.parse().ok())
-            .ok_or_else(|| Error::InvalidEntryId(name.clone()))?;
+        let id = id_from_file_name(&item.file_name().to_string_lossy())?;
         let file_type = item.file_type().map_err(Error::io("inspect", &path))?;
         if !file_type.is_file() {
             return Err(Error::NotAFile { path });
@@ -126,6 +122,13 @@ pub fn load_entries(dir: &Path) -> Result<BTreeMap<EntryId, Entry>> {
         entries.insert(id, Entry::from_toml(&text)?);
     }
     Ok(entries)
+}
+
+/// The id in an entry file name, `<id>.toml`.
+pub fn id_from_file_name(name: &str) -> Result<EntryId> {
+    name.strip_suffix(".toml")
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(|| Error::InvalidEntryId(name.to_owned()))
 }
 
 /// The `encryption` field of an entry file.
@@ -254,6 +257,25 @@ mod tests {
         }
         let generated = EntryId::generate().unwrap();
         assert_eq!(generated.to_string().parse::<EntryId>().unwrap(), generated);
+    }
+
+    #[test]
+    fn entry_file_names_are_the_id_and_toml() {
+        assert_eq!(
+            id_from_file_name("00ff10a0b0c0.toml").unwrap(),
+            "00ff10a0b0c0".parse().unwrap()
+        );
+        for bad in [
+            "00ff10a0b0c0",
+            "00ff10a0b0c0.TOML",
+            "00FF10A0B0C0.toml",
+            ".toml",
+        ] {
+            assert!(
+                matches!(id_from_file_name(bad), Err(Error::InvalidEntryId(n)) if n == bad),
+                "{bad}"
+            );
+        }
     }
 
     fn entry(encryption: Encryption) -> Entry {

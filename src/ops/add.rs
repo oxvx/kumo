@@ -2,15 +2,14 @@
 
 use std::path::Path;
 
-use crate::crypto::{ContentHash, StoreKeys};
-use crate::data::codec;
+use crate::crypto::ContentHash;
 use crate::data::entry::{Encryption, Entry, EntryId, load_entries};
 use crate::data::meta::Meta;
 use crate::data::{ENTRIES_DIR, entry_file, store_file};
 use crate::fs;
 use crate::fs::home::{HomePath, file_id, read_home_file};
 use crate::state::State;
-use crate::sync::commit::RepoWrite;
+use crate::sync::commit::{RepoWrite, encode_store};
 use crate::sync::{Ctx, Prompts, Session, new_sealed_key};
 use crate::{Error, Result};
 
@@ -53,12 +52,12 @@ pub fn add(
         let Some(keys) = session.store_keys(sealed, prompts)? else {
             return Ok(None);
         };
-        encode_checked(id, &entry, keys, &file.bytes)?
+        encode_store(id, &entry, keys, &file.bytes)?
     } else {
         let Some((sealed, keys)) = new_sealed_key(ctx.kdf(), prompts)? else {
             return Ok(None);
         };
-        let stored = encode_checked(id, &entry, &keys, &file.bytes)?;
+        let stored = encode_store(id, &entry, &keys, &file.bytes)?;
         new_keys = Some((sealed.key_id(), keys));
         tx.write_meta(&Meta {
             sealed_key: Some(sealed),
@@ -69,7 +68,7 @@ pub fn add(
     tx.write_store(id, &stored)?;
     tx.write_entry(id, &entry)?;
     state.record(id, path, ContentHash::of(&file.bytes));
-    tx.commit(&format!("Add {path}"), state)?;
+    tx.commit(&format!("Add {path}"), &mut state)?;
     if let Some((key_id, keys)) = new_keys {
         session.set_store_keys(key_id, keys);
     }
@@ -86,14 +85,4 @@ fn unused_id(repo: &Path) -> Result<EntryId> {
             return Ok(id);
         }
     }
-}
-
-/// Encodes `bytes` as the store of entry `id` and checks that it decodes back.
-fn encode_checked(id: EntryId, entry: &Entry, keys: &StoreKeys, bytes: &[u8]) -> Result<Vec<u8>> {
-    let stored = codec::encode(id, entry, keys, bytes)?;
-    let back = codec::decode(id, entry, keys, &stored).ok();
-    if back.as_deref() != Some(bytes) {
-        return Err(Error::SelfCheckFailed("store"));
-    }
-    Ok(stored)
 }

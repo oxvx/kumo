@@ -1,6 +1,8 @@
 //! Commits to the data repository that do not change home files.
 
 use crate::config::MachineName;
+use crate::crypto::StoreKeys;
+use crate::data::codec;
 use crate::data::entry::{Entry, EntryId};
 use crate::data::meta::Meta;
 use crate::data::{KUMO_PATHS, META_FILE, entry_file, store_file};
@@ -16,6 +18,21 @@ const TEMP_FILES: &str = ":(glob).kumo-*.tmp";
 /// A commit message: `subject`, a blank line and the `Machine:` trailer.
 pub(crate) fn commit_message(subject: &str, machine: &MachineName) -> String {
     format!("{subject}\n\nMachine: {machine}")
+}
+
+/// Encodes `bytes` as the store of entry `id` and checks that it decodes back.
+pub(crate) fn encode_store(
+    id: EntryId,
+    entry: &Entry,
+    keys: &StoreKeys,
+    bytes: &[u8],
+) -> Result<Vec<u8>> {
+    let stored = codec::encode(id, entry, keys, bytes)?;
+    let back = codec::decode(id, entry, keys, &stored).ok();
+    if back.as_deref() != Some(bytes) {
+        return Err(Error::SelfCheckFailed("store"));
+    }
+    Ok(stored)
 }
 
 /// Files being written to the data repository for one commit.
@@ -74,7 +91,7 @@ impl<'a> RepoWrite<'a> {
     /// Commits the written files with `subject`, then saves `state` with its base moved to the
     /// new commit when the base was the commit this one is made on. When saving `state` fails,
     /// the commit stays. [`Error::NothingToCommit`] when the written files match `HEAD`.
-    pub fn commit(mut self, subject: &str, mut state: State) -> Result<CommitId> {
+    pub fn commit(mut self, subject: &str, state: &mut State) -> Result<CommitId> {
         let paths: Vec<&str> = self.written.iter().map(String::as_str).collect();
         self.git.stage(&paths)?;
         let id = self

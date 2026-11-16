@@ -33,13 +33,14 @@ fn dropping_a_write_puts_the_repository_back() {
 fn a_commit_has_the_trailer_and_advances_the_base() {
     let (_remote, a, ctx) = started();
     let parent = a.git().head().unwrap().unwrap();
-    let state = State::load(&ctx.paths().state).unwrap();
+    let mut state = State::load(&ctx.paths().state).unwrap();
 
     let mut tx = RepoWrite::begin(&ctx).unwrap();
     tx.write_store(id(), b"stored").unwrap();
     tx.write_entry(id(), &entry()).unwrap();
-    let commit = tx.commit("Add ~/.zshrc", state).unwrap();
+    let commit = tx.commit("Add ~/.zshrc", &mut state).unwrap();
 
+    assert_eq!(state.base_commit, Some(commit.clone()));
     assert_eq!(a.git().head().unwrap(), Some(commit.clone()));
     assert_eq!(
         a.run_git(&["log", "-1", "--format=%B"]).trim_end(),
@@ -63,7 +64,7 @@ fn an_empty_commit_is_an_error_and_saves_no_state() {
     let before = State::load(&ctx.paths().state).unwrap();
     let tx = RepoWrite::begin(&ctx).unwrap();
     assert!(matches!(
-        tx.commit("Nothing", State::default()),
+        tx.commit("Nothing", &mut State::default()),
         Err(Error::NothingToCommit)
     ));
     assert_eq!(a.git().head().unwrap(), head);
