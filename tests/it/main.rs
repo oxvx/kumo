@@ -1,3 +1,6 @@
+//! Integration tests. The modules share helpers through `pub` items, which no other crate sees.
+#![allow(unreachable_pub)]
+
 mod add;
 mod cli;
 mod codec;
