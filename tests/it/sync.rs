@@ -1,7 +1,7 @@
 use kumo::Error;
 use kumo::crypto::ContentHash;
 use kumo::git::Divergence;
-use kumo::sync::{SyncOutcome, SyncPlan};
+use kumo::sync::{SyncOutcome, SyncPlan, status};
 
 use crate::support::{
     Answer, Machine, Remote, World, expect_unchanged, home_path, new_pass, pass, started,
@@ -39,6 +39,27 @@ fn the_first_sync_after_adding_asks_to_push() {
     let head = a.git().head().unwrap().unwrap();
     assert_ne!(head, before);
     assert_eq!(remote.branch_tip("main"), head);
+}
+
+#[test]
+fn the_status_counts_entries_and_unpushed_commits() {
+    let (_remote, a, ctx) = started();
+    let read = || status(&ctx).unwrap();
+    assert_eq!(read().machine_name.as_str(), "Test A");
+    assert_eq!(
+        (read().tracked, read().last_sync, read().unpushed),
+        (0, None, Some(0))
+    );
+    a.add(&ctx, ".zshrc", b"z\n", 0o600, new_pass());
+    assert_eq!(
+        (read().tracked, read().last_sync, read().unpushed),
+        (1, None, Some(1))
+    );
+    sync_confirming(&ctx);
+    assert_eq!(
+        (read().tracked, read().last_sync, read().unpushed),
+        (1, Some(1_700_000_000), Some(0))
+    );
 }
 
 #[test]

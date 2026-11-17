@@ -5,10 +5,12 @@ mod apply;
 pub mod commit;
 mod detect;
 mod run;
+mod status;
 
 use secrecy::ExposeSecret;
 
 pub use run::run_sync;
+pub use status::{RepoStatus, status};
 
 use crate::config::{Config, MachineName};
 use crate::crypto::kdf::KdfParams;
