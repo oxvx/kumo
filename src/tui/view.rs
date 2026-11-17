@@ -1,5 +1,5 @@
 //! Draws the live area at the bottom of the terminal from the [`App`] on every event, and prints
-//! finished [`Note`]s above it, where they stay in the terminal's scrollback.
+//! finished [`Note`](super::app::Note)s above it, where they stay in the terminal's scrollback.
 
 mod ask;
 mod busy;
