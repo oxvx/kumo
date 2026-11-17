@@ -22,7 +22,7 @@ pub(crate) use notes::print_notes;
 use crate::sync::RepoStatus;
 use crate::tui::app::{App, Screen, VERSION, count};
 use crate::tui::input::TextInput;
-use crate::tui::theme;
+use crate::tui::theme::Theme;
 
 /// Rows a [`Page`] can show besides its rule: its rows and its description together.
 const PAGE_ROWS: u16 = 2;
@@ -31,8 +31,8 @@ const PAGE_ROWS: u16 = 2;
 /// blank row.
 pub(crate) const LIVE_ROWS: u16 = 1 + 1 + (PAGE_ROWS + 1) + 1 + 1 + 1;
 
-/// Draws `app` in the live area. `now` is the time the status line counts from.
-pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime) {
+/// Draws `app` in the live area in `theme`. `now` is the time the status line counts from.
+pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme) {
     let [_, rule, content, keys, status, _] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
@@ -42,37 +42,38 @@ pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime) {
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    draw_rule(frame, rule);
+    draw_rule(frame, rule, theme);
     let page = match app.screen() {
         Screen::Busy(label) => busy::page(label),
-        Screen::Ask(ask) => ask::page(ask),
-        Screen::FirstRun(form) => first_run::page(form),
-        Screen::NameMachine(input) => first_run::name_page(input),
-        Screen::Menu(item) => menu::page(*item),
-        Screen::Files { input, .. } => files::page(input),
+        Screen::Ask(ask) => ask::page(ask, theme),
+        Screen::FirstRun(form) => first_run::page(form, theme),
+        Screen::NameMachine(input) => first_run::name_page(input, theme),
+        Screen::Menu(item) => menu::page(*item, theme),
+        Screen::Files { input, .. } => files::page(input, theme),
         Screen::Stopped => busy::stopped(),
     };
-    frame.render_widget(Paragraph::new(keys_line(page.keys)), keys);
-    page.render(frame, content);
-    frame.render_widget(Paragraph::new(status_line(app.status(), now)), status);
+    frame.render_widget(Paragraph::new(keys_line(page.keys, theme)), keys);
+    page.render(frame, content, theme);
+    let status_text = status_line(app.status(), now, theme);
+    frame.render_widget(Paragraph::new(status_text), status);
 }
 
-fn draw_rule(frame: &mut Frame, area: Rect) {
-    frame.render_widget(Block::new().borders(Borders::TOP).style(theme::RULE), area);
+fn draw_rule(frame: &mut Frame, area: Rect, theme: &Theme) {
+    frame.render_widget(Block::new().borders(Borders::TOP).style(theme.rule), area);
 }
 
 /// A key and what it does.
 type Key = (&'static str, &'static str);
 
-/// The spans of each of `parts` in one line, with ` · ` in [`theme::RULE`] between parts.
-fn separated<P>(parts: impl IntoIterator<Item = P>) -> Line<'static>
+/// The spans of each of `parts` in one line, with ` · ` in the rule style between parts.
+fn separated<P>(parts: impl IntoIterator<Item = P>, theme: &Theme) -> Line<'static>
 where
     P: IntoIterator<Item = Span<'static>>,
 {
     let mut spans = Vec::new();
     for (at, part) in parts.into_iter().enumerate() {
         if at > 0 {
-            spans.push(Span::styled(" · ", theme::RULE));
+            spans.push(Span::styled(" · ", theme.rule));
         }
         spans.extend(part);
     }
@@ -80,13 +81,14 @@ where
 }
 
 /// `keys` as `<key> <action> · <key> <action>`.
-fn keys_line(keys: &[Key]) -> Line<'static> {
-    separated(keys.iter().map(|&(key, action)| {
+fn keys_line(keys: &[Key], theme: &Theme) -> Line<'static> {
+    let parts = keys.iter().map(|&(key, action)| {
         [
-            Span::styled(key, theme::KEY),
-            Span::styled(format!(" {action}"), theme::TEXT),
+            Span::styled(key, theme.key),
+            Span::styled(format!(" {action}"), theme.text),
         ]
-    }))
+    });
+    separated(parts, theme)
 }
 
 /// What the live area shows: its rows, a rule below them, then its description. A page without
@@ -113,25 +115,25 @@ impl Page {
 
     /// A field showing `before` and `after` after `label`, with the cursor between them when
     /// `focused`.
-    fn field(&mut self, label: &str, before: &str, after: &str, focused: bool) {
+    fn field(&mut self, label: &str, before: &str, after: &str, focused: bool, theme: &Theme) {
         let label = format!("{label} › ");
         if focused {
             let column = Span::raw(&label).width() + Span::raw(before).width();
             self.cursor = Some((column, self.rows.len()));
         }
         self.rows.push(Line::from(vec![
-            Span::styled(label, theme::TITLE),
+            Span::styled(label, theme.title),
             Span::raw(format!("{before}{after}")),
         ]));
     }
 
     /// A field showing `input`.
-    fn text_field(&mut self, label: &str, input: &TextInput, focused: bool) {
+    fn text_field(&mut self, label: &str, input: &TextInput, focused: bool, theme: &Theme) {
         let (before, after) = input.split_at_cursor();
-        self.field(label, before, after, focused);
+        self.field(label, before, after, focused, theme);
     }
 
-    fn render(self, frame: &mut Frame, area: Rect) {
+    fn render(self, frame: &mut Frame, area: Rect, theme: &Theme) {
         debug_assert!(
             self.rows.len() + usize::from(self.description.is_some()) <= usize::from(PAGE_ROWS),
             "a page has more rows than the live area"
@@ -145,9 +147,9 @@ impl Page {
             }
             .intersection(area)
         };
-        draw_rule(frame, below(fields));
+        draw_rule(frame, below(fields), theme);
         if let Some(text) = self.description {
-            let paragraph = Paragraph::new(Line::styled(text, theme::TEXT));
+            let paragraph = Paragraph::new(Line::styled(text, theme.text));
             frame.render_widget(paragraph, below(fields + 1));
         }
         let width = usize::from(area.width);
@@ -192,27 +194,27 @@ fn offset(base: u16, by: usize) -> u16 {
 }
 
 /// `kumo <version> · <machine> · <n> files · last sync <when> · <n> commits not pushed`.
-fn status_line(status: Option<&RepoStatus>, now: SystemTime) -> Line<'static> {
-    let mut parts = vec![Span::styled(format!("kumo {VERSION}"), theme::TEXT)];
+fn status_line(status: Option<&RepoStatus>, now: SystemTime, theme: &Theme) -> Line<'static> {
+    let mut parts = vec![Span::styled(format!("kumo {VERSION}"), theme.text)];
     match status {
-        None => parts.push(Span::styled("not set up", theme::TEXT)),
+        None => parts.push(Span::styled("not set up", theme.text)),
         Some(status) => {
             let tracked = u64::try_from(status.tracked).unwrap_or(u64::MAX);
             parts.extend([
-                Span::styled(status.machine_name.to_string(), theme::VALUE),
-                Span::styled(count(tracked, "file"), theme::COUNT),
+                Span::styled(status.machine_name.to_string(), theme.value),
+                Span::styled(count(tracked, "file"), theme.count),
                 Span::styled(
                     format!("last sync {}", ago(now, status.last_sync)),
-                    theme::TEXT,
+                    theme.text,
                 ),
             ]);
             if let Some(unpushed) = status.unpushed.filter(|&n| n > 0) {
                 let text = format!("{} not pushed", count(unpushed, "commit"));
-                parts.push(Span::styled(text, theme::PENDING));
+                parts.push(Span::styled(text, theme.pending));
             }
         }
     }
-    separated(parts.into_iter().map(|span| [span]))
+    separated(parts.into_iter().map(|span| [span]), theme)
 }
 
 /// How long before `now` the Unix time `then` was, in the largest whole unit.

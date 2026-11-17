@@ -4,7 +4,7 @@
 use crate::crypto::ContentHash;
 use crate::data::entry::EntryId;
 use crate::fs::Permissions;
-use crate::fs::home::{HomePath, read_home_file_if_present, write_home_file};
+use crate::fs::home::{HomePath, create_backup, read_home_file_if_present, write_home_file};
 use crate::state::State;
 use crate::sync::Ctx;
 use crate::{Error, Result};
@@ -17,6 +17,8 @@ pub(crate) struct HomeWrite {
     pub bytes: Vec<u8>,
     /// The hash of the home file when the entry was judged; `None` when it did not exist.
     pub judged_hash: Option<ContentHash>,
+    /// Where the home file's content is saved before it is replaced.
+    pub backup: Option<HomePath>,
 }
 
 /// Removes `to_forget` from the state, records `to_record`, then writes `to_write`. When a write
@@ -44,17 +46,19 @@ pub(crate) fn apply_actions(
 
 /// Writes each of `to_write` and records what it wrote in `state`, in order, stopping at the
 /// first failure. A home file that no longer has its judged hash is not written:
-/// [`Error::HomeFileChanged`].
+/// [`Error::HomeFileChanged`]. A backup is created before its home file is replaced.
 fn write_homes(ctx: &Ctx, state: &mut State, to_write: &[HomeWrite]) -> Result<()> {
     let home = &ctx.env().home;
     let data_repo = &ctx.paths().data_repo;
     for write in to_write {
-        let now = read_home_file_if_present(&write.path, home, data_repo)?
-            .map(|file| ContentHash::of(&file.bytes));
-        if now != write.judged_hash {
+        let now = read_home_file_if_present(&write.path, home, data_repo)?;
+        if now.as_ref().map(|file| ContentHash::of(&file.bytes)) != write.judged_hash {
             return Err(Error::HomeFileChanged {
                 path: write.path.to_string(),
             });
+        }
+        if let (Some(backup), Some(file)) = (&write.backup, &now) {
+            create_backup(backup, home, data_repo, &file.bytes)?;
         }
         write_home_file(
             &write.path,

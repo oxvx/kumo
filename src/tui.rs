@@ -33,10 +33,17 @@ pub(crate) enum Event {
     Worker(FromWorker),
 }
 
-/// Runs kumo in the terminal until the user quits. `kdf` is used only to create a new data key, and
-/// `hostname` is offered as the name of this machine. Fails before touching anything when stdin or
-/// stdout is not a terminal.
-pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
+/// The terminal background the colors are chosen for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Appearance {
+    Dark,
+    Light,
+}
+
+/// Runs kumo in the terminal until the user quits, in colors for `appearance`. `kdf` is used only
+/// to create a new data key, and `hostname` is offered as the name of this machine. Fails before
+/// touching anything when stdin or stdout is not a terminal.
+pub fn run(env: &Env, kdf: KdfParams, hostname: &str, appearance: Appearance) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("stdin and stdout must be a terminal"));
     }
@@ -51,8 +58,9 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
     let worker = worker::spawn(env.clone(), kdf, events_tx);
     let mut app = App::new(app::suggested_machine_name(hostname));
     let mut effect = Some(app.start());
+    let theme = theme::of(appearance);
     loop {
-        view::print_notes(&mut terminal, &app.take_notes())?;
+        view::print_notes(&mut terminal, &app.take_notes(), theme)?;
         match effect.take() {
             Some(Effect::Run(job)) => worker.send(job),
             Some(Effect::Answer(answer)) => worker.answer(answer),
@@ -60,7 +68,7 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
             Some(Effect::ForceQuit) => return clear_live_area(&mut terminal),
             None => {}
         }
-        terminal.draw(|frame| view::draw(frame, &app, env.now()))?;
+        terminal.draw(|frame| view::draw(frame, &app, env.now(), theme))?;
         match next_event(&events) {
             Ok(event) => effect = app.update(event),
             Err(e) => {

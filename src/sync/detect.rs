@@ -7,9 +7,10 @@ use crate::crypto::{ContentHash, StoreKeys};
 use crate::data::codec;
 use crate::data::entry::{Entry, EntryId, id_from_file_name};
 use crate::data::{ENTRIES_DIR, STORE_DIR};
-use crate::fs::home::{HomeFile, read_home_file_if_present};
+use crate::fs::home::{HomeFile, HomePath, read_home_file_if_present};
 use crate::git::{CommitId, Git, ObjectId};
 use crate::state::State;
+use crate::sync::Choice;
 use crate::{Error, Result};
 
 /// The blobs of one entry's two files: `entries/<id>.toml` and `store/<id>`.
@@ -106,6 +107,35 @@ pub(crate) fn predict_merge(
     Prediction { tree, conflict_ids }
 }
 
+/// `prediction.tree` with, for each of its conflicts, the entry of the side `choices` keeps; nothing
+/// for a side without the entry. `None` when a conflict has no choice.
+pub(crate) fn resolve(
+    prediction: &Prediction,
+    ours: &EntryTree,
+    theirs: &EntryTree,
+    choices: &BTreeMap<EntryId, Choice>,
+) -> Option<EntryTree> {
+    let mut tree = prediction.tree.clone();
+    for id in &prediction.conflict_ids {
+        let side = match choices.get(id)? {
+            Choice::Mine => ours,
+            Choice::Theirs => theirs,
+        };
+        if let Some(blobs) = side.get(id) {
+            tree.insert(*id, blobs.clone());
+        }
+    }
+    Some(tree)
+}
+
+/// The entries of `tree` among `ids`.
+pub(crate) fn subtree(tree: &EntryTree, ids: &[EntryId]) -> EntryTree {
+    tree.iter()
+        .filter(|(id, _)| ids.contains(id))
+        .map(|(id, blobs)| (*id, blobs.clone()))
+        .collect()
+}
+
 /// Reads and parses every entry of `tree`.
 pub(crate) fn read_entries(git: &Git, tree: &EntryTree) -> Result<BTreeMap<EntryId, Entry>> {
     let blobs: Vec<ObjectId> = tree.values().map(|b| b.entry_blob.clone()).collect();
@@ -151,19 +181,15 @@ pub(crate) fn read_home_files(
 }
 
 /// Refuses two entries for one home file: paths that differ only in ASCII case, or existing files
-/// that are the same file.
-pub(crate) fn check_duplicates(
-    entries: &BTreeMap<EntryId, Entry>,
-    home_files: &BTreeMap<EntryId, Option<HomeFile>>,
+/// that are the same file. Each entry comes with its home file, `None` when missing.
+pub(crate) fn check_duplicates<'a>(
+    entries: impl IntoIterator<Item = (&'a Entry, Option<&'a HomeFile>)>,
 ) -> Result<()> {
     let mut paths = HashSet::new();
     let mut files = Vec::new();
-    for (id, entry) in entries {
+    for (entry, home_file) in entries {
         let same_path = !paths.insert(entry.path.as_str().to_ascii_lowercase());
-        let file = home_files
-            .get(id)
-            .and_then(Option::as_ref)
-            .map(|f| f.file_id);
+        let file = home_file.map(|f| f.file_id);
         let same_file = file.is_some_and(|file| files.contains(&file));
         if same_path || same_file {
             return Err(Error::DuplicateEntry {
@@ -173,6 +199,26 @@ pub(crate) fn check_duplicates(
         files.extend(file);
     }
     Ok(())
+}
+
+/// Refuses a backup whose path is, ignoring ASCII case, the path of an entry in `synced`.
+pub(crate) fn check_backup_paths<'a>(
+    synced: impl IntoIterator<Item = &'a HomePath>,
+    backups: impl IntoIterator<Item = &'a HomePath>,
+) -> Result<()> {
+    let synced: HashSet<String> = synced
+        .into_iter()
+        .map(|path| path.as_str().to_ascii_lowercase())
+        .collect();
+    match backups
+        .into_iter()
+        .find(|backup| synced.contains(&backup.as_str().to_ascii_lowercase()))
+    {
+        Some(backup) => Err(Error::BackupTracked {
+            path: backup.to_string(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// The hash recorded for entry `id`, which `entry` describes now. `None` when nothing is recorded,
@@ -230,6 +276,18 @@ mod tests {
     use super::*;
     use crate::data::entry::Encryption;
     use crate::fs::home::{FileId, HomePath};
+
+    #[test]
+    fn a_backup_at_a_synced_path_is_refused_ignoring_case() {
+        let path = |p: &str| -> HomePath { p.parse().unwrap() };
+        let synced = [path("~/.zshrc"), path("~/.zshrc.KUMO-MINE")];
+        let refused = check_backup_paths(&synced, &[path("~/.zshrc.kumo-mine")]);
+        assert!(
+            matches!(&refused, Err(Error::BackupTracked { path }) if path == "~/.zshrc.kumo-mine"),
+            "{refused:?}"
+        );
+        assert!(check_backup_paths(&synced[..1], &[path("~/.zshrc.kumo-mine")]).is_ok());
+    }
 
     fn hash(byte: u8) -> ContentHash {
         ContentHash::of(&[byte])
@@ -349,6 +407,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn resolving_takes_the_chosen_side_of_each_conflict() {
+        let (one, two) = (blobs('a', 'b'), blobs('a', 'c'));
+        let ours: EntryTree = [(id(1), one.clone()), (id(2), one.clone())].into();
+        let theirs: EntryTree = [(id(1), two.clone()), (id(3), two.clone())].into();
+        let prediction = Prediction {
+            tree: [(id(4), one.clone())].into(),
+            conflict_ids: vec![id(1), id(2), id(3)],
+        };
+        let choices = BTreeMap::from([
+            (id(1), Choice::Theirs),
+            (id(2), Choice::Theirs),
+            (id(3), Choice::Mine),
+        ]);
+        assert_eq!(
+            resolve(&prediction, &ours, &theirs, &choices),
+            Some([(id(1), two.clone()), (id(4), one.clone())].into())
+        );
+        let choices = BTreeMap::from([(id(1), Choice::Mine), (id(2), Choice::Mine)]);
+        assert_eq!(resolve(&prediction, &ours, &theirs, &choices), None);
+        assert_eq!(subtree(&ours, &[id(2), id(3)]), [(id(2), one)].into());
+    }
+
     fn entry(path: &str) -> Entry {
         Entry {
             path: path.parse().unwrap(),
@@ -384,27 +465,22 @@ mod tests {
         let file_a = crate::fs::home::file_id_of(&a);
         let file_b = crate::fs::home::file_id_of(&dir.path().join("b"));
 
-        let entries: BTreeMap<EntryId, Entry> =
-            [(id(1), entry("~/.a")), (id(2), entry("~/.b"))].into();
-        let separate = [(id(1), home_file(file_a)), (id(2), home_file(file_b))].into();
-        assert!(check_duplicates(&entries, &separate).is_ok());
-        let missing = [(id(1), home_file(None)), (id(2), home_file(None))].into();
-        assert!(check_duplicates(&entries, &missing).is_ok());
-
-        let same_file = [(id(1), home_file(file_a)), (id(2), home_file(file_a))].into();
+        let check = |paths: [&str; 2], files: [Option<FileId>; 2]| {
+            let entries = paths.map(entry);
+            let files = files.map(home_file);
+            check_duplicates(entries.iter().zip(files.iter().map(Option::as_ref)))
+        };
+        assert!(check(["~/.a", "~/.b"], [file_a, file_b]).is_ok());
+        assert!(check(["~/.a", "~/.b"], [None, None]).is_ok());
         assert!(matches!(
-            check_duplicates(&entries, &same_file),
+            check(["~/.a", "~/.b"], [file_a, file_a]),
             Err(Error::DuplicateEntry { path }) if path == "~/.b"
         ));
-        let cased: BTreeMap<EntryId, Entry> =
-            [(id(1), entry("~/.Zshrc")), (id(2), entry("~/.zshrc"))].into();
         assert!(matches!(
-            check_duplicates(&cased, &missing),
+            check(["~/.Zshrc", "~/.zshrc"], [None, None]),
             Err(Error::DuplicateEntry { path }) if path == "~/.zshrc"
         ));
         // Only ASCII case is folded: these are two entries until both files exist.
-        let unicode: BTreeMap<EntryId, Entry> =
-            [(id(1), entry("~/.Ä")), (id(2), entry("~/.ä"))].into();
-        assert!(check_duplicates(&unicode, &missing).is_ok());
+        assert!(check(["~/.Ä", "~/.ä"], [None, None]).is_ok());
     }
 }

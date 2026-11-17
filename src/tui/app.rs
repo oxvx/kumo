@@ -2,17 +2,19 @@
 //! the engine or the clock: [`App::update`] only returns the [`Effect`] the event loop carries out,
 //! and keeps the [`Note`]s it prints above the live area.
 
+mod diff;
 mod report;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+pub(crate) use diff::{DiffKind, DiffLine};
 pub(crate) use report::Report;
 
 use crate::Error;
 use crate::config::MachineName;
 use crate::fs::home::HomePath;
 use crate::git::parse::redact_urls;
-use crate::sync::{RepoStatus, SyncOutcome, SyncPlan};
+use crate::sync::{Choice, RepoStatus, SyncOutcome, SyncPlan};
 use crate::tui::Event;
 use crate::tui::input::{Edit, SecretInput, TextInput};
 use crate::tui::worker::{Answer, Done, FromWorker, Job, Outcome, Question};
@@ -48,6 +50,8 @@ pub(crate) enum Note {
     Detail(String),
     Hint(&'static str),
     Info(String),
+    /// How the two versions of a conflicting file differ.
+    Diff(Vec<DiffLine>),
 }
 
 impl Note {
@@ -148,6 +152,10 @@ pub(crate) enum Ask {
         confirming: bool,
     },
     Confirm,
+    /// Which version of the conflicting entry at `path` to keep.
+    Resolve {
+        path: HomePath,
+    },
 }
 
 impl Ask {
@@ -156,6 +164,7 @@ impl Ask {
             Self::Passphrase { .. } => Answer::Passphrase(None),
             Self::NewPassphrase { .. } => Answer::NewPassphrase(None),
             Self::Confirm => Answer::Confirm(false),
+            Self::Resolve { .. } => Answer::Resolve(None),
         }
     }
 }
@@ -165,6 +174,7 @@ fn cancel(question: &Question) -> Answer {
         Question::Passphrase { .. } => Answer::Passphrase(None),
         Question::NewPassphrase => Answer::NewPassphrase(None),
         Question::Confirm(_) => Answer::Confirm(false),
+        Question::Resolve(_) => Answer::Resolve(None),
     }
 }
 
@@ -312,39 +322,67 @@ impl App {
                 self.note_plan(&plan);
                 Ask::Confirm
             }
+            Question::Resolve(conflict) => {
+                let path = conflict.path().clone();
+                self.note(Note::Info(match (&conflict.mine, &conflict.theirs) {
+                    (None, _) => {
+                        format!("{path} changed on the remote but is no longer synced on this Mac.")
+                    }
+                    (_, None) => {
+                        format!("{path} changed on this Mac but is no longer synced on the remote.")
+                    }
+                    _ => {
+                        format!("{path} changed on this Mac and on the remote since the last sync.")
+                    }
+                }));
+                self.note(Note::Diff(diff::lines(
+                    conflict.mine.as_ref().map(|v| v.bytes.as_slice()),
+                    conflict.theirs.as_ref().map(|v| v.bytes.as_slice()),
+                )));
+                Ask::Resolve { path }
+            }
         };
         self.screen = Screen::Ask(ask);
         None
     }
 
-    /// The counts and paths of `plan` when it moves any file, then its commits.
+    /// The counts and paths of `plan` when it moves or resolves any file, the resolved entries
+    /// last, then its commits when the two sides differ, or that the remote has none.
     fn note_plan(&mut self, plan: &SyncPlan) {
-        let sections = [
-            ("send", &plan.send),
-            ("receive", &plan.receive),
-            ("forget", &plan.forget),
-        ];
-        if sections.iter().any(|(_, paths)| !paths.is_empty()) {
-            let counts: Vec<String> = sections
-                .iter()
-                .map(|(kind, paths)| format!("{} {kind}", paths.len()))
-                .collect();
+        let [send, receive, forget] = report::unresolved(plan);
+        let forgotten = plan.resolved.iter().filter(|r| r.removed).count();
+        let kept = plan.resolved.len() - forgotten;
+        let any_forget = !forget.is_empty() || forgotten > 0;
+        let moves = !(send.is_empty() && receive.is_empty() && forget.is_empty());
+        if moves || !plan.resolved.is_empty() {
+            let mut counts = vec![
+                format!("{} send", send.len()),
+                format!("{} receive", receive.len()),
+                format!("{} forget", forget.len() + forgotten),
+            ];
+            if kept > 0 {
+                counts.push(format!("{kept} keep"));
+            }
             self.note(Note::Info(counts.join(" · ")));
-            for (kind, paths) in sections {
+            for (kind, paths) in [("send", send), ("receive", receive), ("forget", forget)] {
                 for path in paths {
                     self.note(Note::Detail(format!("{kind:<8}{path}")));
                 }
             }
+            for resolved in &plan.resolved {
+                self.note(Note::Detail(report::planned(resolved)));
+            }
         }
-        self.note(Note::Info(match plan.divergence {
-            Some(divergence) => format!(
+        match plan.divergence {
+            Some(divergence) if divergence.ahead == 0 && divergence.behind == 0 => {}
+            Some(divergence) => self.note(Note::Info(format!(
                 "{} to push · {} to pull",
                 count(divergence.ahead, "commit"),
                 count(divergence.behind, "commit")
-            ),
-            None => "The remote has no commits yet.".to_owned(),
-        }));
-        if !plan.forget.is_empty() {
+            ))),
+            None => self.note(Note::Info("The remote has no commits yet.".to_owned())),
+        }
+        if any_forget {
             self.note(Note::Hint(
                 "Forgotten entries are no longer synced; their files stay.",
             ));
@@ -369,11 +407,18 @@ impl App {
                     focus: FirstRunField::Url,
                 })
             }
-            (Task::FirstRun(_), Outcome::Opened) => {
+            (Task::FirstRun(_), Outcome::Opened { .. }) => {
                 self.note(Note::Done("Cloned into ~/.kumo.".to_owned()));
                 Screen::Menu(MenuItem::Sync)
             }
-            (_, Outcome::Opened) => Screen::Menu(MenuItem::Sync),
+            (_, Outcome::Opened { merge_undone }) => {
+                if merge_undone {
+                    self.note(Note::Info(
+                        "An unfinished merge from an earlier sync was undone.".to_owned(),
+                    ));
+                }
+                Screen::Menu(MenuItem::Sync)
+            }
             (Task::Open, Outcome::Failed(Error::MachineNotSet)) => {
                 self.note(Note::Heading("This machine has no name yet"));
                 Screen::NameMachine(TextInput::new(&self.machine_suggestion))
@@ -614,7 +659,27 @@ impl App {
                 }
                 _ => (Screen::Ask(Ask::Confirm), None),
             },
+            Ask::Resolve { path } => {
+                let choice = match key.code {
+                    KeyCode::Char('m') => Choice::Mine,
+                    KeyCode::Char('r') => Choice::Theirs,
+                    _ => return (Screen::Ask(Ask::Resolve { path }), None),
+                };
+                self.note(Note::entered("Keep", side(choice)));
+                (
+                    Screen::Busy("Syncing…"),
+                    Some(Effect::Answer(Answer::Resolve(Some(choice)))),
+                )
+            }
         }
+    }
+}
+
+/// The side `choice` keeps: `this Mac` or `the remote`.
+pub(crate) fn side(choice: Choice) -> &'static str {
+    match choice {
+        Choice::Mine => "this Mac",
+        Choice::Theirs => "the remote",
     }
 }
 

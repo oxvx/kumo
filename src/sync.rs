@@ -4,8 +4,11 @@
 mod apply;
 pub mod commit;
 mod detect;
+mod merge;
 mod run;
 mod status;
+
+use std::fmt;
 
 use secrecy::ExposeSecret;
 
@@ -17,6 +20,7 @@ use crate::crypto::kdf::KdfParams;
 use crate::crypto::sealed::SealedKey;
 use crate::crypto::{KeyId, SecretString, StoreKeys};
 use crate::data::MANIFEST_FILE;
+use crate::data::entry::Entry;
 use crate::data::manifest::Manifest;
 use crate::env::{Env, Paths};
 use crate::fs::home::HomePath;
@@ -37,6 +41,76 @@ pub trait Prompts {
     fn new_passphrase(&mut self) -> Option<SecretString>;
     /// Whether to go ahead with `plan`.
     fn confirm(&mut self, plan: &SyncPlan) -> bool;
+    /// Which version of `conflict` to keep.
+    fn resolve(&mut self, conflict: &Conflict) -> Option<Choice>;
+}
+
+/// The version of a conflicting entry to keep.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Choice {
+    /// This machine's version.
+    Mine,
+    /// The remote's version.
+    Theirs,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ConflictKind {
+    /// This machine and the remote committed the entry differently.
+    Repository,
+    /// The home file differs from the content the merge gives, and is not known to be unchanged
+    /// since the last sync.
+    Home,
+}
+
+/// One version of a conflicting entry: the entry kept with it and its content.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Version {
+    pub entry: Entry,
+    pub bytes: Vec<u8>,
+}
+
+/// An entry this machine and the remote changed differently. `Debug` shows the lengths of the
+/// contents, never the contents. At least one side is `Some`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub kind: ConflictKind,
+    /// `None` when this machine removed the entry. Otherwise the content is the home file's, or the
+    /// committed content when the home file is missing.
+    pub mine: Option<Version>,
+    /// `None` when the remote removed the entry.
+    pub theirs: Option<Version>,
+}
+
+impl Conflict {
+    /// The home path of this machine's version, or of the remote's when this machine removed it.
+    pub fn path(&self) -> &HomePath {
+        let version = self.mine.as_ref().or(self.theirs.as_ref());
+        &version.expect("a conflict has a version").entry.path
+    }
+}
+
+impl fmt::Debug for Conflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let len = |version: &Option<Version>| version.as_ref().map(|v| v.bytes.len());
+        f.debug_struct("Conflict")
+            .field("kind", &self.kind)
+            .field("path", self.path())
+            .field("mine_len", &len(&self.mine))
+            .field("theirs_len", &len(&self.theirs))
+            .finish()
+    }
+}
+
+/// A conflicting entry and the version kept of it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Resolved {
+    pub path: HomePath,
+    pub choice: Choice,
+    /// Whether the kept version removes the entry. The home file stays and is no longer synced.
+    pub removed: bool,
+    /// Where this machine's home file is copied before the kept version replaces it.
+    pub backup: Option<HomePath>,
 }
 
 /// What a sync is about to do.
@@ -48,7 +122,10 @@ pub struct SyncPlan {
     pub receive: Vec<HomePath>,
     /// Recorded entries the merge removes. Their home files stay.
     pub forget: Vec<HomePath>,
-    /// Commits on each side, when the data repository and the remote differ.
+    /// The conflicting entries, in the order they were asked about.
+    pub resolved: Vec<Resolved>,
+    /// Commits on each side of the data repository and the remote branch. `None` when the remote
+    /// branch has no commits.
     pub divergence: Option<Divergence>,
 }
 
@@ -57,7 +134,10 @@ impl SyncPlan {
         self.send.is_empty()
             && self.receive.is_empty()
             && self.forget.is_empty()
-            && self.divergence.is_none()
+            && self.resolved.is_empty()
+            && self
+                .divergence
+                .is_some_and(|d| d.ahead == 0 && d.behind == 0)
     }
 }
 
@@ -69,11 +149,8 @@ pub enum SyncOutcome {
     Synced(SyncPlan),
     /// The user cancelled. Nothing was committed or written.
     Cancelled,
-    /// The paths of entries whose home files changed both here and on the remote, or that this
-    /// machine and the remote committed differently. Nothing was committed, written or pushed.
-    LocalConflicts(Vec<HomePath>),
-    /// git could not merge the remote. The merge was aborted; a local commit made by this sync
-    /// stays and nothing was pushed.
+    /// git could not merge files that are not entries. The merge was aborted; a local commit made
+    /// by this sync stays and nothing was pushed.
     MergeConflict,
 }
 
@@ -86,26 +163,33 @@ pub struct Ctx {
     git: Git,
     machine_name: MachineName,
     kdf: KdfParams,
+    merge_undone: bool,
     _lock: Lock,
 }
 
 impl Ctx {
-    /// Locks the data repository in the home directory of `env`, refuses a git operation in
-    /// progress there, reads this machine's name and parses the local `kumo.toml`, which must be in
-    /// a format this build reads, in that order. `kdf` is used only to create a new data key.
-    /// [`Error::Locked`] while another run holds the lock.
+    /// Locks the data repository in the home directory of `env`, undoes a merge an earlier run
+    /// left unfinished and refuses any other git operation in progress there, reads this machine's
+    /// name and parses the local `kumo.toml`, which must be in a format this build reads, in that
+    /// order. `kdf` is used only to create a new data key. [`Error::Locked`] while another run
+    /// holds the lock.
     pub fn open(env: &Env, kdf: KdfParams) -> Result<Self> {
         let paths = env.paths();
         let lock = Lock::acquire(&paths.lock)?;
         let git = Git::new(&paths.data_repo, &env.git_env);
-        if let Some(operation) = git.operation_in_progress()? {
-            return Err(Error::OperationInProgress(operation));
-        }
+        let merge_undone = merge::recover(&git, &paths.merge_marker)?;
         let machine_name = Config::load(&paths.config)?
             .ok_or(Error::MachineNotSet)?
             .machine;
         Manifest::load(&paths.data_repo.join(MANIFEST_FILE))?;
-        Ok(Self::new(env.clone(), kdf, machine_name, lock))
+        let mut ctx = Self::new(env.clone(), kdf, machine_name, lock);
+        ctx.merge_undone = merge_undone;
+        Ok(ctx)
+    }
+
+    /// Whether [`Ctx::open`] undid a merge an earlier run left unfinished.
+    pub fn merge_undone(&self) -> bool {
+        self.merge_undone
     }
 
     /// `lock` must be held on the lock file that is, or is about to be renamed to, the lock of the
@@ -118,6 +202,7 @@ impl Ctx {
             env,
             machine_name,
             kdf,
+            merge_undone: false,
             _lock: lock,
         }
     }

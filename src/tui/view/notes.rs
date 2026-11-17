@@ -6,13 +6,13 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
-use crate::tui::app::{Note, VERSION};
-use crate::tui::theme;
+use crate::tui::app::{DiffKind, DiffLine, Note, VERSION};
+use crate::tui::theme::Theme;
 
 /// Rows printed with one [`Terminal::insert_before`].
 const ROWS_AT_ONCE: usize = 1_000;
 
-/// A cloud with two eyes, rows of equal width. `█` is a cell filled with [`theme::CLOUD`].
+/// A cloud with two eyes, rows of equal width. `█` is a cell filled with the cloud style.
 pub(super) const CLOUD_ART: [&str; 3] = [
     "    ██████ █████    ",
     "  █████ ████ █████  ",
@@ -21,11 +21,11 @@ pub(super) const CLOUD_ART: [&str; 3] = [
 
 /// `row` of [`CLOUD_ART`] as one space for each character. A filled cell is drawn as its
 /// background, not as a block character.
-fn cloud_row(row: &str) -> Vec<Span<'static>> {
+fn cloud_row(row: &str, theme: &Theme) -> Vec<Span<'static>> {
     row.chars()
         .map(|c| {
             let style = if c == '█' {
-                theme::CLOUD
+                theme.cloud
             } else {
                 Style::new()
             };
@@ -35,18 +35,18 @@ fn cloud_row(row: &str) -> Vec<Span<'static>> {
 }
 
 /// The cloud with the name and the version, a tagline and the data repository beside it.
-fn banner() -> Vec<Line<'static>> {
+fn banner(theme: &Theme) -> Vec<Line<'static>> {
     let beside = [
         vec![
-            Span::styled("kumo", theme::NAME),
-            Span::styled(format!(" {VERSION}"), theme::TEXT),
+            Span::styled("kumo", theme.name),
+            Span::styled(format!(" {VERSION}"), theme.text),
         ],
-        vec![Span::styled("A soft cloud of your own", theme::TEXT)],
-        vec![Span::styled("~/.kumo", theme::VALUE)],
+        vec![Span::styled("A soft cloud of your own", theme.text)],
+        vec![Span::styled("~/.kumo", theme.value)],
     ];
     let mut lines = vec![Line::default()];
     for (cloud, text) in CLOUD_ART.into_iter().zip(beside) {
-        let mut spans = cloud_row(cloud);
+        let mut spans = cloud_row(cloud, theme);
         spans.push(Span::raw("    "));
         spans.extend(text);
         lines.push(Line::from(spans));
@@ -70,42 +70,107 @@ fn indented(text: &str, first: &str, rest: &str, style: Style) -> Vec<Line<'stat
     lines
 }
 
-/// The lines `note` prints as.
-pub(super) fn lines(note: &Note) -> Vec<Line<'static>> {
+/// The lines of a diff after a column of line numbers, removed and added lines on their own
+/// backgrounds with their numbers and signs in the matching mark style.
+fn diff_lines(lines: &[DiffLine], theme: &Theme) -> Vec<Line<'static>> {
+    let width = lines
+        .iter()
+        .filter_map(|line| line.number)
+        .max()
+        .map_or(1, |n| n.to_string().len());
+    lines
+        .iter()
+        .map(|line| {
+            let number = line.number.map_or_else(String::new, |n| n.to_string());
+            let text = &line.text;
+            let (sign, mark, row) = match line.kind {
+                DiffKind::Context => (' ', theme.text, Style::new()),
+                DiffKind::Removed => ('-', theme.removed_mark, theme.removed),
+                DiffKind::Added => ('+', theme.added_mark, theme.added),
+                DiffKind::Gap => return Line::styled(format!("  {:>width$}", "⋮"), theme.text),
+                DiffKind::Remark => return Line::styled(format!("  {text}"), theme.text),
+            };
+            Line::from(vec![
+                Span::styled(format!("  {number:>width$} {sign} "), mark),
+                Span::raw(text.clone()),
+            ])
+            .style(row)
+        })
+        .collect()
+}
+
+/// `line` exactly `width` cells wide: filled with spaces, or cut with `…` as its last cell.
+fn fit(line: Line<'static>, width: usize) -> Line<'static> {
+    let style = line.style;
+    let used = line.width();
+    let mut spans = line.spans;
+    if used <= width {
+        spans.push(Span::raw(" ".repeat(width - used)));
+        return Line::from(spans).style(style);
+    }
+    let room = width - 1;
+    let mut kept = Vec::new();
+    let mut used = 0;
+    'spans: for span in spans {
+        let mut text = String::new();
+        for c in span.content.chars() {
+            let c_width = Span::raw(c.to_string()).width();
+            if used + c_width > room {
+                kept.push(Span::styled(text, span.style));
+                break 'spans;
+            }
+            text.push(c);
+            used += c_width;
+        }
+        kept.push(Span::styled(text, span.style));
+    }
+    kept.push(Span::raw(format!("{}…", " ".repeat(room - used))));
+    Line::from(kept).style(style)
+}
+
+/// The lines `note` prints as in `theme`.
+pub(super) fn lines(note: &Note, theme: &Theme) -> Vec<Line<'static>> {
     match note {
-        Note::Banner => banner(),
+        Note::Banner => banner(theme),
         Note::Heading(text) => vec![
             Line::default(),
             Line::from(vec![
-                Span::styled("● ", theme::BULLET),
-                Span::styled(*text, theme::TITLE),
+                Span::styled("● ", theme.bullet),
+                Span::styled(*text, theme.title),
             ]),
         ],
         Note::Entered { label, value } => vec![Line::from(vec![
-            Span::styled(format!("  {label} › "), theme::TEXT),
-            Span::styled(value.clone(), theme::VALUE),
+            Span::styled(format!("  {label} › "), theme.text),
+            Span::styled(value.clone(), theme.value),
         ])],
-        Note::Done(text) => indented(text, "  ✓ ", "    ", theme::DONE),
-        Note::Failed(text) => indented(text, "  ✗ ", "    ", theme::ERROR),
+        Note::Done(text) => indented(text, "  ✓ ", "    ", theme.done),
+        Note::Failed(text) => indented(text, "  ✗ ", "    ", theme.error),
         Note::Detail(text) => indented(text, "    ", "    ", Style::new()),
-        Note::Hint(text) => indented(text, "  ", "  ", theme::HINT),
+        Note::Hint(text) => indented(text, "  ", "  ", theme.hint),
         Note::Info(text) => indented(text, "  ", "  ", Style::new()),
+        Note::Diff(lines) => diff_lines(lines, theme),
     }
 }
 
-/// Prints `notes` above the live area of an inline `terminal`. Lines wider than the terminal are
-/// wrapped, except the banner's, which are cut at the right edge.
+/// Prints `notes` in `theme` above the live area of an inline `terminal`. Lines wider than the
+/// terminal are wrapped, except the banner's, which are cut at the right edge, and a diff's, which
+/// are cut with `…` and fill the row.
 pub(crate) fn print_notes<B: Backend>(
     terminal: &mut Terminal<B>,
     notes: &[Note],
+    theme: &Theme,
 ) -> Result<(), B::Error> {
     terminal.autoresize()?;
     let width = usize::from(terminal.size()?.width.max(1));
     let rows: Vec<Line<'static>> = notes
         .iter()
         .flat_map(|note| match note {
-            Note::Banner => lines(note),
-            _ => lines(note)
+            Note::Banner => lines(note, theme),
+            Note::Diff(_) => lines(note, theme)
+                .into_iter()
+                .map(|line| fit(line, width))
+                .collect(),
+            _ => lines(note, theme)
                 .into_iter()
                 .flat_map(|line| wrap(line, width))
                 .collect(),

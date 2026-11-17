@@ -68,6 +68,13 @@ fn changes_flow_both_ways() {
     w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
     let plan = sync_confirming(&w.b_ctx);
     assert_eq!(plan.send, [home_path(".zshrc")]);
+    assert_eq!(
+        plan.divergence,
+        Some(Divergence {
+            ahead: 0,
+            behind: 0
+        })
+    );
     assert_eq!(w.b.last_subject(), "Update ~/.zshrc");
     assert_eq!(
         w.remote.branch_tip("main"),
@@ -197,7 +204,14 @@ fn an_existing_file_with_the_same_content_only_records_its_hash() {
     let b_ctx = b.first_run(&remote);
     b.write_home(".zshrc", b"z\n", 0o600);
 
-    assert_eq!(sync_plan(&b_ctx, [pass()]), SyncPlan::default());
+    let in_step = SyncPlan {
+        divergence: Some(Divergence {
+            ahead: 0,
+            behind: 0,
+        }),
+        ..SyncPlan::default()
+    };
+    assert_eq!(sync_plan(&b_ctx, [pass()]), in_step);
     assert_eq!(b.home_mode(".zshrc"), 0o600, "the file is not rewritten");
     let state = b.state();
     assert_eq!(state.recorded.len(), 1);

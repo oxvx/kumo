@@ -17,7 +17,7 @@ use kumo::git::{CommitId, Git};
 use kumo::ops::add::add;
 use kumo::ops::init::{first_run, name_machine};
 use kumo::state::State;
-use kumo::sync::{Ctx, Prompts, Session, SyncOutcome, SyncPlan, run_sync};
+use kumo::sync::{Choice, Conflict, Ctx, Prompts, Session, SyncOutcome, SyncPlan, run_sync};
 use tempfile::TempDir;
 
 /// Scrypt parameters far below the production minimum.
@@ -35,6 +35,10 @@ pub enum Answer {
     Confirm(bool),
     /// Runs the closure while the confirmation is asked, then answers.
     ConfirmAfter(Box<dyn FnOnce()>, bool),
+    /// Expects a conflict at `~/<rel>`.
+    Resolve(&'static str, Option<Choice>),
+    /// Passes the conflict to the closure, then answers.
+    Inspect(Box<dyn FnOnce(&Conflict)>, Option<Choice>),
 }
 
 /// Answers questions from a script. Panics on a question that is not the next one in the script,
@@ -86,6 +90,20 @@ impl Prompts for ScriptedPrompts {
                 reply
             }
             _ => panic!("asked to confirm"),
+        }
+    }
+
+    fn resolve(&mut self, conflict: &Conflict) -> Option<Choice> {
+        match self.next(&format!("resolve {}", conflict.path())) {
+            Answer::Resolve(rel, choice) => {
+                assert_eq!(*conflict.path(), home_path(rel), "conflicting path");
+                choice
+            }
+            Answer::Inspect(inspect, choice) => {
+                inspect(conflict);
+                choice
+            }
+            _ => panic!("asked to resolve {}", conflict.path()),
         }
     }
 }
@@ -302,12 +320,28 @@ pub fn expect_unchanged<'a>(m: &'a Machine, remote: &'a Remote) -> impl Fn() + '
         assert_eq!(m.state(), state);
         assert_eq!(remote.branch_tip("main"), tip);
         m.assert_clean();
+        assert_no_merge(m);
     }
+}
+
+/// Checks that no merge is in progress on `m` and that kumo's merge marker is gone.
+pub fn assert_no_merge(m: &Machine) {
+    assert_eq!(m.git().merge_head().unwrap(), None);
+    assert!(!m.env.paths().merge_marker.exists(), "merge marker");
 }
 
 /// Answers the passphrase question and confirms.
 pub fn pass_and_confirm() -> [Answer; 2] {
     [pass(), Answer::Confirm(true)]
+}
+
+/// Answers the passphrase question, keeps `choice` of the conflict at `~/<rel>` and confirms.
+pub fn resolving(rel: &'static str, choice: Choice) -> [Answer; 3] {
+    [
+        pass(),
+        Answer::Resolve(rel, Some(choice)),
+        Answer::Confirm(true),
+    ]
 }
 
 /// [`sync_plan`] answering the passphrase and confirming.
@@ -472,6 +506,15 @@ impl Machine {
     /// The data repository as seen by git with no author configured.
     pub fn git_without_identity(&self) -> Git {
         Git::new(&self.repo(), &git_env(self.home(), None))
+    }
+
+    /// [`Ctx::open`] on this machine with no author configured for git.
+    pub fn open_without_identity(&self) -> kumo::Result<Ctx> {
+        let env = Env {
+            git_env: git_env(self.home(), None),
+            ..self.env.clone()
+        };
+        retry_locked(|| Ctx::open(&env, test_kdf()))
     }
 
     pub fn clone_remote(&self, remote: &Remote) -> Git {

@@ -2,14 +2,14 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::tui::app::MenuItem;
-use crate::tui::theme;
+use crate::tui::theme::Theme;
 use crate::tui::view::Page;
 
-pub(super) fn page(selected: MenuItem) -> Page {
+pub(super) fn page(selected: MenuItem, theme: &Theme) -> Page {
     let mut spans = vec![Span::raw("› ")];
     for item in MenuItem::ALL {
         let style = if item == selected {
-            theme::SELECTED
+            theme.selected
         } else {
             Style::new()
         };

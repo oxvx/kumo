@@ -4,7 +4,8 @@ use std::error::Error as _;
 
 use crate::Error;
 use crate::fs::home::HomePath;
-use crate::sync::SyncOutcome;
+use crate::sync::{Resolved, SyncOutcome, SyncPlan};
+use crate::tui::app::side;
 
 /// Stderr lines of ssh that mean it would have had to ask on the terminal.
 const SSH_REFUSALS: [&str; 2] = [
@@ -18,7 +19,8 @@ const SSH_HINT: &str = "kumo cannot ask for an SSH key passphrase or confirm a h
 
 const NETWORK_HINT: &str = "Check the remote URL and your network, then try again.";
 
-const NOT_RESOLVED_HINT: &str = "kumo cannot resolve this yet.";
+const MERGE_HINT: &str = "kumo merges only the files it tracks. Merge the remote with git in a \
+                          terminal in ~/.kumo, then sync again.";
 
 /// What a cancelled sync or add tells the user.
 pub(crate) const CANCELLED: &str = "Cancelled. Nothing was changed.";
@@ -65,31 +67,21 @@ impl Report {
             SyncOutcome::Cancelled => Self::done(CANCELLED),
             SyncOutcome::Synced(plan) => {
                 let mut report = Self::done("Synced.");
-                let lines = [
-                    ("Sent", &plan.send),
-                    ("Received", &plan.receive),
-                    ("Forgot", &plan.forget),
-                ];
-                for (label, paths) in lines {
+                let labels = ["Sent", "Received", "Forgot"];
+                for (label, paths) in labels.into_iter().zip(unresolved(plan)) {
                     report
                         .details
                         .extend(paths.iter().map(|path| format!("{label} {path}")));
                 }
+                report.details.extend(plan.resolved.iter().map(kept));
                 report
             }
-            SyncOutcome::LocalConflicts(paths) => Self {
-                message: "These files changed both here and on the remote. Nothing was changed."
-                    .to_owned(),
-                details: paths.iter().map(ToString::to_string).collect(),
-                hint: Some(NOT_RESOLVED_HINT),
-                failed: true,
-            },
             SyncOutcome::MergeConflict => Self {
                 message: "git could not merge the remote. The merge was undone and nothing was \
                           pushed."
                     .to_owned(),
                 details: Vec::new(),
-                hint: Some(NOT_RESOLVED_HINT),
+                hint: Some(MERGE_HINT),
                 failed: true,
             },
         }
@@ -99,6 +91,43 @@ impl Report {
         let mut report = Self::done(&format!("Added {path}."));
         report.hint = Some("It is committed on this machine. Sync sends it to the remote.");
         report
+    }
+}
+
+/// The paths `plan` sends, receives and forgets, in that order, without its resolved entries.
+pub(super) fn unresolved(plan: &SyncPlan) -> [Vec<&HomePath>; 3] {
+    let unresolved = |path: &&HomePath| !plan.resolved.iter().any(|r| r.path == **path);
+    [&plan.send, &plan.receive, &plan.forget].map(|paths| paths.iter().filter(unresolved).collect())
+}
+
+/// The confirmation's line for `resolved`, padded like the other lines of the plan.
+pub(super) fn planned(resolved: &Resolved) -> String {
+    let Resolved { path, choice, .. } = resolved;
+    let side = side(*choice);
+    match resolved {
+        Resolved { removed: true, .. } => format!("{:<8}{path}, as on {side}", "forget"),
+        Resolved {
+            backup: Some(backup),
+            ..
+        } => format!(
+            "{:<8}{path} from {side}; this Mac's file is copied to {backup}",
+            "keep"
+        ),
+        _ => format!("{:<8}{path} from {side}", "keep"),
+    }
+}
+
+/// The report's line for `resolved`.
+fn kept(resolved: &Resolved) -> String {
+    let Resolved { path, choice, .. } = resolved;
+    let side = side(*choice);
+    match resolved {
+        Resolved { removed: true, .. } => format!("Forgot {path}, as on {side}"),
+        Resolved {
+            backup: Some(backup),
+            ..
+        } => format!("Kept {path} from {side}; this Mac's file was copied to {backup}"),
+        _ => format!("Kept {path} from {side}"),
     }
 }
 
@@ -124,15 +153,16 @@ fn hint(error: &Error) -> Option<&'static str> {
 }
 
 /// `text` with control characters other than line breaks replaced by `?`.
-fn printable(text: &str) -> String {
+pub(super) fn printable(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() && c != '\n' { '?' } else { c })
         .collect()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::sync::Choice;
 
     fn git(command: &'static str, stderr: &str) -> Error {
         Error::Git {
@@ -188,5 +218,57 @@ mod tests {
         let report = Report::from_sync(&SyncOutcome::Synced(plan));
         assert_eq!(report.details, ["Sent ~/.a", "Received ~/.b"]);
         assert!(!report.failed);
+    }
+
+    fn path(p: &str) -> HomePath {
+        p.parse().unwrap()
+    }
+
+    /// `rel` resolved with `choice`, removed or copied to `backup`.
+    pub(crate) fn resolved(
+        rel: &str,
+        choice: Choice,
+        removed: bool,
+        backup: Option<&str>,
+    ) -> Resolved {
+        Resolved {
+            path: path(rel),
+            choice,
+            removed,
+            backup: backup.map(path),
+        }
+    }
+
+    /// Resolves `~/.a` with this Mac's version, `~/.b` with the remote's after copying this
+    /// Mac's file, and `~/.d` with the remote's, which removed it.
+    pub(crate) fn resolving_plan() -> SyncPlan {
+        SyncPlan {
+            send: vec![path("~/.a")],
+            receive: vec![path("~/.b"), path("~/.c")],
+            forget: vec![path("~/.d"), path("~/.e")],
+            resolved: vec![
+                resolved("~/.a", Choice::Mine, false, None),
+                resolved("~/.b", Choice::Theirs, false, Some("~/.b.kumo-mine")),
+                resolved("~/.d", Choice::Theirs, true, None),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_sync_lists_the_versions_it_kept() {
+        let report = Report::from_sync(&SyncOutcome::Synced(resolving_plan()));
+        assert_eq!(
+            report.details,
+            [
+                "Received ~/.c",
+                "Forgot ~/.e",
+                "Kept ~/.a from this Mac",
+                "Kept ~/.b from the remote; this Mac's file was copied to ~/.b.kumo-mine",
+                "Forgot ~/.d, as on the remote",
+            ]
+        );
+        let merge = Report::from_sync(&SyncOutcome::MergeConflict);
+        assert_eq!(merge.hint, Some(MERGE_HINT));
     }
 }

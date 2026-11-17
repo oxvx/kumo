@@ -2,7 +2,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use secrecy::ExposeSecret;
 
 use super::*;
-use crate::sync::SyncOutcome;
+use crate::sync::{ConflictKind, SyncOutcome};
 
 fn key(code: KeyCode) -> Event {
     Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
@@ -37,7 +37,10 @@ fn asked(question: Question) -> Event {
 fn opened() -> App {
     let mut app = App::new("Mac".to_owned());
     app.start();
-    assert!(app.update(done(Outcome::Opened)).is_none());
+    let opened = Outcome::Opened {
+        merge_undone: false,
+    };
+    assert!(app.update(done(opened)).is_none());
     assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
     assert_eq!(app.take_notes(), [Note::Banner]);
     app
@@ -317,6 +320,67 @@ fn a_plan_that_only_pushes_notes_only_the_commits() {
 }
 
 #[test]
+fn a_plan_in_step_with_the_remote_notes_no_commits() {
+    let plan = SyncPlan {
+        send: vec!["~/.a".parse().unwrap()],
+        divergence: Some(crate::git::Divergence {
+            ahead: 0,
+            behind: 0,
+        }),
+        ..SyncPlan::default()
+    };
+    let mut app = asking(Question::Confirm(plan));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Heading("Sync"),
+            Note::Info("1 send · 0 receive · 0 forget".to_owned()),
+            Note::Detail("send    ~/.a".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_plan_without_remote_commits_says_so() {
+    let mut app = asking(Question::Confirm(SyncPlan::default()));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Heading("Sync"),
+            Note::Info("The remote has no commits yet.".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn a_plan_notes_its_resolved_entries_apart() {
+    let plan = SyncPlan {
+        divergence: Some(crate::git::Divergence {
+            ahead: 0,
+            behind: 0,
+        }),
+        ..super::report::tests::resolving_plan()
+    };
+    let mut app = asking(Question::Confirm(plan));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Heading("Sync"),
+            Note::Info("0 send · 1 receive · 2 forget · 2 keep".to_owned()),
+            Note::Detail("receive ~/.c".to_owned()),
+            Note::Detail("forget  ~/.e".to_owned()),
+            Note::Detail("keep    ~/.a from this Mac".to_owned()),
+            Note::Detail(
+                "keep    ~/.b from the remote; this Mac's file is copied to ~/.b.kumo-mine"
+                    .to_owned()
+            ),
+            Note::Detail("forget  ~/.d, as on the remote".to_owned()),
+            Note::Hint("Forgotten entries are no longer synced; their files stay."),
+        ]
+    );
+}
+
+#[test]
 fn a_plan_is_noted_before_the_confirmation() {
     let plan = SyncPlan {
         send: vec!["~/.a".parse().unwrap()],
@@ -433,6 +497,131 @@ fn a_second_ctrl_c_while_busy_quits_at_once() {
     assert!(matches!(app.take_notes()[..], [Note::Hint(_)]));
     assert!(matches!(app.update(ctrl('c')), Some(Effect::ForceQuit)));
     assert_eq!(app.take_notes(), []);
+}
+
+/// A conflict at `~/.zshrc` whose versions are `mine` and `theirs`.
+fn conflict(kind: ConflictKind, mine: &[u8], theirs: &[u8]) -> Question {
+    let version = |bytes: &[u8]| crate::sync::Version {
+        entry: crate::data::entry::Entry {
+            path: "~/.zshrc".parse().unwrap(),
+            permissions: "0600".parse().unwrap(),
+            encryption: crate::data::entry::Encryption::File,
+        },
+        bytes: bytes.to_vec(),
+    };
+    Question::Resolve(crate::sync::Conflict {
+        kind,
+        mine: Some(version(mine)),
+        theirs: Some(version(theirs)),
+    })
+}
+
+#[test]
+fn a_conflict_is_noted_with_its_diff_then_asked() {
+    let mut app = asking(conflict(ConflictKind::Home, b"a\n", b"b\n"));
+    let notes = app.take_notes();
+    assert_eq!(
+        notes[..2],
+        [
+            Note::Heading("Sync"),
+            Note::Info(
+                "~/.zshrc changed on this Mac and on the remote since the last sync.".to_owned()
+            )
+        ]
+    );
+    let Note::Diff(lines) = &notes[2] else {
+        panic!("{notes:?}");
+    };
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.kind == DiffKind::Removed && l.text == "a")
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.kind == DiffKind::Added && l.text == "b")
+    );
+    assert!(matches!(
+        app.screen(),
+        Screen::Ask(Ask::Resolve { path }) if path.as_str() == "~/.zshrc"
+    ));
+
+    let Question::Resolve(both) = conflict(ConflictKind::Repository, b"a\n", b"b\n") else {
+        unreachable!()
+    };
+    let cases = [
+        (
+            crate::sync::Conflict {
+                mine: None,
+                ..both.clone()
+            },
+            "~/.zshrc changed on the remote but is no longer synced on this Mac.",
+        ),
+        (
+            crate::sync::Conflict {
+                theirs: None,
+                ..both
+            },
+            "~/.zshrc changed on this Mac but is no longer synced on the remote.",
+        ),
+    ];
+    for (one_removed, info) in cases {
+        let mut app = asking(Question::Resolve(one_removed));
+        assert_eq!(app.take_notes()[1], Note::Info(info.to_owned()));
+    }
+}
+
+#[test]
+fn m_keeps_this_mac_and_r_keeps_the_remote() {
+    for (letter, choice, kept) in [
+        ('m', Choice::Mine, "this Mac"),
+        ('r', Choice::Theirs, "the remote"),
+    ] {
+        let mut app = asking(conflict(ConflictKind::Home, b"a\n", b"b\n"));
+        app.take_notes();
+        assert!(app.update(key(KeyCode::Enter)).is_none());
+        match app.update(ch(letter)) {
+            Some(Effect::Answer(Answer::Resolve(Some(answer)))) => assert_eq!(answer, choice),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(app.take_notes(), [Note::entered("Keep", kept)]);
+    }
+}
+
+#[test]
+fn esc_or_ctrl_c_cancels_a_conflict_question() {
+    let mut app = asking(conflict(ConflictKind::Home, b"a\n", b"b\n"));
+    app.take_notes();
+    assert!(matches!(
+        app.update(key(KeyCode::Esc)),
+        Some(Effect::Answer(Answer::Resolve(None)))
+    ));
+    assert_eq!(app.take_notes(), []);
+
+    let mut app = asking(conflict(ConflictKind::Home, b"a\n", b"b\n"));
+    assert!(matches!(
+        app.update(ctrl('c')),
+        Some(Effect::Answer(Answer::Resolve(None)))
+    ));
+    assert!(matches!(
+        app.update(asked(conflict(ConflictKind::Home, b"a\n", b"b\n"))),
+        Some(Effect::Answer(Answer::Resolve(None)))
+    ));
+}
+
+#[test]
+fn an_undone_merge_is_noted_when_opening() {
+    let mut app = App::new("Mac".to_owned());
+    app.start();
+    app.take_notes();
+    app.update(done(Outcome::Opened { merge_undone: true }));
+    assert_eq!(
+        app.take_notes(),
+        [Note::Info(
+            "An unfinished merge from an earlier sync was undone.".to_owned()
+        )]
+    );
 }
 
 #[test]

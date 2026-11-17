@@ -3,35 +3,144 @@ use std::path::{Path, PathBuf};
 use kumo::Error;
 use kumo::crypto::ContentHash;
 use kumo::git::CommitId;
-use kumo::sync::SyncOutcome;
+use kumo::sync::{Choice, ConflictKind, Resolved, SyncOutcome};
 
 use crate::support::{
-    Answer, Machine, World, expect_unchanged, home_path, new_pass, pass, pass_and_confirm, started,
-    sync_confirming, sync_plan, try_sync,
+    Answer, Machine, World, assert_no_merge, expect_unchanged, home_path, new_pass, pass,
+    pass_and_confirm, resolving, started, sync_confirming, sync_plan, try_sync,
 };
 
-fn local_conflict(rel: &str) -> SyncOutcome {
-    SyncOutcome::LocalConflicts(vec![home_path(rel)])
+const BACKUP: &str = ".zshrc.kumo-mine";
+
+/// `rel` resolved with `choice`, removed or copied to `backup`.
+fn kept(rel: &str, choice: Choice, removed: bool, backup: Option<&str>) -> Resolved {
+    Resolved {
+        path: home_path(rel),
+        choice,
+        removed,
+        backup: backup.map(home_path),
+    }
 }
 
-#[test]
-fn changes_on_both_sides_stop_before_anything_changes() {
+/// A sent `from a`; B changed its home file to `from b` without syncing.
+fn both_edited() -> World {
     let w = World::new();
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     sync_confirming(&w.a_ctx);
     w.b.write_home(".zshrc", b"from b\n", 0o600);
-    let check = expect_unchanged(&w.b, &w.remote);
+    w
+}
 
+/// Checks that A and B have the same commit, and both `~/.zshrc` files have `bytes`, recorded.
+fn agree(w: &World, bytes: &[u8]) {
+    for m in [&w.a, &w.b] {
+        assert_eq!(m.read_home(".zshrc").unwrap(), bytes);
+        assert_eq!(m.recorded_hash(w.zshrc), ContentHash::of(bytes));
+        assert_no_merge(m);
+        m.assert_clean();
+    }
+    assert_eq!(w.a.git().head().unwrap(), w.b.git().head().unwrap());
+    assert_eq!(w.b.git().head().unwrap(), Some(w.remote.branch_tip("main")));
+}
+
+#[test]
+fn keeping_the_remote_saves_this_machines_file_aside() {
+    let w = both_edited();
+    let plan = sync_plan(&w.b_ctx, resolving(".zshrc", Choice::Theirs));
     assert_eq!(
-        try_sync(&w.b_ctx, [pass()]).unwrap(),
-        local_conflict(".zshrc")
+        plan.resolved,
+        [kept(".zshrc", Choice::Theirs, false, Some(BACKUP))]
     );
+    assert_eq!(plan.receive, [home_path(".zshrc")]);
+    assert_eq!(w.b.read_home(BACKUP).unwrap(), b"from b\n");
+    assert_eq!(w.b.home_mode(BACKUP), 0o600);
+    assert_eq!(try_sync(&w.a_ctx, []).unwrap(), SyncOutcome::UpToDate);
+    agree(&w, b"from a\n");
+}
+
+#[test]
+fn keeping_this_machines_file_sends_it_through_a_merge() {
+    let w = both_edited();
+    let plan = sync_plan(&w.b_ctx, resolving(".zshrc", Choice::Mine));
+    assert_eq!(plan.send, [home_path(".zshrc")]);
+    assert_eq!(plan.resolved, [kept(".zshrc", Choice::Mine, false, None)]);
+    assert_eq!(w.b.last_subject(), "Merge origin/main");
+    let parents = w.b.run_git(&["rev-list", "--parents", "-1", "HEAD"]);
+    assert_eq!(parents.split_whitespace().count(), 3, "a merge commit");
+    let plan = sync_confirming(&w.a_ctx);
+    assert_eq!(plan.receive, [home_path(".zshrc")]);
+    agree(&w, b"from b\n");
+}
+
+#[test]
+fn the_question_shows_both_versions_and_their_entries() {
+    let w = both_edited();
+    let check = expect_unchanged(&w.b, &w.remote);
+    let inspect = Box::new(|conflict: &kumo::sync::Conflict| {
+        assert_eq!(conflict.kind, ConflictKind::Home);
+        let mine = conflict.mine.as_ref().unwrap();
+        let theirs = conflict.theirs.as_ref().unwrap();
+        assert_eq!(mine.bytes, b"from b\n");
+        assert_eq!(theirs.bytes, b"from a\n");
+        assert_eq!(mine.entry, theirs.entry);
+    });
+    let answers = [pass(), Answer::Inspect(inspect, None)];
+    assert_eq!(try_sync(&w.b_ctx, answers).unwrap(), SyncOutcome::Cancelled);
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from b\n");
     check();
 }
 
 #[test]
-fn one_conflict_stops_the_other_entries_too() {
+fn cancelling_after_choosing_changes_nothing() {
+    let w = both_edited();
+    let check = expect_unchanged(&w.b, &w.remote);
+    let answers = [
+        pass(),
+        Answer::Resolve(".zshrc", Some(Choice::Mine)),
+        Answer::Confirm(false),
+    ];
+    assert_eq!(try_sync(&w.b_ctx, answers).unwrap(), SyncOutcome::Cancelled);
+    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from b\n");
+    check();
+}
+
+#[test]
+fn an_existing_copy_stops_before_anything_changes() {
+    let w = both_edited();
+    w.b.write_home(BACKUP, b"older\n", 0o600);
+    let check = expect_unchanged(&w.b, &w.remote);
+    let answers = [pass(), Answer::Resolve(".zshrc", Some(Choice::Theirs))];
+    let err = try_sync(&w.b_ctx, answers).unwrap_err();
+    assert!(
+        matches!(&err, Error::BackupExists { path } if path == "~/.zshrc.kumo-mine"),
+        "{err}"
+    );
+    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from b\n");
+    assert_eq!(w.b.read_home(BACKUP).unwrap(), b"older\n");
+    check();
+}
+
+#[test]
+fn a_copy_made_while_confirming_stops_the_write() {
+    let w = both_edited();
+    let home = w.b.home().to_path_buf();
+    let during = Box::new(move || std::fs::write(home.join(BACKUP), b"new\n").unwrap());
+    let answers = [
+        pass(),
+        Answer::Resolve(".zshrc", Some(Choice::Theirs)),
+        Answer::ConfirmAfter(during, true),
+    ];
+    assert!(matches!(
+        try_sync(&w.b_ctx, answers),
+        Err(Error::BackupExists { .. })
+    ));
+    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from b\n");
+    assert_ne!(w.b.state().base_commit, w.b.git().head().unwrap());
+    assert_no_merge(&w.b);
+}
+
+#[test]
+fn one_conflict_does_not_hold_up_the_other_entries() {
     let w = World::new();
     w.a.add(&w.a_ctx, ".a", b"a 1\n", 0o600, pass());
     sync_confirming(&w.a_ctx);
@@ -40,18 +149,14 @@ fn one_conflict_stops_the_other_entries_too() {
     w.a.write_home(".a", b"a 2\n", 0o600);
     sync_confirming(&w.a_ctx);
     w.b.write_home(".zshrc", b"from b\n", 0o600);
-    let check = expect_unchanged(&w.b, &w.remote);
 
-    assert_eq!(
-        try_sync(&w.b_ctx, [pass()]).unwrap(),
-        local_conflict(".zshrc")
-    );
-    assert_eq!(w.b.read_home(".a").unwrap(), b"a 1\n");
-    check();
+    sync_plan(&w.b_ctx, resolving(".zshrc", Choice::Theirs));
+    assert_eq!(w.b.read_home(".a").unwrap(), b"a 2\n");
+    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from a\n");
 }
 
-#[test]
-fn entries_committed_differently_on_both_sides_conflict() {
+/// B committed `from b` but could not push it; A then sent `from a`.
+fn committed_differently() -> World {
     let w = World::new();
     w.b.write_home(".zshrc", b"from b\n", 0o600);
     w.remote.reject_pushes();
@@ -65,14 +170,133 @@ fn entries_committed_differently_on_both_sides_conflict() {
     w.remote.accept_pushes();
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     sync_confirming(&w.a_ctx);
-    let check = expect_unchanged(&w.b, &w.remote);
+    w
+}
 
-    assert_eq!(try_sync(&w.b_ctx, []).unwrap(), local_conflict(".zshrc"));
+#[test]
+fn entries_committed_differently_keep_the_chosen_version() {
+    for (choice, kept) in [(Choice::Theirs, b"from a\n"), (Choice::Mine, b"from b\n")] {
+        let w = committed_differently();
+        let inspect = Box::new(|conflict: &kumo::sync::Conflict| {
+            assert_eq!(conflict.kind, ConflictKind::Repository);
+            assert_eq!(conflict.mine.as_ref().unwrap().bytes, b"from b\n");
+            assert_eq!(conflict.theirs.as_ref().unwrap().bytes, b"from a\n");
+        });
+        let answers = [
+            pass(),
+            Answer::Inspect(inspect, Some(choice)),
+            Answer::Confirm(true),
+        ];
+        let plan = sync_plan(&w.b_ctx, answers);
+        assert_eq!(
+            plan.resolved[0].backup, None,
+            "the replaced file is committed"
+        );
+        assert_eq!(w.b.last_subject(), "Merge origin/main");
+        sync_confirming(&w.a_ctx);
+        agree(&w, kept);
+    }
+}
+
+#[test]
+fn a_home_file_edited_after_its_commit_is_kept_or_copied() {
+    for choice in [Choice::Theirs, Choice::Mine] {
+        let w = committed_differently();
+        w.b.write_home(".zshrc", b"edited b\n", 0o600);
+        let inspect = Box::new(|conflict: &kumo::sync::Conflict| {
+            assert_eq!(conflict.kind, ConflictKind::Repository);
+            assert_eq!(conflict.mine.as_ref().unwrap().bytes, b"edited b\n");
+        });
+        let answers = [
+            pass(),
+            Answer::Inspect(inspect, Some(choice)),
+            Answer::Confirm(true),
+        ];
+        let plan = sync_plan(&w.b_ctx, answers);
+        sync_confirming(&w.a_ctx);
+        match choice {
+            Choice::Theirs => {
+                assert_eq!(plan.resolved, [kept(".zshrc", choice, false, Some(BACKUP))]);
+                assert_eq!(w.b.read_home(BACKUP).unwrap(), b"edited b\n");
+                assert_eq!(w.b.home_mode(BACKUP), 0o600);
+                agree(&w, b"from a\n");
+            }
+            Choice::Mine => {
+                assert_eq!(plan.send, [home_path(".zshrc")]);
+                assert_eq!(plan.resolved, [kept(".zshrc", choice, false, None)]);
+                assert_eq!(w.b.read_home(BACKUP), None);
+                agree(&w, b"edited b\n");
+            }
+        }
+    }
+}
+
+#[test]
+fn conflicts_are_asked_in_path_order_and_cancelling_the_second_changes_nothing() {
+    let w = World::new();
+    w.a.add(&w.a_ctx, ".a", b"a 1\n", 0o600, pass());
+    sync_confirming(&w.a_ctx);
+    sync_confirming(&w.b_ctx);
+    w.b.write_home(".zshrc", b"from b\n", 0o600);
+    w.remote.reject_pushes();
+    assert!(try_sync(&w.b_ctx, pass_and_confirm()).is_err());
+    w.remote.accept_pushes();
+    w.a.write_home(".zshrc", b"from a\n", 0o600);
+    w.a.write_home(".a", b"a 2\n", 0o600);
+    sync_confirming(&w.a_ctx);
+    w.b.write_home(".a", b"b 2\n", 0o600);
+
+    let check = expect_unchanged(&w.b, &w.remote);
+    let first = Box::new(|conflict: &kumo::sync::Conflict| {
+        assert_eq!(conflict.path(), &home_path(".a"));
+        assert_eq!(conflict.kind, ConflictKind::Home);
+    });
+    let second = Box::new(|conflict: &kumo::sync::Conflict| {
+        assert_eq!(conflict.path(), &home_path(".zshrc"));
+        assert_eq!(conflict.kind, ConflictKind::Repository);
+    });
+    let answers = [
+        pass(),
+        Answer::Inspect(first, Some(Choice::Theirs)),
+        Answer::Inspect(second, None),
+    ];
+    assert_eq!(try_sync(&w.b_ctx, answers).unwrap(), SyncOutcome::Cancelled);
+    assert_eq!(w.b.read_home(".a").unwrap(), b"b 2\n");
+    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from b\n");
+    assert_eq!(w.b.read_home(".a.kumo-mine"), None);
     check();
 }
 
 #[test]
-fn an_entry_removed_here_and_changed_there_conflicts_under_its_remote_path() {
+fn a_copy_at_the_path_of_a_synced_entry_stops_before_anything_changes() {
+    for (rel, keep_file) in [(".zshrc.kumo-mine", true), (".zshrc.KUMO-MINE", false)] {
+        let w = World::new();
+        w.a.add(&w.a_ctx, rel, b"copy\n", 0o600, pass());
+        sync_confirming(&w.a_ctx);
+        sync_confirming(&w.b_ctx);
+        w.a.write_home(".zshrc", b"from a\n", 0o600);
+        sync_confirming(&w.a_ctx);
+        w.b.write_home(".zshrc", b"from b\n", 0o600);
+        if !keep_file {
+            std::fs::remove_file(w.b.home().join(rel)).unwrap();
+        }
+
+        let check = expect_unchanged(&w.b, &w.remote);
+        let answers = [pass(), Answer::Resolve(".zshrc", Some(Choice::Theirs))];
+        let err = try_sync(&w.b_ctx, answers).unwrap_err();
+        assert!(
+            matches!(&err, Error::BackupTracked { path } if path == "~/.zshrc.kumo-mine"),
+            "{err}"
+        );
+        assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from b\n");
+        let expected = keep_file.then(|| b"copy\n".to_vec());
+        assert_eq!(w.b.read_home(rel), expected);
+        check();
+    }
+}
+
+/// B removed the `~/.zshrc` entry in a commit it did not push; A then sent `from a`.
+fn removed_here_changed_there() -> World {
     let w = World::new();
     let id = w.zshrc;
     w.b.run_git(&[
@@ -84,28 +308,126 @@ fn an_entry_removed_here_and_changed_there_conflicts_under_its_remote_path() {
     w.b.run_git(&["commit", "--quiet", "-m", "Remove"]);
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     sync_confirming(&w.a_ctx);
-    let check = expect_unchanged(&w.b, &w.remote);
-
-    assert_eq!(try_sync(&w.b_ctx, []).unwrap(), local_conflict(".zshrc"));
-    check();
+    w
 }
 
 #[test]
-fn a_different_file_on_the_first_sync_is_a_conflict() {
-    let (remote, a, a_ctx) = started();
-    a.add(&a_ctx, ".zshrc", b"from a\n", 0o600, new_pass());
-    sync_confirming(&a_ctx);
-    let b = Machine::new("Test B");
-    let b_ctx = b.first_run(&remote);
-    b.write_home(".zshrc", b"from b\n", 0o600);
-    let check = expect_unchanged(&b, &remote);
-
+fn an_entry_removed_here_and_changed_there_can_come_back() {
+    let w = removed_here_changed_there();
+    let inspect = Box::new(|conflict: &kumo::sync::Conflict| {
+        assert!(conflict.mine.is_none());
+        assert_eq!(conflict.path(), &home_path(".zshrc"));
+    });
+    let answers = [
+        pass(),
+        Answer::Inspect(inspect, Some(Choice::Theirs)),
+        Answer::Confirm(true),
+    ];
+    let plan = sync_plan(&w.b_ctx, answers);
     assert_eq!(
-        try_sync(&b_ctx, [pass()]).unwrap(),
-        local_conflict(".zshrc")
+        plan.resolved,
+        [kept(".zshrc", Choice::Theirs, false, Some(BACKUP))]
     );
-    assert_eq!(b.read_home(".zshrc").unwrap(), b"from b\n");
-    check();
+    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from a\n");
+    assert_eq!(w.b.read_home(BACKUP).unwrap(), b"zsh 1\n");
+    sync_confirming(&w.a_ctx);
+    agree(&w, b"from a\n");
+}
+
+#[test]
+fn an_entry_removed_here_and_changed_there_can_stay_removed() {
+    let w = removed_here_changed_there();
+    let plan = sync_plan(&w.b_ctx, resolving(".zshrc", Choice::Mine));
+    assert_eq!(plan.forget, [home_path(".zshrc")]);
+    assert_eq!(plan.resolved, [kept(".zshrc", Choice::Mine, true, None)]);
+    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"zsh 1\n");
+    assert!(w.b.state().recorded.is_empty());
+    let plan = sync_plan(&w.a_ctx, [Answer::Confirm(true)]);
+    assert_eq!(plan.forget, [home_path(".zshrc")]);
+    assert_eq!(w.a.read_home(".zshrc").unwrap(), b"from a\n");
+}
+
+#[test]
+fn an_entry_changed_here_and_removed_there() {
+    for choice in [Choice::Mine, Choice::Theirs] {
+        let w = World::new();
+        w.b.write_home(".zshrc", b"from b\n", 0o600);
+        w.remote.reject_pushes();
+        assert!(try_sync(&w.b_ctx, pass_and_confirm()).is_err());
+        w.remote.accept_pushes();
+        remove_on_remote(&w);
+        let inspect = Box::new(|conflict: &kumo::sync::Conflict| {
+            assert!(conflict.theirs.is_none());
+        });
+        let answers = [
+            pass(),
+            Answer::Inspect(inspect, Some(choice)),
+            Answer::Confirm(true),
+        ];
+        let plan = sync_plan(&w.b_ctx, answers);
+        assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from b\n");
+        assert_no_merge(&w.b);
+        let removed = choice == Choice::Theirs;
+        assert_eq!(plan.resolved, [kept(".zshrc", choice, removed, None)]);
+        match choice {
+            Choice::Theirs => assert_eq!(plan.forget, [home_path(".zshrc")]),
+            Choice::Mine => {
+                let plan = sync_confirming(&w.a_ctx);
+                assert_eq!(plan.receive, [home_path(".zshrc")]);
+                agree(&w, b"from b\n");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_different_file_on_the_first_sync_is_asked_about() {
+    for choice in [Choice::Mine, Choice::Theirs] {
+        let (remote, a, a_ctx) = started();
+        a.add(&a_ctx, ".zshrc", b"from a\n", 0o600, new_pass());
+        sync_confirming(&a_ctx);
+        let b = Machine::new("Test B");
+        let b_ctx = b.first_run(&remote);
+        b.write_home(".zshrc", b"from b\n", 0o600);
+
+        let plan = sync_plan(&b_ctx, resolving(".zshrc", choice));
+        match choice {
+            Choice::Mine => {
+                assert_eq!(plan.send, [home_path(".zshrc")]);
+                assert_eq!(b.read_home(".zshrc").unwrap(), b"from b\n");
+            }
+            Choice::Theirs => {
+                assert_eq!(plan.resolved[0].backup, Some(home_path(BACKUP)));
+                assert_eq!(b.read_home(".zshrc").unwrap(), b"from a\n");
+                assert_eq!(b.read_home(BACKUP).unwrap(), b"from b\n");
+            }
+        }
+        assert_no_merge(&b);
+    }
+}
+
+#[test]
+fn a_merge_that_cannot_be_committed_for_lack_of_an_author_is_undone() {
+    let w = World::new();
+    w.a.write_home(".zshrc", b"from a\n", 0o600);
+    sync_confirming(&w.a_ctx);
+    w.b.write("README", b"b\n");
+    w.b.run_git(&["add", "README"]);
+    w.b.run_git(&["commit", "--quiet", "-m", "Readme"]);
+    let World { b, b_ctx, .. } = w;
+    let head = b.git().head().unwrap();
+    drop(b_ctx);
+    let ctx = b.open_without_identity().unwrap();
+
+    let result = try_sync(&ctx, pass_and_confirm());
+    assert!(
+        matches!(result, Err(Error::GitIdentityMissing)),
+        "{result:?}"
+    );
+    assert_eq!(b.git().head().unwrap(), head);
+    assert_eq!(b.read_home(".zshrc").unwrap(), b"zsh 1\n");
+    assert_no_merge(&b);
+    b.assert_clean();
 }
 
 #[test]
@@ -116,14 +438,11 @@ fn a_recorded_hash_for_another_path_is_not_used() {
     state.save(&w.b_ctx.paths().state).unwrap();
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     sync_confirming(&w.a_ctx);
-    let check = expect_unchanged(&w.b, &w.remote);
 
-    assert_eq!(
-        try_sync(&w.b_ctx, [pass()]).unwrap(),
-        local_conflict(".zshrc")
-    );
-    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"zsh 1\n");
-    check();
+    let plan = sync_plan(&w.b_ctx, resolving(".zshrc", Choice::Theirs));
+    assert_eq!(plan.resolved[0].backup, Some(home_path(BACKUP)));
+    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from a\n");
+    assert_eq!(w.b.read_home(BACKUP).unwrap(), b"zsh 1\n");
 }
 
 #[test]
@@ -215,6 +534,7 @@ fn a_git_merge_conflict_is_aborted_and_keeps_the_local_commit() {
         assert_eq!(outcome, SyncOutcome::MergeConflict);
         assert_eq!(w.b.last_subject(), "Update ~/.zshrc");
         assert_eq!(w.b.git().operation_in_progress().unwrap(), None);
+        assert_no_merge(&w.b);
         w.b.assert_clean();
         assert_eq!(w.remote.branch_tip("main"), tip);
         let state = w.b.state();

@@ -14,7 +14,9 @@ use crate::fs;
 use crate::fs::home::HomePath;
 use crate::ops::add::add;
 use crate::ops::init::{first_run, name_machine};
-use crate::sync::{Ctx, Prompts, RepoStatus, Session, SyncOutcome, SyncPlan, run_sync, status};
+use crate::sync::{
+    Choice, Conflict, Ctx, Prompts, RepoStatus, Session, SyncOutcome, SyncPlan, run_sync, status,
+};
 use crate::tui::Event;
 
 /// Work for the engine.
@@ -38,6 +40,7 @@ pub(crate) enum Question {
     Passphrase { retry: bool },
     NewPassphrase,
     Confirm(SyncPlan),
+    Resolve(Conflict),
 }
 
 /// The reply to a [`Question`]. `None` or `false` cancels.
@@ -46,6 +49,7 @@ pub(crate) enum Answer {
     Passphrase(Option<SecretString>),
     NewPassphrase(Option<SecretString>),
     Confirm(bool),
+    Resolve(Option<Choice>),
 }
 
 /// What the worker tells the drawing thread.
@@ -66,7 +70,11 @@ pub(crate) struct Done {
 pub(crate) enum Outcome {
     /// The home directory has no data repository yet.
     NoDataRepo,
-    Opened,
+    /// The data repository is open. `merge_undone` when opening undid a merge an earlier run left
+    /// unfinished.
+    Opened {
+        merge_undone: bool,
+    },
     Synced(SyncOutcome),
     Added(HomePath),
     /// The user cancelled the add.
@@ -153,7 +161,9 @@ impl Worker {
                 match first_run(&self.env, self.kdf, &url, machine_name) {
                     Ok(ctx) => {
                         self.ctx = Some(ctx);
-                        Outcome::Opened
+                        Outcome::Opened {
+                            merge_undone: false,
+                        }
                     }
                     Err(e) => Outcome::Failed(e),
                 }
@@ -185,8 +195,9 @@ impl Worker {
         }
         match Ctx::open(&self.env, self.kdf) {
             Ok(ctx) => {
+                let merge_undone = ctx.merge_undone();
                 self.ctx = Some(ctx);
-                Outcome::Opened
+                Outcome::Opened { merge_undone }
             }
             Err(e) => Outcome::Failed(e),
         }
@@ -242,6 +253,13 @@ impl Prompts for ChannelPrompts {
             self.ask(Question::Confirm(plan.clone())),
             Some(Answer::Confirm(true))
         )
+    }
+
+    fn resolve(&mut self, conflict: &Conflict) -> Option<Choice> {
+        match self.ask(Question::Resolve(conflict.clone())) {
+            Some(Answer::Resolve(choice)) => choice,
+            _ => None,
+        }
     }
 }
 
@@ -361,5 +379,19 @@ mod tests {
         drop(answers);
         assert!(prompts.passphrase(false).is_none());
         assert!(!prompts.confirm(&SyncPlan::default()));
+        let conflict = Conflict {
+            kind: crate::sync::ConflictKind::Home,
+            mine: None,
+            theirs: Some(crate::sync::Version {
+                entry: crate::data::entry::Entry {
+                    path: "~/.zshrc".parse().unwrap(),
+                    permissions: "0600".parse().unwrap(),
+                    encryption: crate::data::entry::Encryption::File,
+                },
+                bytes: b"secret".to_vec(),
+            }),
+        };
+        assert!(prompts.resolve(&conflict).is_none());
+        assert!(!format!("{conflict:?}").contains("secret"));
     }
 }

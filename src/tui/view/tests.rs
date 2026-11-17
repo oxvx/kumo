@@ -7,8 +7,12 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::*;
 use crate::tui::Event;
-use crate::tui::app::{MenuItem, Note};
+use crate::tui::app::{DiffKind, DiffLine, MenuItem, Note};
+use crate::tui::theme;
 use crate::tui::worker::{Done, FromWorker, Outcome, Question};
+
+/// The theme every test draws in.
+const THEME: &Theme = &theme::DARK;
 
 /// 2023-11-14T22:13:20Z.
 const NOW: u64 = 1_700_000_000;
@@ -22,7 +26,9 @@ fn now() -> SystemTime {
 /// `app`'s live area drawn on a test terminal of exactly its size.
 fn drawn(app: &App) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(WIDTH, LIVE_ROWS)).unwrap();
-    terminal.draw(|frame| draw(frame, app, now())).unwrap();
+    terminal
+        .draw(|frame| draw(frame, app, now(), THEME))
+        .unwrap();
     terminal
 }
 
@@ -75,7 +81,10 @@ fn status(last_sync: Option<u64>, unpushed: Option<u32>) -> RepoStatus {
 fn on_menu(status: Option<RepoStatus>) -> App {
     let mut app = App::new("Mac".to_owned());
     app.start();
-    app.update(done(Outcome::Opened, status));
+    let opened = Outcome::Opened {
+        merge_undone: false,
+    };
+    app.update(done(opened, status));
     app
 }
 
@@ -120,14 +129,14 @@ fn the_menu_keys_and_status_line_are_colored() {
     let buffer = terminal.backend().buffer();
     let lines = text(buffer);
     let style = |line: usize, part| buffer[(column(&lines[line], part), cells(line))].style();
-    assert_eq!(style(2, "Sync").bg, theme::SELECTED.bg);
-    assert_ne!(style(2, "Files").bg, theme::SELECTED.bg);
-    assert_eq!(style(5, "Enter").fg, theme::KEY.fg);
-    assert_eq!(style(5, "choose").fg, theme::TEXT.fg);
-    assert_eq!(style(5, "·").fg, theme::RULE.fg);
-    assert_eq!(style(6, "Work Mac").fg, theme::VALUE.fg);
-    assert_eq!(style(6, "3 files").fg, theme::COUNT.fg);
-    assert_eq!(style(6, "2 commits").fg, theme::PENDING.fg);
+    assert_eq!(style(2, "Sync").bg, THEME.selected.bg);
+    assert_ne!(style(2, "Files").bg, THEME.selected.bg);
+    assert_eq!(style(5, "Enter").fg, THEME.key.fg);
+    assert_eq!(style(5, "choose").fg, THEME.text.fg);
+    assert_eq!(style(5, "·").fg, THEME.rule.fg);
+    assert_eq!(style(6, "Work Mac").fg, THEME.value.fg);
+    assert_eq!(style(6, "3 files").fg, THEME.count.fg);
+    assert_eq!(style(6, "2 commits").fg, THEME.pending.fg);
 }
 
 #[test]
@@ -215,7 +224,7 @@ fn busy_shows_its_label_and_stopped_shows_its_keys() {
 fn the_banner_is_cut_instead_of_wrapped() {
     let beside = notes::CLOUD_ART[0].chars().count() + 4;
     let mut terminal = inline_terminal(cells(beside + 6), 4);
-    print_notes(&mut terminal, &[Note::Banner]).unwrap();
+    print_notes(&mut terminal, &[Note::Banner], THEME).unwrap();
     let lines = text(terminal.backend().buffer());
     assert_eq!(lines[2], format!("{}A soft", " ".repeat(beside)));
     assert_eq!(lines[3], format!("{}~/.kum", " ".repeat(beside)));
@@ -224,7 +233,7 @@ fn the_banner_is_cut_instead_of_wrapped() {
 #[test]
 fn the_banner_shows_the_cloud_beside_the_name() {
     let mut terminal = inline_terminal(WIDTH, 4);
-    print_notes(&mut terminal, &[Note::Banner]).unwrap();
+    print_notes(&mut terminal, &[Note::Banner], THEME).unwrap();
     let buffer = terminal.backend().buffer();
     let lines = text(buffer);
     let text_column = notes::CLOUD_ART[0].chars().count() + 4;
@@ -240,17 +249,85 @@ fn the_banner_shows_the_cloud_beside_the_name() {
     );
     for (y, row) in (1..).zip(notes::CLOUD_ART) {
         for (x, c) in (0..).zip(row.chars()) {
-            let filled = buffer[(x, y)].style().bg == theme::CLOUD.bg;
+            let filled = buffer[(x, y)].style().bg == THEME.cloud.bg;
             assert_eq!(filled, c == '█', "cell ({x}, {y})");
         }
     }
     let x = cells(text_column);
-    assert_eq!(buffer[(x, 1)].style().fg, theme::NAME.fg);
+    assert_eq!(buffer[(x, 1)].style().fg, THEME.name.fg);
+    assert_eq!(buffer[(x, 1)].style().add_modifier, THEME.name.add_modifier);
+    assert_eq!(buffer[(x, 3)].style().fg, THEME.value.fg);
+}
+
+#[test]
+fn a_diff_note_numbers_and_colors_whole_rows() {
+    let mut terminal = inline_terminal(30, 6);
+    let line = |kind, number, text: &str| DiffLine {
+        kind,
+        number,
+        text: text.to_owned(),
+    };
+    let diff = Note::Diff(vec![
+        line(DiffKind::Remark, None, "- this Mac · + the remote"),
+        line(DiffKind::Context, Some(9), "same"),
+        line(DiffKind::Removed, Some(10), "mine"),
+        line(DiffKind::Added, Some(10), &"x".repeat(40)),
+        line(DiffKind::Gap, None, ""),
+    ]);
+    print_notes(&mut terminal, &[diff], THEME).unwrap();
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
     assert_eq!(
-        buffer[(x, 1)].style().add_modifier,
-        theme::NAME.add_modifier
+        lines[..5],
+        [
+            "  - this Mac · + the remote".to_owned(),
+            "   9   same".to_owned(),
+            "  10 - mine".to_owned(),
+            format!("  10 + {}…", "x".repeat(22)),
+            "   ⋮".to_owned(),
+        ]
     );
-    assert_eq!(buffer[(x, 3)].style().fg, theme::VALUE.fg);
+    let bg = |x: u16, row: u16| buffer[(x, row)].style().bg;
+    assert_eq!(bg(7, 2), THEME.removed.bg);
+    assert_eq!(bg(29, 2), THEME.removed.bg, "the row is filled");
+    assert_eq!(bg(29, 3), THEME.added.bg);
+    assert_ne!(bg(7, 1), THEME.added.bg);
+    let fg = |x: u16, row: u16| buffer[(x, row)].style().fg;
+    assert_eq!(fg(2, 2), THEME.removed_mark.fg);
+    assert_eq!(fg(5, 3), THEME.added_mark.fg);
+    assert_eq!(fg(7, 2), Some(ratatui::style::Color::Reset));
+}
+
+#[test]
+fn a_conflict_question_fits_the_live_area() {
+    let mut app = on_menu(None);
+    press(&mut app, KeyCode::Char('s'));
+    let entry = crate::data::entry::Entry {
+        path: "~/.zshrc".parse().unwrap(),
+        permissions: "0600".parse().unwrap(),
+        encryption: crate::data::entry::Encryption::File,
+    };
+    let version = crate::sync::Version {
+        entry,
+        bytes: b"a\n".to_vec(),
+    };
+    let conflict = crate::sync::Conflict {
+        kind: crate::sync::ConflictKind::Home,
+        mine: Some(version.clone()),
+        theirs: Some(version),
+    };
+    app.update(Event::Worker(FromWorker::Ask(Question::Resolve(conflict))));
+    let terminal = drawn(&app);
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    assert_eq!(lines[2], "Keep which version of ~/.zshrc?");
+    assert_eq!(
+        lines[4],
+        "r copies this Mac's file to <file>.kumo-mine if it has unsynced edits."
+    );
+    assert_eq!(lines[5], "m this Mac · r the remote · Esc cancel");
+    let path = column(&lines[2], "~/.zshrc");
+    assert_eq!(buffer[(path, 2)].style().fg, THEME.value.fg);
 }
 
 #[test]
@@ -265,7 +342,7 @@ fn notes_print_above_the_live_area() {
         Note::Done("Synced.".to_owned()),
         Note::Failed("first\nsecond".to_owned()),
     ];
-    print_notes(&mut terminal, &notes).unwrap();
+    print_notes(&mut terminal, &notes, THEME).unwrap();
     let lines = text(terminal.backend().buffer());
     assert_eq!(
         lines[..6],
@@ -279,10 +356,10 @@ fn notes_print_above_the_live_area() {
         ]
     );
     let buffer = terminal.backend().buffer();
-    assert_eq!(buffer[(0, 1)].style().fg, theme::BULLET.fg);
+    assert_eq!(buffer[(0, 1)].style().fg, THEME.bullet.fg);
     assert_eq!(
         buffer[(column(&lines[2], "•"), 2)].style().fg,
-        theme::VALUE.fg
+        THEME.value.fg
     );
 }
 
@@ -295,7 +372,7 @@ fn a_long_note_wraps_instead_of_being_cut() {
         Note::Detail("가나다라마바사아자차".to_owned()),
         Note::Hint("first\nsecond"),
     ];
-    print_notes(&mut terminal, &notes).unwrap();
+    print_notes(&mut terminal, &notes, THEME).unwrap();
     let lines = text(terminal.backend().buffer());
     assert_eq!(
         lines[..8],
@@ -314,11 +391,11 @@ fn a_long_note_wraps_instead_of_being_cut() {
 
 #[test]
 fn wrapping_keeps_styles_and_skips_rows_of_spaces() {
-    let line = Line::from(vec![Span::raw("  "), Span::styled("abcdef", theme::TITLE)]);
+    let line = Line::from(vec![Span::raw("  "), Span::styled("abcdef", THEME.title)]);
     let rows = notes::wrap(line, 5);
     let texts: Vec<String> = rows.iter().map(ToString::to_string).collect();
     assert_eq!(texts, ["  abc", "def"]);
-    assert_eq!(rows[1].spans[0].style, theme::TITLE);
+    assert_eq!(rows[1].spans[0].style, THEME.title);
 }
 
 #[test]

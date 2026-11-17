@@ -6,8 +6,8 @@ use kumo::state::Recorded;
 use kumo::sync::SyncOutcome;
 
 use crate::support::{
-    Answer, World, expect_unchanged, home_path, pass, pass_and_confirm, push_change,
-    sync_confirming, try_sync,
+    Answer, World, assert_no_merge, expect_unchanged, home_path, pass, pass_and_confirm,
+    push_change, sync_confirming, try_sync,
 };
 
 #[test]
@@ -199,9 +199,10 @@ fn a_home_file_changed_while_confirming_is_not_overwritten() {
     let state = w.b.state();
     assert_eq!(state.base_commit, before.base_commit);
     assert_eq!(state.recorded, before.recorded);
+    let cancel = Answer::Resolve(".zshrc", None);
     assert_eq!(
-        try_sync(&w.b_ctx, [pass()]).unwrap(),
-        SyncOutcome::LocalConflicts(vec![home_path(".zshrc")])
+        try_sync(&w.b_ctx, [pass(), cancel]).unwrap(),
+        SyncOutcome::Cancelled
     );
 }
 
@@ -251,4 +252,71 @@ fn an_operation_in_progress_or_a_detached_head_is_refused() {
     std::fs::remove_file(w.b.repo().join(".git/CHERRY_PICK_HEAD")).unwrap();
     w.b.run_git(&["checkout", "--quiet", "--detach"]);
     assert!(matches!(try_sync(&w.b_ctx, []), Err(Error::DetachedHead)));
+}
+
+/// A sent `from a`, and B started merging it over a commit of its own without finishing. The
+/// marker names `marked` when given, else nothing is written to it.
+fn unfinished_merge(w: &World, marked: Option<&str>) -> String {
+    w.a.write_home(".zshrc", b"from a\n", 0o600);
+    sync_confirming(&w.a_ctx);
+    w.b.write("README", b"b\n");
+    w.b.run_git(&["add", "README"]);
+    w.b.run_git(&["commit", "--quiet", "-m", "Readme"]);
+    w.b.run_git(&["fetch", "--quiet", "origin"]);
+    w.b.run_git(&["merge", "--quiet", "--no-commit", "--no-ff", "origin/main"]);
+    let merge_head = w.b.run_git(&["rev-parse", "MERGE_HEAD"]);
+    let path = &w.b_ctx.paths().merge_marker;
+    match marked {
+        Some("MERGE_HEAD") => std::fs::write(path, &merge_head).unwrap(),
+        Some(other) => std::fs::write(path, format!("{other}\n")).unwrap(),
+        None => {}
+    }
+    merge_head
+}
+
+#[test]
+fn a_merge_kumo_left_unfinished_is_undone_before_syncing() {
+    let w = World::new();
+    unfinished_merge(&w, Some("MERGE_HEAD"));
+    let plan = sync_confirming(&w.b_ctx);
+    assert_eq!(plan.receive, [home_path(".zshrc")]);
+    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from a\n");
+    assert_no_merge(&w.b);
+}
+
+#[test]
+fn a_merge_kumo_left_unfinished_is_undone_when_opening() {
+    let w = World::new();
+    unfinished_merge(&w, Some("MERGE_HEAD"));
+    let World { b, b_ctx, .. } = w;
+    let head = b.git().head().unwrap();
+    drop(b_ctx);
+    let ctx = b.reopen().unwrap();
+    assert!(ctx.merge_undone());
+    assert_eq!(b.git().head().unwrap(), head);
+    assert_no_merge(&b);
+    b.assert_clean();
+}
+
+#[test]
+fn a_merge_without_kumos_marker_is_left_to_the_user() {
+    for marked in [None, Some("0".repeat(40))] {
+        let w = World::new();
+        let merge_head = unfinished_merge(&w, marked.as_deref());
+        assert!(matches!(
+            try_sync(&w.b_ctx, []),
+            Err(Error::OperationInProgress("merge"))
+        ));
+        assert_eq!(w.b.run_git(&["rev-parse", "MERGE_HEAD"]), merge_head);
+        assert!(!w.b_ctx.paths().merge_marker.exists());
+    }
+}
+
+#[test]
+fn a_marker_without_a_merge_is_removed() {
+    let w = World::new();
+    let marker = &w.b_ctx.paths().merge_marker;
+    std::fs::write(marker, "x\n").unwrap();
+    assert_eq!(try_sync(&w.b_ctx, []).unwrap(), SyncOutcome::UpToDate);
+    assert!(!marker.exists());
 }

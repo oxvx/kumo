@@ -11,7 +11,7 @@ use crate::fs::atomic;
 use crate::fs::home::HomePath;
 use crate::git::{CommitId, Git};
 use crate::state::State;
-use crate::sync::Ctx;
+use crate::sync::{Ctx, merge};
 use crate::{Error, Result};
 
 /// Temporary files of atomic writes that a killed run can leave at the top of the work tree.
@@ -74,14 +74,13 @@ pub struct RepoWrite<'a> {
 }
 
 impl<'a> RepoWrite<'a> {
-    /// Refuses a git operation in progress and a detached `HEAD`, then unstages everything and
-    /// makes kumo's paths match `HEAD`. Untracked and ignored files under them, and temporary files
-    /// of atomic writes at the top of the work tree, are deleted.
+    /// Undoes a merge an earlier run left unfinished, refuses any other git operation in progress
+    /// and a detached `HEAD`, then unstages everything and makes kumo's paths match `HEAD`.
+    /// Untracked and ignored files under them, and temporary files of atomic writes at the top of
+    /// the work tree, are deleted.
     pub fn begin(ctx: &'a Ctx) -> Result<Self> {
         let git = ctx.git();
-        if let Some(operation) = git.operation_in_progress()? {
-            return Err(Error::OperationInProgress(operation));
-        }
+        merge::recover(git, &ctx.paths().merge_marker)?;
         git.branch()?;
         git.restore_to_head(&KUMO_PATHS, &[TEMP_FILE_PATHSPEC])?;
         let parent = git.head()?;
