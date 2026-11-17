@@ -579,6 +579,10 @@ impl Git {
     }
 }
 
+/// The ssh that git runs. It fails instead of asking on the terminal for a key passphrase or a
+/// host key confirmation.
+const SSH_COMMAND: &str = "ssh -o BatchMode=yes";
+
 /// A git command with the fixed environment and configuration, before its arguments.
 fn base_command(git_env: &[(OsString, OsString)]) -> Command {
     let mut cmd = Command::new("git");
@@ -586,6 +590,7 @@ fn base_command(git_env: &[(OsString, OsString)]) -> Command {
         cmd.env_remove(var);
     }
     cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_SSH_COMMAND", SSH_COMMAND)
         .envs(git_env.iter().map(|(key, value)| (key, value)))
         .args(FIXED_CONFIG)
         .stdin(Stdio::null());
@@ -687,7 +692,11 @@ mod tests {
         for var in removed.filter(|&&v| v != "GIT_CONFIG_COUNT") {
             assert!(envs.contains(&((*var).to_owned(), None)), "{var}");
         }
-        for set in [("GIT_CONFIG_COUNT", "2"), ("GIT_TERMINAL_PROMPT", "0")] {
+        for set in [
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_SSH_COMMAND", "ssh -o BatchMode=yes"),
+        ] {
             assert!(
                 envs.contains(&(set.0.to_owned(), Some(set.1.to_owned()))),
                 "{set:?}"
