@@ -141,10 +141,7 @@ impl PendingDir {
             .mode(0o700)
             .create(&path)
             .map_err(Error::io("create directory", &path))?;
-        let dir = Self { path, kept: false };
-        std::fs::set_permissions(&dir.path, std::fs::Permissions::from_mode(0o700))
-            .map_err(Error::io("set permissions on", &dir.path))?;
-        Ok(dir)
+        Ok(Self { path, kept: false })
     }
 
     pub fn path(&self) -> &Path {

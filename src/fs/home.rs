@@ -203,9 +203,10 @@ pub fn write_home_file(
     atomic::write(&path.expand(home), bytes, permissions)
 }
 
-/// Checks that writing `path` would not write inside `data_repo`: the file it finally names, or
-/// when that does not exist yet, its nearest existing directory, must be outside `data_repo`. A
-/// `..` in the missing part after that directory is refused.
+/// Checks that writing `path` would not write inside `data_repo`.
+///
+/// The file `path` finally names, or when that does not exist yet, its nearest existing directory,
+/// must be outside `data_repo`. A `..` in the missing part after that directory is refused.
 pub fn check_write_target(path: &HomePath, home: &Path, data_repo: &Path) -> Result<()> {
     let refuse = |reason| Error::InvalidHomePath {
         path: path.to_string(),

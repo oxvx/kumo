@@ -8,8 +8,8 @@ use crate::fs::{create_private_dir, parent};
 use crate::{Error, Result};
 
 /// Holds the lock until dropped. The lock file itself is never deleted.
-#[must_use = "the lock is released as soon as this value is dropped"]
 #[derive(Debug)]
+#[must_use = "the lock is released as soon as this value is dropped"]
 pub struct Lock {
     _file: File,
 }

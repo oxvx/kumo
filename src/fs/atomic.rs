@@ -15,36 +15,36 @@ pub(crate) const TEMP_SUFFIX: &str = ".tmp";
 /// Most symlinks followed from `path` before giving up.
 const MAX_SYMLINK_HOPS: usize = 32;
 
-/// Replaces the file at `path` with `contents` and mode `permissions`. Readers see either the old
+/// Replaces the file at `path` with `bytes` and mode `permissions`. Readers see either the old
 /// file or the new one.
 ///
 /// When `path` is a symlink, even a broken one, the file it finally points to is replaced and the
 /// links are kept. Missing directories above that file are created with mode 0700. The new file is
-/// a new inode, so hard links to the old file keep the old contents. When syncing the directory
-/// fails after the replacement, the error is returned but the new contents are already in place.
-pub fn write(path: &Path, contents: &[u8], permissions: Permissions) -> Result<()> {
+/// a new inode, so hard links to the old file keep the old bytes. When syncing the directory fails
+/// after the replacement, the error is returned but the new bytes are already in place.
+pub fn write(path: &Path, bytes: &[u8], permissions: Permissions) -> Result<()> {
     let target = resolve_target(path)?;
     let dir = parent(&target);
     create_private_dir_all(dir)?;
-    TempFile::create(dir)?.write_and_replace(contents, permissions, &target)
+    TempFile::create(dir)?.write_and_replace(bytes, permissions, &target)
 }
 
 /// [`write()`] with mode 0600, following symlinks, except that a missing directory above `path` is
 /// an [`Error::Io`] instead of being created.
-pub fn write_private_following_links(path: &Path, contents: &[u8]) -> Result<()> {
+pub fn write_private_following_links(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = parent(path);
     if !dir.is_dir() {
         return Err(Error::io("find directory", dir)(ErrorKind::NotFound.into()));
     }
-    write(path, contents, Permissions::PRIVATE)
+    write(path, bytes, Permissions::PRIVATE)
 }
 
-/// Replaces the file at `path` with `contents` and mode 0600 without following symlinks.
+/// Replaces the file at `path` with `bytes` and mode 0600 without following symlinks.
 ///
 /// A symlink at `path` is itself replaced, and the directory above `path` must be a real
 /// directory. When that directory is missing it is created with mode 0700, but its own parent must
 /// exist.
-pub fn write_private_replacing_links(path: &Path, contents: &[u8]) -> Result<()> {
+pub fn write_private_replacing_links(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = parent(path);
     match std::fs::symlink_metadata(dir) {
         Ok(metadata) if metadata.is_dir() => {}
@@ -56,7 +56,7 @@ pub fn write_private_replacing_links(path: &Path, contents: &[u8]) -> Result<()>
         Err(e) if e.kind() == ErrorKind::NotFound => create_private_dir(dir)?,
         Err(e) => return Err(Error::io("inspect", dir)(e)),
     }
-    TempFile::create(dir)?.write_and_replace(contents, Permissions::PRIVATE, path)
+    TempFile::create(dir)?.write_and_replace(bytes, Permissions::PRIVATE, path)
 }
 
 /// Follows symlinks from `path` to the file to write. The result may not exist yet.
@@ -90,7 +90,7 @@ struct TempFile {
 }
 
 impl TempFile {
-    /// Creates `.kumo-<16 hex>.tmp` in `dir` with mode 0600.
+    /// Creates a file in `dir` named as [`TEMP_PREFIX`] describes, with mode 0600.
     fn create(dir: &Path) -> Result<Self> {
         let random = getrandom::u64().map_err(Error::Random)?;
         let path = dir.join(format!("{TEMP_PREFIX}{random:016x}{TEMP_SUFFIX}"));
@@ -107,15 +107,15 @@ impl TempFile {
         })
     }
 
-    /// Writes `contents`, sets the final mode and renames the file to `target`.
+    /// Writes `bytes`, sets the final mode and renames the file to `target`.
     fn write_and_replace(
         mut self,
-        contents: &[u8],
+        bytes: &[u8],
         permissions: Permissions,
         target: &Path,
     ) -> Result<()> {
         self.file
-            .write_all(contents)
+            .write_all(bytes)
             .map_err(Error::io("write", &self.path))?;
         self.file
             .set_permissions(permissions.to_std())
