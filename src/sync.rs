@@ -88,12 +88,17 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    /// Locks the data repository in the home directory of `env`, reads this machine's name and
-    /// parses the local `kumo.toml`, which must be in a format this build reads. `kdf` is used only
-    /// to create a new data key. [`Error::Locked`] while another run holds the lock.
+    /// Locks the data repository in the home directory of `env`, refuses a git operation in
+    /// progress there, reads this machine's name and parses the local `kumo.toml`, which must be in
+    /// a format this build reads, in that order. `kdf` is used only to create a new data key.
+    /// [`Error::Locked`] while another run holds the lock.
     pub fn open(env: &Env, kdf: KdfParams) -> Result<Self> {
         let paths = env.paths();
         let lock = Lock::acquire(&paths.lock)?;
+        let git = Git::new(&paths.data_repo, &env.git_env);
+        if let Some(operation) = git.operation_in_progress()? {
+            return Err(Error::OperationInProgress(operation));
+        }
         let machine_name = Config::load(&paths.config)?
             .ok_or(Error::MachineNotSet)?
             .machine;

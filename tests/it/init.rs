@@ -252,3 +252,18 @@ fn open_needs_a_machine_name_and_a_supported_format() {
     std::fs::remove_file(&paths.config).unwrap();
     assert!(matches!(a.reopen(), Err(Error::MachineNotSet)));
 }
+
+#[test]
+fn open_refuses_a_git_operation_before_the_config_and_the_format() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let paths = a.first_run(&remote).paths().clone();
+    let head = a.git().head().unwrap().unwrap();
+    std::fs::write(a.repo().join(".git/CHERRY_PICK_HEAD"), format!("{head}\n")).unwrap();
+    std::fs::write(a.repo().join("kumo.toml"), "format = 99\n").unwrap();
+    std::fs::remove_file(&paths.config).unwrap();
+    assert!(matches!(
+        a.reopen(),
+        Err(Error::OperationInProgress("cherry-pick"))
+    ));
+}
