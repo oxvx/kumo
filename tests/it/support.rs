@@ -15,7 +15,7 @@ use kumo::env::{Clock, Env};
 use kumo::fs::home::HomePath;
 use kumo::git::{CommitId, Git};
 use kumo::ops::add::add;
-use kumo::ops::init::first_run;
+use kumo::ops::init::{first_run, name_machine};
 use kumo::state::State;
 use kumo::sync::{Ctx, Prompts, Session, SyncOutcome, SyncPlan, run_sync};
 use tempfile::TempDir;
@@ -359,6 +359,20 @@ pub fn started() -> (Remote, Machine, Ctx) {
     (remote, a, ctx)
 }
 
+/// Runs `take_lock` again while it fails with [`kumo::Error::Locked`], for up to two seconds. A
+/// git child process of another test can hold a just-released lock briefly.
+fn retry_locked<T>(mut take_lock: impl FnMut() -> kumo::Result<T>) -> kumo::Result<T> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match take_lock() {
+            Err(kumo::Error::Locked { .. }) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// One machine: its own HOME, a fixed clock and an isolated git environment.
 pub struct Machine {
     home: TempDir,
@@ -432,18 +446,14 @@ impl Machine {
             .count()
     }
 
-    /// [`Ctx::open`] on this machine. A lock that another test's git child process briefly
-    /// inherited is waited for, up to two seconds.
+    /// [`Ctx::open`] on this machine, waiting for the lock as [`retry_locked`] does.
     pub fn reopen(&self) -> kumo::Result<Ctx> {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match Ctx::open(&self.env, test_kdf()) {
-                Err(kumo::Error::Locked { .. }) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                result => return result,
-            }
-        }
+        retry_locked(|| Ctx::open(&self.env, test_kdf()))
+    }
+
+    /// [`name_machine`] on this machine, waiting for the lock as [`retry_locked`] does.
+    pub fn rename(&self, machine_name: &str) -> kumo::Result<()> {
+        retry_locked(|| name_machine(&self.env, machine_name.parse()?))
     }
 
     pub fn home(&self) -> &Path {

@@ -1,4 +1,5 @@
-//! First run: clone the data repository, initializing it when the remote is empty.
+//! First run: clone the data repository, initializing it when the remote is empty, and name this
+//! machine.
 
 use std::path::Path;
 
@@ -57,6 +58,17 @@ pub fn first_run(env: &Env, kdf: KdfParams, url: &str, machine_name: MachineName
     ensure_absent(&paths.data_repo)?;
     pending.rename_to(&paths.data_repo)?;
     Ok(Ctx::new(env.clone(), kdf, machine_name, lock))
+}
+
+/// Saves `machine_name` as the name of this machine in the existing data repository of `env`,
+/// holding its lock while writing.
+pub fn name_machine(env: &Env, machine_name: MachineName) -> Result<()> {
+    let paths = env.paths();
+    let _lock = Lock::acquire(&paths.lock)?;
+    Config {
+        machine: machine_name,
+    }
+    .save(&paths.config)
 }
 
 /// Commits `kumo.toml` and `.gitattributes` to an empty clone and returns a state whose base is

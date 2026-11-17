@@ -2,6 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use kumo::Error;
 use kumo::config::Config;
+use kumo::ops::init::name_machine;
 use kumo::state::State;
 use kumo::sync::Ctx;
 
@@ -251,6 +252,15 @@ fn open_needs_a_machine_name_and_a_supported_format() {
 
     std::fs::remove_file(&paths.config).unwrap();
     assert!(matches!(a.reopen(), Err(Error::MachineNotSet)));
+    a.rename("Renamed").unwrap();
+    let ctx = a.reopen().unwrap();
+    assert_eq!(ctx.machine_name().as_str(), "Renamed");
+    assert!(matches!(
+        name_machine(&a.env, "Other".parse().unwrap()),
+        Err(Error::Locked { .. })
+    ));
+    drop(ctx);
+    assert_eq!(a.reopen().unwrap().machine_name().as_str(), "Renamed");
 }
 
 #[test]
