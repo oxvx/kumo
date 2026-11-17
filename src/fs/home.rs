@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::fs::OpenOptions;
-use std::io::{ErrorKind, Read as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
@@ -227,6 +227,47 @@ pub fn check_write_target(path: &HomePath, home: &Path, data_repo: &Path) -> Res
     Ok(())
 }
 
+/// Where the content of the home file `path` is saved before a sync replaces it: `<path>.kumo-mine`.
+pub fn backup_path(path: &HomePath) -> Result<HomePath> {
+    format!("{path}.kumo-mine").parse()
+}
+
+/// Checks that `backup` can be created: [`check_write_target`] passes and nothing, not even a
+/// symlink, is there. [`Error::BackupExists`] when something is.
+pub fn check_backup_target(backup: &HomePath, home: &Path, data_repo: &Path) -> Result<()> {
+    check_write_target(backup, home, data_repo)?;
+    if crate::fs::exists_no_follow(&backup.expand(home))? {
+        return Err(Error::BackupExists {
+            path: backup.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Creates `backup` with `bytes` and mode 0600, never replacing anything already there.
+/// [`Error::BackupExists`] when something, a symlink included, is there. A file that cannot be
+/// written completely is removed.
+pub fn create_backup(backup: &HomePath, home: &Path, data_repo: &Path, bytes: &[u8]) -> Result<()> {
+    check_write_target(backup, home, data_repo)?;
+    let path = backup.expand(home);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| match e.kind() {
+            ErrorKind::AlreadyExists => Error::BackupExists {
+                path: backup.to_string(),
+            },
+            _ => Error::io("create", &path)(e),
+        })?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        let _ = std::fs::remove_file(&path);
+        return Err(Error::io("write", &path)(e));
+    }
+    Ok(())
+}
+
 /// [`read_home_file`], except that a missing file is `None`.
 pub fn read_home_file_if_present(
     path: &HomePath,
@@ -319,6 +360,36 @@ mod tests {
                 .mode()
                 & 0o777
         }
+    }
+
+    #[test]
+    fn a_backup_is_private_and_never_replaces_anything() {
+        let home = Home::new();
+        let repo = home.path().join(DATA_REPO_NAME);
+        let backup = backup_path(&"~/d/.zshrc".parse().unwrap()).unwrap();
+        assert_eq!(backup.as_str(), "~/d/.zshrc.kumo-mine");
+        home.write("d/.zshrc", b"x", 0o644);
+
+        check_backup_target(&backup, home.path(), &repo).unwrap();
+        create_backup(&backup, home.path(), &repo, b"mine\n").unwrap();
+        assert_eq!(home.read("d/.zshrc.kumo-mine").unwrap().bytes, b"mine\n");
+        assert_eq!(home.mode("d/.zshrc.kumo-mine"), 0o600);
+
+        let exists = |result: Result<()>| matches!(result, Err(Error::BackupExists { path }) if path == backup.as_str());
+        assert!(exists(check_backup_target(&backup, home.path(), &repo)));
+        assert!(exists(create_backup(
+            &backup,
+            home.path(),
+            &repo,
+            b"again\n"
+        )));
+        assert_eq!(home.read("d/.zshrc.kumo-mine").unwrap().bytes, b"mine\n");
+
+        std::fs::remove_file(home.path().join("d/.zshrc.kumo-mine")).unwrap();
+        home.link("d/.zshrc.kumo-mine", "missing");
+        assert!(exists(check_backup_target(&backup, home.path(), &repo)));
+        assert!(exists(create_backup(&backup, home.path(), &repo, b"x")));
+        assert!(!home.path().join("d/missing").exists());
     }
 
     #[test]

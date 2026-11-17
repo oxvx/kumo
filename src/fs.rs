@@ -105,6 +105,15 @@ pub fn exists_no_follow(path: &Path) -> Result<bool> {
     }
 }
 
+/// Removes the file at `path` unless nothing is there.
+pub fn remove_file_if_present(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Error::io("remove", path)(e)),
+    }
+}
+
 /// Reads a whole file. `None` when it does not exist.
 pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
     match std::fs::read(path) {
