@@ -3,23 +3,29 @@
 //! and keeps the [`Note`]s it prints above the live area.
 
 mod diff;
+mod files;
 mod report;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 pub(crate) use diff::{DiffKind, DiffLine};
+pub(crate) use files::{FileList, Item, LIST_ROWS, Line, window};
 pub(crate) use report::Report;
 
 use crate::Error;
 use crate::config::MachineName;
 use crate::fs::home::HomePath;
 use crate::git::parse::redact_urls;
+use crate::ops::files::{FileState, Refusal};
 use crate::sync::{Choice, RepoStatus, SyncOutcome, SyncPlan};
 use crate::tui::Event;
 use crate::tui::input::{Edit, SecretInput, TextInput};
 use crate::tui::worker::{Answer, Done, FromWorker, Job, Outcome, Question};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The question asked before applying the marked files.
+pub(crate) const APPLY_QUESTION: &str = "Apply these changes?";
 
 /// What the event loop does after an event.
 #[derive(Debug)]
@@ -50,6 +56,8 @@ pub(crate) enum Note {
     Detail(String),
     Hint(&'static str),
     Info(String),
+    /// Something the user should know before agreeing, such as secrets in a file not encrypted.
+    Warning(String),
     /// How the two versions of a conflicting file differ.
     Diff(Vec<DiffLine>),
 }
@@ -70,7 +78,13 @@ enum Task {
     FirstRun(FirstRunForm),
     NameMachine,
     Sync,
-    Add,
+    /// Lists the files; `focus` is a path typed in, to point the cursor at.
+    ListFiles {
+        focus: Option<HomePath>,
+    },
+    /// Applies the marked files of the list, which comes back when the user cancels or the apply
+    /// fails.
+    ApplyFiles(Box<FileList>),
 }
 
 impl Task {
@@ -80,7 +94,8 @@ impl Task {
             Self::FirstRun(_) => "Cloning the remote…",
             Self::NameMachine => "Saving the machine name…",
             Self::Sync => "Syncing…",
-            Self::Add => "Adding the file…",
+            Self::ListFiles { .. } => "Reading your files…",
+            Self::ApplyFiles(_) => "Applying the changes…",
         }
     }
 }
@@ -106,7 +121,7 @@ impl MenuItem {
     pub(crate) fn description(self) -> &'static str {
         match self {
             Self::Sync => "Send and receive files with your other Macs",
-            Self::Files => "Add a file from your home directory",
+            Self::Files => "Choose the files kumo syncs",
             Self::Quit => "Leave kumo",
         }
     }
@@ -187,11 +202,10 @@ pub(crate) enum Screen {
     FirstRun(FirstRunForm),
     NameMachine(TextInput),
     Menu(MenuItem),
-    /// Asks for a path to add. `started` is true once the "Add a file" heading is noted.
-    Files {
-        input: TextInput,
-        started: bool,
-    },
+    /// The files to mark. Keys are ignored while a typed path is being looked up.
+    Files(Box<FileList>),
+    /// Asks whether to apply the marked files.
+    ConfirmFiles(Box<FileList>),
     /// Opening the data repository failed. `r` tries again.
     Stopped,
 }
@@ -226,6 +240,11 @@ impl App {
 
     pub(crate) fn status(&self) -> Option<&RepoStatus> {
         self.status.as_ref()
+    }
+
+    /// The label of the worker's job while one runs.
+    pub(crate) fn working(&self) -> Option<&'static str> {
+        self.task.as_ref().map(Task::label)
     }
 
     /// The notes added since the last call, oldest first.
@@ -394,6 +413,7 @@ impl App {
             self.status = done.status;
         }
         let task = self.task.take()?;
+        let mut next = None;
         self.screen = match (task, done.outcome) {
             (Task::Open | Task::NameMachine, Outcome::NoDataRepo) => {
                 self.note(Note::Heading("Set up kumo on this machine"));
@@ -434,8 +454,7 @@ impl App {
                 self.note_report(Report::from_error(&e));
                 Screen::FirstRun(form)
             }
-            (Task::Sync, Outcome::Synced(SyncOutcome::Cancelled))
-            | (Task::Add, Outcome::Cancelled) => {
+            (Task::Sync, Outcome::Synced(SyncOutcome::Cancelled)) => {
                 self.note(Note::Info(report::CANCELLED.to_owned()));
                 Screen::Menu(MenuItem::Sync)
             }
@@ -443,17 +462,75 @@ impl App {
                 self.note_report(Report::from_sync(&outcome));
                 Screen::Menu(MenuItem::Sync)
             }
-            (Task::Add, Outcome::Added(path)) => {
-                self.note_report(Report::added(&path));
-                Screen::Menu(MenuItem::Sync)
-            }
-            (Task::Sync | Task::Add, Outcome::Failed(e)) => {
+            (Task::Sync, Outcome::Failed(e)) => {
                 self.note_report(Report::from_error(&e));
                 Screen::Menu(MenuItem::Sync)
             }
+            (task @ (Task::ListFiles { .. } | Task::ApplyFiles(_)), outcome) => {
+                let (screen, job) = self.on_files_done(task, outcome);
+                next = job;
+                screen
+            }
             (task, outcome) => unreachable!("{task:?} cannot end with {outcome:?}"),
         };
-        self.quitting.then_some(Effect::Quit)
+        if self.quitting {
+            Some(Effect::Quit)
+        } else {
+            next.map(Effect::Run)
+        }
+    }
+
+    /// The screen after listing or applying the files, and the job to run next: a failed apply
+    /// lists the files again, unless kumo is quitting.
+    fn on_files_done(&mut self, task: Task, outcome: Outcome) -> (Screen, Option<Job>) {
+        match (task, outcome) {
+            (Task::ListFiles { focus }, Outcome::Files(rows)) => {
+                let mut list = match std::mem::replace(&mut self.screen, Screen::Busy("")) {
+                    Screen::Files(mut list) => {
+                        list.refresh(rows);
+                        list
+                    }
+                    _ => Box::new(FileList::new(rows)),
+                };
+                if let Some(path) = focus {
+                    self.focus(&mut list, &path);
+                }
+                (Screen::Files(list), None)
+            }
+            (Task::ListFiles { focus }, Outcome::Failed(e)) => {
+                let screen = if let Screen::Files(mut list) =
+                    std::mem::replace(&mut self.screen, Screen::Busy(""))
+                {
+                    if let Some(path) = &focus {
+                        list.extra.retain(|extra| extra != path);
+                    }
+                    Screen::Files(list)
+                } else {
+                    self.note(Note::Heading("Files"));
+                    Screen::Menu(MenuItem::Files)
+                };
+                self.note_report(Report::from_error(&e));
+                (screen, None)
+            }
+            (Task::ApplyFiles(list), Outcome::Cancelled) => {
+                self.note(Note::Info(report::CANCELLED.to_owned()));
+                (Screen::Files(list), None)
+            }
+            (Task::ApplyFiles(_), Outcome::FilesApplied(applied)) => {
+                self.note_report(Report::applied(&applied));
+                (Screen::Menu(MenuItem::Sync), None)
+            }
+            (Task::ApplyFiles(list), Outcome::Failed(e)) => {
+                self.note_report(Report::from_error(&e));
+                if self.quitting {
+                    return (Screen::Files(list), None);
+                }
+                let job = Job::ListFiles(list.extra.clone());
+                self.task = Some(Task::ListFiles { focus: None });
+                (Screen::Files(list), Some(job))
+            }
+            (task, outcome) => unreachable!("{task:?} cannot end with {outcome:?}"),
+        }
     }
 
     fn on_key(&mut self, key: KeyEvent) -> Option<Effect> {
@@ -467,7 +544,8 @@ impl App {
             Screen::FirstRun(form) => self.on_first_run_key(form, key),
             Screen::NameMachine(input) => self.on_name_key(input, key),
             Screen::Menu(item) => self.on_menu_key(item, key),
-            Screen::Files { input, started } => self.on_files_key(input, started, key),
+            Screen::Files(list) => self.on_files_key(list, key),
+            Screen::ConfirmFiles(list) => self.on_confirm_files_key(list, key),
             Screen::Stopped => match key.code {
                 KeyCode::Char('r') => self.begin(Task::Open, Job::Open),
                 KeyCode::Char('q') | KeyCode::Esc => (Screen::Stopped, Some(Effect::Quit)),
@@ -498,42 +576,170 @@ impl App {
                 self.begin(Task::Sync, Job::Sync)
             }
             MenuItem::Files => {
-                let input = TextInput::new("~/");
-                let screen = Screen::Files {
-                    input,
-                    started: false,
-                };
-                (screen, None)
+                self.begin(Task::ListFiles { focus: None }, Job::ListFiles(Vec::new()))
             }
             MenuItem::Quit => (Screen::Menu(chosen), Some(Effect::Quit)),
         }
     }
 
-    /// Esc goes back to the menu. Enter notes the "Add a file" heading unless `started`; a valid
-    /// path is noted and starts adding it, and a refused one notes why and keeps asking.
-    fn on_files_key(
-        &mut self,
-        mut input: TextInput,
-        mut started: bool,
-        key: KeyEvent,
-    ) -> (Screen, Option<Effect>) {
-        if key.code == KeyCode::Esc {
-            return (Screen::Menu(MenuItem::Files), None);
+    /// Moves, marks and applies on the list, or edits the custom path field while it is open. A
+    /// typed path already in the list gets the cursor; another one is looked up first. Keys are
+    /// ignored while a typed path is being looked up.
+    fn on_files_key(&mut self, mut list: Box<FileList>, key: KeyEvent) -> (Screen, Option<Effect>) {
+        if self.task.is_some() {
+            return (Screen::Files(list), None);
         }
-        if input.handle(key) == Edit::Submit {
-            if !started {
-                self.note(Note::Heading("Add a file"));
-                started = true;
+        if let Some(mut field) = list.field.take() {
+            if key.code == KeyCode::Esc {
+                return (Screen::Files(list), None);
             }
-            match input.text().parse::<HomePath>() {
+            if field.handle(key) != Edit::Submit {
+                list.field = Some(field);
+                return (Screen::Files(list), None);
+            }
+            self.start_files(&mut list);
+            match field.text().parse::<HomePath>() {
                 Ok(path) => {
                     self.note(Note::entered("Path", path.to_string()));
-                    return self.begin(Task::Add, Job::Add(path));
+                    if list.position(&path).is_some() {
+                        self.focus(&mut list, &path);
+                    } else {
+                        list.extra.push(path.clone());
+                        let job = Job::ListFiles(list.extra.clone());
+                        self.task = Some(Task::ListFiles { focus: Some(path) });
+                        return (Screen::Files(list), Some(Effect::Run(job)));
+                    }
                 }
-                Err(e) => self.note_report(Report::from_error(&e)),
+                Err(e) => {
+                    self.note_report(Report::from_error(&e));
+                    list.field = Some(field);
+                }
+            }
+            return (Screen::Files(list), None);
+        }
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => list.move_by(false),
+            KeyCode::Down | KeyCode::Char('j') => list.move_by(true),
+            KeyCode::Home | KeyCode::Char('g') => list.move_to_end(false),
+            KeyCode::End | KeyCode::Char('G') => list.move_to_end(true),
+            KeyCode::Char(' ') | KeyCode::Enter if list.on_custom() => {
+                list.field = Some(TextInput::new("~/"));
+            }
+            KeyCode::Char(' ') => list.toggle_mark(),
+            KeyCode::Char('e') => list.toggle_plain(),
+            KeyCode::Enter if list.any_marked() => {
+                self.note_changes(&mut list);
+                return (Screen::ConfirmFiles(list), None);
+            }
+            KeyCode::Esc => return (Screen::Menu(MenuItem::Files), None),
+            _ => {}
+        }
+        (Screen::Files(list), None)
+    }
+
+    fn on_confirm_files_key(
+        &mut self,
+        list: Box<FileList>,
+        key: KeyEvent,
+    ) -> (Screen, Option<Effect>) {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Enter => {
+                self.note(Note::entered(APPLY_QUESTION, "yes"));
+                let job = Job::ApplyFiles(list.changes());
+                self.begin(Task::ApplyFiles(list), job)
+            }
+            KeyCode::Char('n') | KeyCode::Esc => {
+                self.note(Note::entered(APPLY_QUESTION, "no"));
+                (Screen::Files(list), None)
+            }
+            _ => (Screen::ConfirmFiles(list), None),
+        }
+    }
+
+    /// Notes the "Files" heading the first time `list` notes anything.
+    fn start_files(&mut self, list: &mut FileList) {
+        if !list.started {
+            self.note(Note::Heading("Files"));
+            list.started = true;
+        }
+    }
+
+    /// Points the cursor at the item at `path` and marks it when it can be added, noting what was
+    /// found. A path that cannot be added is no longer looked up.
+    fn focus(&mut self, list: &mut FileList, path: &HomePath) {
+        let Some(at) = list.position(path) else {
+            return;
+        };
+        list.point_at(at);
+        let item = &mut list.items[at];
+        let shown = item.row.path.clone();
+        let refused = match &item.row.state {
+            FileState::Addable { .. } => {
+                item.marked = true;
+                self.note(Note::Info(format!("Marked {shown} to add.")));
+                return;
+            }
+            FileState::Tracked { .. } => {
+                self.note(Note::Info(format!("{shown} is already tracked.")));
+                return;
+            }
+            FileState::Missing => format!("{shown} does not exist."),
+            FileState::SameFileAs(other) => {
+                format!("{shown} is the same file as {other}, which is already tracked.")
+            }
+            FileState::Unreadable(Refusal::NotAFile) => format!("{shown} is not a regular file."),
+            FileState::Unreadable(Refusal::TooLarge { limit }) => {
+                format!("{shown} is larger than {} MiB.", limit / (1024 * 1024))
+            }
+            FileState::Unreadable(Refusal::InDataRepository) => {
+                format!("{shown} points into ~/.kumo.")
+            }
+            FileState::Unreadable(Refusal::Other(message)) => {
+                format!("{shown} cannot be read: {message}.")
+            }
+        };
+        self.note(Note::Failed(refused));
+        list.extra.retain(|extra| extra != path);
+    }
+
+    /// The counts of the marked files, a line for each, a warning for each file added without
+    /// encryption that looks like it holds secrets, and hints.
+    fn note_changes(&mut self, list: &mut FileList) {
+        self.start_files(list);
+        let adding = list.items.iter().filter(|item| item.adding()).count();
+        let untracking = list.items.iter().filter(|item| item.untracking()).count();
+        let counts: Vec<String> = [(adding, "add"), (untracking, "stop tracking")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, kind)| format!("{n} {kind}"))
+            .collect();
+        self.note(Note::Info(counts.join(" · ")));
+        for item in &list.items {
+            let path = &item.row.path;
+            if item.untracking() {
+                self.note(Note::Detail(format!("{:<14}{path}", "stop tracking")));
+            } else if item.adding() {
+                let plain = if item.plain { ", not encrypted" } else { "" };
+                self.note(Note::Detail(format!("{:<14}{path}{plain}", "add")));
             }
         }
-        (Screen::Files { input, started }, None)
+        let mut warned = false;
+        for item in list.items.iter().filter(|item| item.adding() && item.plain) {
+            if let FileState::Addable { warning } = &item.row.state {
+                for text in report::secrets(&item.row.path, warning) {
+                    self.note(Note::Warning(text));
+                    warned = true;
+                }
+            }
+        }
+        if untracking > 0 {
+            self.note(Note::Hint(
+                "Files you stop tracking stay in your home directory.",
+            ));
+        }
+        if warned {
+            self.note(Note::Hint("To encrypt a file, answer n and press e on it."));
+        }
     }
 
     fn on_first_run_key(

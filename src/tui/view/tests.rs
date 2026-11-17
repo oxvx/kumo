@@ -6,10 +6,13 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::*;
+use crate::data::entry::Encryption;
+use crate::ops::files::{FileState, Group, Refusal};
 use crate::tui::Event;
 use crate::tui::app::{DiffKind, DiffLine, MenuItem, Note};
+use crate::tui::testing::{addable, done, file_row, file_rows, listing, on_menu};
 use crate::tui::theme;
-use crate::tui::worker::{Done, FromWorker, Outcome, Question};
+use crate::tui::worker::{FromWorker, Outcome, Question};
 
 /// The theme every test draws in.
 const THEME: &Theme = &theme::DARK;
@@ -32,8 +35,8 @@ fn drawn(app: &App) -> Terminal<TestBackend> {
     terminal
 }
 
-/// An inline test terminal `width` cells wide, with the live area at the bottom and `extra_rows`
-/// rows above it.
+/// An inline test terminal `width` cells wide and `extra_rows` rows taller than the live area, which
+/// starts on its top row.
 fn inline_terminal(width: u16, extra_rows: u16) -> Terminal<TestBackend> {
     let options = TerminalOptions {
         viewport: Viewport::Inline(LIVE_ROWS),
@@ -65,10 +68,6 @@ fn shows(lines: &[String], text: &str) -> bool {
     lines.iter().any(|line| line.contains(text))
 }
 
-fn done(outcome: Outcome, status: Option<RepoStatus>) -> Event {
-    Event::Worker(FromWorker::Done(Done { outcome, status }))
-}
-
 fn status(last_sync: Option<u64>, unpushed: Option<u32>) -> RepoStatus {
     RepoStatus {
         machine_name: "Work Mac".parse().unwrap(),
@@ -76,16 +75,6 @@ fn status(last_sync: Option<u64>, unpushed: Option<u32>) -> RepoStatus {
         last_sync,
         unpushed,
     }
-}
-
-fn on_menu(status: Option<RepoStatus>) -> App {
-    let mut app = App::new("Mac".to_owned());
-    app.start();
-    let opened = Outcome::Opened {
-        merge_undone: false,
-    };
-    app.update(done(opened, status));
-    app
 }
 
 fn press(app: &mut App, code: KeyCode) {
@@ -154,10 +143,17 @@ fn a_passphrase_is_drawn_masked() {
     assert!(shows(&lines, "Passphrase › ••••••••"), "{lines:#?}");
 }
 
+/// An app asking for the machine name, prefilled with `Mac`.
+fn naming() -> App {
+    let mut app = App::new("Mac".to_owned());
+    app.start();
+    app.update(done(Outcome::Failed(crate::Error::MachineNotSet), None));
+    app
+}
+
 #[test]
 fn a_long_input_is_shifted_to_keep_the_cursor_visible() {
-    let mut app = on_menu(None);
-    press(&mut app, KeyCode::Char('f'));
+    let mut app = naming();
     for _ in 0..100 {
         press(&mut app, KeyCode::Char('x'));
     }
@@ -169,15 +165,14 @@ fn a_long_input_is_shifted_to_keep_the_cursor_visible() {
     let lines = text(terminal.backend().buffer());
     assert!(lines[2].ends_with("xxy"), "{lines:#?}");
     assert!(lines[3].starts_with('─'), "{lines:#?}");
-    assert_eq!(lines[4], "The whole file is encrypted.");
+    assert_eq!(lines[4], "Written into every commit.");
 }
 
 #[test]
 fn a_wide_character_cut_by_the_shift_is_shifted_out_whole() {
-    let mut app = on_menu(None);
-    press(&mut app, KeyCode::Char('f'));
-    // "Path › ~/" is 9 cells, so after 40 two-cell characters the cursor is at column 89 and a
-    // shift of 10 cells would end inside the first of them.
+    let mut app = naming();
+    // "Machine name › Mac" is 18 cells, so after 40 two-cell characters the cursor is at column 98
+    // and a shift of 19 cells would end inside the first of them.
     for _ in 0..40 {
         press(&mut app, KeyCode::Char('가'));
     }
@@ -408,4 +403,337 @@ fn ago_uses_the_largest_whole_unit() {
     assert_eq!(ago(Some(NOW - 86_400)), "1 day ago");
     assert_eq!(ago(Some(NOW - 3 * 86_400)), "3 days ago");
     assert_eq!(ago(Some(NOW + 10)), "just now");
+}
+
+/// The cell where `part` starts in `line`.
+fn cell_column(line: &str, part: &str) -> usize {
+    let at = line
+        .find(part)
+        .unwrap_or_else(|| panic!("{part} in {line}"));
+    Span::raw(&line[..at]).width()
+}
+
+fn tracked(id: &str, encryption: Encryption) -> FileState {
+    FileState::Tracked {
+        id: id.parse().unwrap(),
+        encryption,
+    }
+}
+
+/// `app`'s live area drawn on a test terminal `rows` high.
+fn drawn_rows(app: &App, rows: u16) -> Terminal<TestBackend> {
+    let mut terminal = Terminal::new(TestBackend::new(WIDTH, rows)).unwrap();
+    terminal
+        .draw(|frame| draw(frame, app, now(), THEME))
+        .unwrap();
+    terminal
+}
+
+#[test]
+fn the_files_list_shows_groups_marks_and_what_applying_does() {
+    let mut app = listing(file_rows());
+    for code in [
+        KeyCode::Char(' '),
+        KeyCode::Down,
+        KeyCode::Char(' '),
+        KeyCode::Char('e'),
+    ] {
+        press(&mut app, code);
+    }
+    assert_eq!(live_rows(app.screen()), FILES_LIVE_ROWS);
+    let terminal = drawn_rows(&app, FILES_LIVE_ROWS);
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    assert_eq!(lines[2], "  Shell");
+    assert!(lines[3].starts_with("   [x] ~/.zshrc  "), "{lines:#?}");
+    assert!(lines[3].ends_with("− stop tracking"), "{lines:#?}");
+    assert_eq!(lines[4], "  Git");
+    assert!(lines[5].starts_with(" › [x] ~/.gitconfig"), "{lines:#?}");
+    assert!(
+        lines[5].ends_with("+ add  not encrypted  ! secrets"),
+        "{lines:#?}"
+    );
+    assert!(lines[7].ends_with("not found"), "{lines:#?}");
+    assert_eq!(lines[8], "");
+    assert_eq!(lines[9], "   + Add another path…");
+    assert!(lines[14].starts_with('─'), "{lines:#?}");
+    assert_eq!(
+        lines[15],
+        "↑/↓ move · Space mark · e encryption · Enter apply · Esc back"
+    );
+
+    let style = |line: usize, part| buffer[(column(&lines[line], part), cells(line))].style();
+    assert_eq!(style(3, "− stop").fg, THEME.error.fg);
+    assert_eq!(style(5, "+ add").fg, THEME.done.fg);
+    assert_eq!(style(5, "not encrypted").fg, THEME.pending.fg);
+    assert_eq!(style(5, "! secrets").fg, THEME.hint.fg);
+    assert_eq!(lines[6], "  Other");
+    assert_eq!(style(7, "~/.nope").fg, THEME.rule.fg);
+    assert_eq!(style(2, "Shell").add_modifier, THEME.title.add_modifier);
+}
+
+#[test]
+fn the_keys_are_those_that_do_something_where_the_cursor_is() {
+    let mut app = listing(file_rows());
+    let keys =
+        |app: &App| text(drawn_rows(app, FILES_LIVE_ROWS).backend().buffer()).swap_remove(15);
+    assert_eq!(keys(&app), "↑/↓ move · Space mark · Esc back");
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(keys(&app), "↑/↓ move · Space mark · Enter apply · Esc back");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(
+        keys(&app),
+        "↑/↓ move · Enter apply · Esc back",
+        "a missing file"
+    );
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(keys(&app), "↑/↓ move · Esc back");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(keys(&app), "↑/↓ move · Enter type a path · Esc back");
+
+    press(&mut app, KeyCode::Enter);
+    for c in ".a".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        keys(&app),
+        "Reading your files…",
+        "while a typed path is looked up"
+    );
+}
+
+#[test]
+fn a_long_list_scrolls_to_keep_the_cursor_shown() {
+    let rows = (0..20)
+        .map(|n| file_row(&format!(".f{n:02}"), Group::Other, addable(&[])))
+        .collect();
+    let mut app = listing(rows);
+    press(&mut app, KeyCode::End);
+    let lines = text(drawn_rows(&app, FILES_LIVE_ROWS).backend().buffer());
+    assert_eq!(lines[13], " › + Add another path…", "{lines:#?}");
+    assert_ne!(lines[2], "  Other");
+    press(&mut app, KeyCode::Up);
+    let lines = text(drawn_rows(&app, FILES_LIVE_ROWS).backend().buffer());
+    assert!(
+        lines[11].starts_with(" › [ ] ~/.f19"),
+        "the cursor moves: {lines:#?}"
+    );
+    assert_eq!(lines[12], "");
+    assert_eq!(lines[13], "   + Add another path…");
+    press(&mut app, KeyCode::Home);
+    let lines = text(drawn_rows(&app, FILES_LIVE_ROWS).backend().buffer());
+    assert_eq!(lines[2], "  Other");
+    assert!(lines[3].starts_with(" › [ ] ~/.f00"), "{lines:#?}");
+
+    press(&mut app, KeyCode::End);
+    let lines = text(drawn_rows(&app, 10).backend().buffer());
+    assert_eq!(
+        lines[5], " › + Add another path…",
+        "a short terminal: {lines:#?}"
+    );
+}
+
+#[test]
+fn the_custom_path_field_takes_its_line() {
+    let mut app = listing(file_rows());
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Enter);
+    let mut terminal = drawn_rows(&app, FILES_LIVE_ROWS);
+    let lines = text(terminal.backend().buffer());
+    assert_eq!(lines[9], "Path › ~/");
+    assert_eq!(lines[15], "Enter add · Esc cancel");
+    terminal.backend_mut().assert_cursor_position((9, 9));
+}
+
+#[test]
+fn nothing_panics_on_a_short_terminal() {
+    let menu = on_menu(None);
+    let list = listing(file_rows());
+    let mut field = listing(file_rows());
+    press(&mut field, KeyCode::End);
+    press(&mut field, KeyCode::Enter);
+    for rows in 1..=8 {
+        for app in [&menu, &list, &field] {
+            drawn_rows(app, rows);
+        }
+    }
+    assert_eq!(
+        text(drawn_rows(&menu, 6).backend().buffer())[2],
+        "›  Sync    Files    Quit"
+    );
+}
+
+#[test]
+fn a_long_path_is_cut_at_its_start_and_keeps_the_status_column() {
+    let long = ".config/some/deeply/nested/folder/with/a/long/name.conf";
+    let mut rows = file_rows();
+    rows.push(file_row(
+        long,
+        Group::Other,
+        tracked("000000000002", Encryption::File),
+    ));
+    let list = listing(rows);
+    let lines = text(drawn_rows(&list, FILES_LIVE_ROWS).backend().buffer());
+    let row = lines.iter().find(|l| l.contains("name.conf")).unwrap();
+    assert!(row.starts_with("   [ ] …"), "{row}");
+    assert_eq!(cell_column(row, "tracked"), 45);
+    assert_eq!(cell_column(&lines[3], "tracked"), 45);
+
+    let rows = vec![
+        file_row(
+            ".zshrc",
+            Group::Shell,
+            tracked("000000000001", Encryption::File),
+        ),
+        file_row(
+            "日本.txt",
+            Group::Other,
+            tracked("000000000002", Encryption::None),
+        ),
+    ];
+    let lines = text(
+        drawn_rows(&listing(rows), FILES_LIVE_ROWS)
+            .backend()
+            .buffer(),
+    );
+    assert_eq!(
+        cell_column(&lines[3], "tracked"),
+        cell_column(&lines[5], "tracked")
+    );
+    assert!(lines[5].ends_with("tracked  not encrypted"), "{lines:#?}");
+}
+
+#[test]
+fn files_that_cannot_be_marked_are_dimmed_with_why() {
+    let rows = vec![
+        file_row(
+            ".zshrc",
+            Group::Shell,
+            tracked("000000000001", Encryption::File),
+        ),
+        file_row(
+            ".a",
+            Group::Other,
+            FileState::SameFileAs("~/.zshrc".parse().unwrap()),
+        ),
+        file_row(
+            ".b",
+            Group::Other,
+            FileState::Unreadable(Refusal::TooLarge { limit: 1 }),
+        ),
+        file_row(
+            ".c",
+            Group::Other,
+            FileState::Unreadable(Refusal::InDataRepository),
+        ),
+    ];
+    let terminal = drawn_rows(&listing(rows), FILES_LIVE_ROWS);
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    assert!(lines[5].ends_with("same file as ~/.zshrc"), "{lines:#?}");
+    assert!(
+        lines[6].ends_with("can't be added: too large"),
+        "{lines:#?}"
+    );
+    assert!(
+        lines[7].ends_with("can't be added: in ~/.kumo"),
+        "{lines:#?}"
+    );
+    let fg = |line: usize, part| buffer[(column(&lines[line], part), cells(line))].style().fg;
+    assert_eq!(fg(5, "~/.a"), THEME.rule.fg);
+    assert_eq!(fg(6, "too large"), THEME.rule.fg);
+    assert_ne!(fg(3, "~/.zshrc"), THEME.rule.fg);
+}
+
+#[test]
+fn switching_heights_clears_what_was_drawn() {
+    let mut terminal = inline_terminal(WIDTH, 20);
+    let notes: Vec<Note> = (0..20).map(|n| Note::Info(format!("n{n:02}"))).collect();
+    print_notes(&mut terminal, &notes, THEME).unwrap();
+    terminal
+        .draw(|frame| draw(frame, &on_menu(None), now(), THEME))
+        .unwrap();
+    set_live_rows(&mut terminal, FILES_LIVE_ROWS, TestBackend::clone).unwrap();
+    let lines = text(terminal.backend().buffer());
+    assert!(lines[10..].iter().all(String::is_empty), "{lines:#?}");
+
+    let list = listing(file_rows());
+    terminal
+        .draw(|frame| draw(frame, &list, now(), THEME))
+        .unwrap();
+    set_live_rows(&mut terminal, LIVE_ROWS, TestBackend::clone).unwrap();
+    let lines = text(terminal.backend().buffer());
+    assert!(lines[10..].iter().all(String::is_empty), "{lines:#?}");
+}
+
+#[test]
+fn the_list_takes_a_terminal_shorter_than_its_rows() {
+    let options = TerminalOptions {
+        viewport: Viewport::Inline(LIVE_ROWS),
+    };
+    let mut terminal = Terminal::with_options(TestBackend::new(WIDTH, 10), options).unwrap();
+    set_live_rows(&mut terminal, FILES_LIVE_ROWS, TestBackend::clone).unwrap();
+    assert_eq!(terminal.get_frame().area(), Rect::new(0, 0, WIDTH, 10));
+    let list = listing(file_rows());
+    terminal
+        .draw(|frame| draw(frame, &list, now(), THEME))
+        .unwrap();
+    assert_eq!(text(terminal.backend().buffer())[2], "  Shell");
+}
+
+#[test]
+fn the_question_before_applying_fits_the_live_area() {
+    let mut app = listing(file_rows());
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(live_rows(app.screen()), LIVE_ROWS);
+    let lines = rendered(&app);
+    assert_eq!(lines[2], "Apply these changes? (y/n)");
+    assert_eq!(lines[5], "y/Enter apply · n/Esc back");
+}
+
+#[test]
+fn a_taller_live_area_scrolls_the_notes_up_and_a_shorter_one_keeps_its_top() {
+    let mut terminal = inline_terminal(WIDTH, 20);
+    let notes: Vec<Note> = (0..20).map(|n| Note::Info(format!("n{n:02}"))).collect();
+    print_notes(&mut terminal, &notes, THEME).unwrap();
+    assert_eq!(terminal.get_frame().area().y, 20);
+
+    set_live_rows(&mut terminal, FILES_LIVE_ROWS, TestBackend::clone).unwrap();
+    let area = terminal.get_frame().area();
+    assert_eq!((area.y, area.height), (10, FILES_LIVE_ROWS));
+    let lines = text(terminal.backend().buffer());
+    assert_eq!(
+        lines[..10],
+        [
+            "  n10", "  n11", "  n12", "  n13", "  n14", "  n15", "  n16", "  n17", "  n18",
+            "  n19"
+        ]
+    );
+    assert!(lines[10..].iter().all(String::is_empty), "{lines:#?}");
+    let scrolled = text(terminal.backend().scrollback());
+    assert_eq!(scrolled[scrolled.len() - 10..][0], "  n00", "{scrolled:#?}");
+
+    set_live_rows(&mut terminal, LIVE_ROWS, TestBackend::clone).unwrap();
+    assert_eq!(terminal.get_frame().area().y, 10);
+    print_notes(&mut terminal, &[Note::Info("n20".to_owned())], THEME).unwrap();
+    let lines = text(terminal.backend().buffer());
+    assert_eq!(lines[9..11], ["  n19", "  n20"]);
+    assert_eq!(terminal.get_frame().area().y, 11);
+}
+
+#[test]
+fn a_warning_is_marked_in_the_hint_color() {
+    let mut terminal = inline_terminal(WIDTH, 2);
+    print_notes(&mut terminal, &[Note::Warning("careful".to_owned())], THEME).unwrap();
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    assert_eq!(lines[0], "  ! careful");
+    assert_eq!(buffer[(2, 0)].style().fg, THEME.hint.fg);
 }

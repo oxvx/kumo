@@ -4,6 +4,8 @@
 
 mod app;
 mod input;
+#[cfg(test)]
+mod testing;
 mod theme;
 mod view;
 mod worker;
@@ -59,7 +61,16 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, appearance: Appearance) ->
     let mut app = App::new(app::suggested_machine_name(hostname));
     let mut effect = Some(app.start());
     let theme = theme::of(appearance);
+    let mut rows = view::LIVE_ROWS;
     loop {
+        let wanted = view::live_rows(app.screen());
+        let quitting = matches!(effect, Some(Effect::Quit | Effect::ForceQuit));
+        if wanted != rows && !quitting {
+            view::set_live_rows(&mut terminal, wanted, |_| {
+                CrosstermBackend::new(io::stdout())
+            })?;
+            rows = wanted;
+        }
         view::print_notes(&mut terminal, &app.take_notes(), theme)?;
         match effect.take() {
             Some(Effect::Run(job)) => worker.send(job),

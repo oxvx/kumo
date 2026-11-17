@@ -10,17 +10,18 @@ mod notes;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ratatui::Frame;
+use ratatui::backend::{Backend, ClearType};
 use ratatui::buffer::CellWidth;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 
 pub(crate) use notes::print_notes;
 
 use crate::sync::RepoStatus;
-use crate::tui::app::{App, Screen, VERSION, count};
+use crate::tui::app::{App, LIST_ROWS, Screen, VERSION, count};
 use crate::tui::input::TextInput;
 use crate::tui::theme::Theme;
 
@@ -31,12 +32,48 @@ const PAGE_ROWS: u16 = 2;
 /// blank row.
 pub(crate) const LIVE_ROWS: u16 = 1 + 1 + (PAGE_ROWS + 1) + 1 + 1 + 1;
 
+/// Rows of the live area while it shows the Files list.
+pub(crate) const FILES_LIVE_ROWS: u16 = LIVE_ROWS - PAGE_ROWS + LIST_ROWS;
+
+/// The rows of the live area for `screen`.
+pub(crate) fn live_rows(screen: &Screen) -> u16 {
+    match screen {
+        Screen::Files(_) => FILES_LIVE_ROWS,
+        _ => LIVE_ROWS,
+    }
+}
+
+/// The rows the [`Page`] of `screen` may fill, its description included.
+fn page_rows(screen: &Screen) -> usize {
+    usize::from(live_rows(screen) - (LIVE_ROWS - PAGE_ROWS))
+}
+
+/// Makes the live area of an inline `terminal` `rows` high, starting on its top row: clears from
+/// that row down, then makes a new terminal on the backend `reopen` gives. The terminal scrolls up
+/// when the new area does not fit below that row.
+pub(crate) fn set_live_rows<B: Backend>(
+    terminal: &mut Terminal<B>,
+    rows: u16,
+    reopen: impl FnOnce(&B) -> B,
+) -> Result<(), B::Error> {
+    let top = terminal.get_frame().area().as_position();
+    terminal.set_cursor_position(top)?;
+    terminal
+        .backend_mut()
+        .clear_region(ClearType::AfterCursor)?;
+    let options = TerminalOptions {
+        viewport: Viewport::Inline(rows),
+    };
+    *terminal = Terminal::with_options(reopen(terminal.backend()), options)?;
+    Ok(())
+}
+
 /// Draws `app` in the live area in `theme`. `now` is the time the status line counts from.
 pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme) {
     let [_, rule, content, keys, status, _] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
-        Constraint::Length(PAGE_ROWS + 1),
+        Constraint::Fill(1),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -49,10 +86,28 @@ pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme)
         Screen::FirstRun(form) => first_run::page(form, theme),
         Screen::NameMachine(input) => first_run::name_page(input, theme),
         Screen::Menu(item) => menu::page(*item, theme),
-        Screen::Files { input, .. } => files::page(input, theme),
+        Screen::Files(list) => {
+            let visible = usize::from(content.height.saturating_sub(1).min(LIST_ROWS));
+            files::page(
+                list,
+                app.working(),
+                visible,
+                usize::from(content.width),
+                theme,
+            )
+        }
+        Screen::ConfirmFiles(_) => files::confirm_page(theme),
         Screen::Stopped => busy::stopped(),
     };
-    frame.render_widget(Paragraph::new(keys_line(page.keys, theme)), keys);
+    debug_assert!(
+        page.rows.len() + usize::from(page.description.is_some()) <= page_rows(app.screen()),
+        "a page has more rows than its live area"
+    );
+    let keys_text = match page.progress {
+        Some(text) => Line::styled(text, theme.text),
+        None => keys_line(page.keys, theme),
+    };
+    frame.render_widget(Paragraph::new(keys_text), keys);
     page.render(frame, content, theme);
     let status_text = status_line(app.status(), now, theme);
     frame.render_widget(Paragraph::new(status_text), status);
@@ -93,12 +148,15 @@ fn keys_line(keys: &[Key], theme: &Theme) -> Line<'static> {
 
 /// What the live area shows: its rows, a rule below them, then its description. A page without
 /// rows keeps one empty row above the rule. Rows are not wrapped; a row with the cursor beyond the
-/// right edge is shifted left by whole characters until the cursor shows.
+/// right edge is shifted left by whole characters until the cursor shows. Rows below the area are
+/// not drawn.
 #[derive(Default)]
 struct Page {
     rows: Vec<Line<'static>>,
     description: Option<&'static str>,
     keys: &'static [Key],
+    /// Shown in place of the keys.
+    progress: Option<&'static str>,
     /// Column and row of the cursor.
     cursor: Option<(usize, usize)>,
 }
@@ -134,10 +192,6 @@ impl Page {
     }
 
     fn render(self, frame: &mut Frame, area: Rect, theme: &Theme) {
-        debug_assert!(
-            self.rows.len() + usize::from(self.description.is_some()) <= usize::from(PAGE_ROWS),
-            "a page has more rows than the live area"
-        );
         let fields = self.rows.len().max(1);
         let below = |by: usize| {
             Rect {

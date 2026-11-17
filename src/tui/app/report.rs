@@ -4,8 +4,10 @@ use std::error::Error as _;
 
 use crate::Error;
 use crate::fs::home::HomePath;
+use crate::ops::files::Applied;
+use crate::sync::safety::SecretWarning;
 use crate::sync::{Resolved, SyncOutcome, SyncPlan};
-use crate::tui::app::side;
+use crate::tui::app::{count, side};
 
 /// Stderr lines of ssh that mean it would have had to ask on the terminal.
 const SSH_REFUSALS: [&str; 2] = [
@@ -87,11 +89,74 @@ impl Report {
         }
     }
 
-    pub(crate) fn added(path: &HomePath) -> Self {
-        let mut report = Self::done(&format!("Added {path}."));
-        report.hint = Some("It is committed on this machine. Sync sends it to the remote.");
+    /// What applying the files did: one path is named, more are counted and listed.
+    pub(crate) fn applied(applied: &Applied) -> Self {
+        let added: Vec<&HomePath> = applied.added.iter().map(|(_, path)| path).collect();
+        let untracked: Vec<&HomePath> = applied.untracked.iter().collect();
+        let named = |paths: &[&HomePath]| match paths {
+            [path] => path.to_string(),
+            _ => count(u64::try_from(paths.len()).unwrap_or(u64::MAX), "file"),
+        };
+        let message = match (added.is_empty(), untracked.is_empty()) {
+            (false, true) => format!("Added {}.", named(&added)),
+            (true, _) => format!("Stopped tracking {}.", named(&untracked)),
+            (false, false) => format!(
+                "Added {} and stopped tracking {}.",
+                named(&added),
+                named(&untracked)
+            ),
+        };
+        let mut report = Self::done(&message);
+        if added.len() + untracked.len() > 1 {
+            report
+                .details
+                .extend(added.iter().map(|path| format!("Added {path}")));
+            report.details.extend(
+                untracked
+                    .iter()
+                    .map(|path| format!("Stopped tracking {path}")),
+            );
+        }
+        report.hint = Some(match (added.len(), untracked.len()) {
+            (1, 0) => "It is committed on this machine. Sync sends it to the remote.",
+            (_, 0) => "They are committed on this machine. Sync sends them to the remote.",
+            (0, 1) => {
+                "It stays in your home directory. After Sync, your other Macs stop syncing it and \
+                 keep their copies."
+            }
+            (0, _) => {
+                "They stay in your home directory. After Sync, your other Macs stop syncing them \
+                 and keep their copies."
+            }
+            _ => {
+                "The changes are committed on this machine. Sync sends them to the remote; the \
+                 files you stopped tracking stay in your home directory."
+            }
+        });
         report
     }
+}
+
+/// The warnings for `path` added without encryption: a private key, and names that look like
+/// secrets, at most three of them named.
+pub(super) fn secrets(path: &HomePath, warning: &SecretWarning) -> Vec<String> {
+    const NAMED: usize = 3;
+    let mut warnings = Vec::new();
+    if warning.private_key {
+        warnings.push(format!("{path} is not encrypted and holds a private key."));
+    }
+    if !warning.names.is_empty() {
+        let shown = warning.names[..warning.names.len().min(NAMED)].join(", ");
+        let names = match warning.names.len().saturating_sub(NAMED) {
+            0 => shown,
+            more => format!("{shown} and {more} more"),
+        };
+        warnings.push(format!(
+            "{path} is not encrypted and has names that look like secrets: {}.",
+            printable(&names)
+        ));
+    }
+    warnings
 }
 
 /// The paths `plan` sends, receives and forgets, in that order, without its resolved entries.
@@ -270,5 +335,81 @@ pub(crate) mod tests {
         );
         let merge = Report::from_sync(&SyncOutcome::MergeConflict);
         assert_eq!(merge.hint, Some(MERGE_HINT));
+    }
+
+    #[test]
+    fn applied_files_are_named_or_counted_with_what_sync_does_next() {
+        let id = "000000000002".parse().unwrap();
+        let applied = |added: &[&str], untracked: &[&str]| {
+            Report::applied(&Applied {
+                untracked: untracked.iter().map(|p| path(p)).collect(),
+                added: added.iter().map(|p| (id, path(p))).collect(),
+            })
+        };
+        let one = applied(&["~/.a"], &[]);
+        assert_eq!(one.message, "Added ~/.a.");
+        assert_eq!(one.details, Vec::<String>::new());
+        assert_eq!(
+            one.hint,
+            Some("It is committed on this machine. Sync sends it to the remote.")
+        );
+        let two = applied(&["~/.a", "~/.b"], &[]);
+        assert_eq!(two.message, "Added 2 files.");
+        assert_eq!(two.details, ["Added ~/.a", "Added ~/.b"]);
+        assert_eq!(
+            two.hint,
+            Some("They are committed on this machine. Sync sends them to the remote.")
+        );
+        let stopped = applied(&[], &["~/.z"]);
+        assert_eq!(stopped.message, "Stopped tracking ~/.z.");
+        assert_eq!(
+            stopped.hint,
+            Some(
+                "It stays in your home directory. After Sync, your other Macs stop syncing it \
+                 and keep their copies."
+            )
+        );
+        let stopped = applied(&[], &["~/.y", "~/.z"]);
+        assert_eq!(stopped.message, "Stopped tracking 2 files.");
+        assert_eq!(
+            stopped.details,
+            ["Stopped tracking ~/.y", "Stopped tracking ~/.z"]
+        );
+        assert_eq!(
+            stopped.hint,
+            Some(
+                "They stay in your home directory. After Sync, your other Macs stop syncing \
+                 them and keep their copies."
+            )
+        );
+        let both = applied(&["~/.a"], &["~/.z"]);
+        assert_eq!(both.message, "Added ~/.a and stopped tracking ~/.z.");
+        assert_eq!(both.details, ["Added ~/.a", "Stopped tracking ~/.z"]);
+        assert_eq!(
+            both.hint,
+            Some(
+                "The changes are committed on this machine. Sync sends them to the remote; the \
+                 files you stopped tracking stay in your home directory."
+            )
+        );
+    }
+
+    #[test]
+    fn secrets_name_a_private_key_and_at_most_three_names() {
+        let warning = SecretWarning {
+            names: ["A", "B", "C", "D", "E"].map(str::to_owned).to_vec(),
+            private_key: true,
+        };
+        assert_eq!(
+            secrets(&path("~/.k"), &warning),
+            [
+                "~/.k is not encrypted and holds a private key.",
+                "~/.k is not encrypted and has names that look like secrets: A, B, C and 2 more.",
+            ]
+        );
+        assert_eq!(
+            secrets(&path("~/.k"), &SecretWarning::default()),
+            Vec::<String>::new()
+        );
     }
 }

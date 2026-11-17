@@ -2,7 +2,10 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use secrecy::ExposeSecret;
 
 use super::*;
+use crate::data::entry::Encryption;
+use crate::ops::files::Group;
 use crate::sync::{ConflictKind, SyncOutcome};
+use crate::tui::testing::{self, addable, file_row, file_rows, listing, tracked_id};
 
 fn key(code: KeyCode) -> Event {
     Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
@@ -22,11 +25,9 @@ fn typed(app: &mut App, text: &str) {
     }
 }
 
+/// The end of a job, without a status.
 fn done(outcome: Outcome) -> Event {
-    Event::Worker(FromWorker::Done(Done {
-        outcome,
-        status: None,
-    }))
+    testing::done(outcome, None)
 }
 
 fn asked(question: Question) -> Event {
@@ -35,12 +36,7 @@ fn asked(question: Question) -> Event {
 
 /// An app whose data repository is open, on the menu, with no notes left.
 fn opened() -> App {
-    let mut app = App::new("Mac".to_owned());
-    app.start();
-    let opened = Outcome::Opened {
-        merge_undone: false,
-    };
-    assert!(app.update(done(opened)).is_none());
+    let mut app = testing::on_menu(None);
     assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
     assert_eq!(app.take_notes(), [Note::Banner]);
     app
@@ -183,73 +179,341 @@ fn the_menu_moves_and_chooses() {
     app.update(key(KeyCode::Right));
     app.update(key(KeyCode::Right));
     assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
-    assert!(app.update(key(KeyCode::Enter)).is_none());
-    assert!(matches!(app.screen(), Screen::Files { .. }));
+    assert!(matches!(
+        app.update(key(KeyCode::Enter)),
+        Some(Effect::Run(Job::ListFiles(extra))) if extra.is_empty()
+    ));
+    app.update(done(Outcome::Files(file_rows())));
+    assert!(matches!(app.screen(), Screen::Files(_)));
     app.update(key(KeyCode::Esc));
     assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
     assert_eq!(app.take_notes(), []);
     assert!(matches!(app.update(ch('q')), Some(Effect::Quit)));
 }
 
-#[test]
-fn the_files_screen_adds_a_valid_path() {
-    let mut app = opened();
-    app.update(ch('f'));
-    typed(&mut app, ".kumo/x");
-    assert!(app.update(key(KeyCode::Enter)).is_none());
-    let Screen::Files { input, .. } = app.screen() else {
-        panic!("{:?}", app.screen());
-    };
-    assert_eq!(input.text(), "~/.kumo/x");
-    let notes = app.take_notes();
-    assert_eq!(notes[0], Note::Heading("Add a file"));
-    assert!(matches!(notes[1..], [Note::Failed(_), ..]), "{notes:?}");
-    assert!(
-        !notes
-            .iter()
-            .any(|note| matches!(note, Note::Entered { .. }))
-    );
-    for _ in 0..".kumo/x".len() {
-        app.update(key(KeyCode::Backspace));
-    }
-    typed(&mut app, ".zshrc");
-    match app.update(key(KeyCode::Enter)) {
-        Some(Effect::Run(Job::Add(path))) => assert_eq!(path.as_str(), "~/.zshrc"),
+fn files_list(app: &App) -> &FileList {
+    match app.screen() {
+        Screen::Files(list) | Screen::ConfirmFiles(list) => list,
         other => panic!("{other:?}"),
     }
-    app.update(done(Outcome::Added("~/.zshrc".parse().unwrap())));
-    assert!(matches!(app.screen(), Screen::Menu(_)));
+}
+
+#[test]
+fn marked_files_are_summed_up_warned_about_and_applied_in_one_job() {
+    let mut app = listing(file_rows());
+    assert!(app.update(key(KeyCode::Enter)).is_none(), "nothing marked");
+    assert!(matches!(app.screen(), Screen::Files(_)));
+    app.update(ch(' '));
+    app.update(ch('j'));
+    app.update(ch(' '));
+    app.update(ch('e'));
+    app.update(ch('j'));
+    app.update(ch(' '));
+    assert!(!files_list(&app).items[2].marked, "a missing file");
+
+    assert!(app.update(key(KeyCode::Enter)).is_none());
+    assert!(matches!(app.screen(), Screen::ConfirmFiles(_)));
     assert_eq!(
-        app.take_notes()[..2],
+        app.take_notes(),
         [
-            Note::entered("Path", "~/.zshrc"),
-            Note::Done("Added ~/.zshrc.".to_owned())
+            Note::Heading("Files"),
+            Note::Info("1 add · 1 stop tracking".to_owned()),
+            Note::Detail("stop tracking ~/.zshrc".to_owned()),
+            Note::Detail("add           ~/.gitconfig, not encrypted".to_owned()),
+            Note::Warning(
+                "~/.gitconfig is not encrypted and has names that look like secrets: token."
+                    .to_owned()
+            ),
+            Note::Hint("Files you stop tracking stay in your home directory."),
+            Note::Hint("To encrypt a file, answer n and press e on it."),
+        ]
+    );
+    app.update(ch('n'));
+    assert!(matches!(app.screen(), Screen::Files(_)));
+    assert_eq!(app.take_notes(), [Note::entered(APPLY_QUESTION, "no")]);
+    assert!(files_list(&app).items[1].plain, "the marks stay");
+
+    app.update(key(KeyCode::Enter));
+    assert_eq!(
+        app.take_notes()[0],
+        Note::Info("1 add · 1 stop tracking".to_owned())
+    );
+    let changes = match app.update(ch('y')) {
+        Some(Effect::Run(Job::ApplyFiles(changes))) => changes,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(changes.untrack, [tracked_id()]);
+    assert_eq!(changes.add[0].encryption, Encryption::None);
+    assert_eq!(app.take_notes(), [Note::entered(APPLY_QUESTION, "yes")]);
+
+    let applied = crate::ops::files::Applied {
+        untracked: vec!["~/.zshrc".parse().unwrap()],
+        added: vec![(
+            "000000000002".parse().unwrap(),
+            "~/.gitconfig".parse().unwrap(),
+        )],
+    };
+    app.update(done(Outcome::FilesApplied(applied)));
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+    assert_eq!(
+        app.take_notes()[..3],
+        [
+            Note::Done("Added ~/.gitconfig and stopped tracking ~/.zshrc.".to_owned()),
+            Note::Detail("Added ~/.gitconfig".to_owned()),
+            Note::Detail("Stopped tracking ~/.zshrc".to_owned()),
         ]
     );
 }
 
 #[test]
-fn the_files_heading_is_noted_once_and_only_after_a_submit() {
-    let mut app = opened();
-    app.update(ch('f'));
-    app.update(key(KeyCode::Esc));
-    assert_eq!(app.take_notes(), []);
-    app.update(ch('f'));
-    typed(&mut app, ".zshrc");
+fn a_cancelled_apply_goes_back_to_the_list() {
+    let mut app = listing(file_rows());
+    app.update(ch(' '));
     app.update(key(KeyCode::Enter));
-    assert_eq!(app.take_notes()[0], Note::Heading("Add a file"));
+    app.update(ch('y'));
+    app.take_notes();
+    app.update(done(Outcome::Cancelled));
+    assert!(files_list(&app).items[0].marked);
+    assert!(matches!(app.screen(), Screen::Files(_)));
+    assert_eq!(app.take_notes(), [Note::Info(report::CANCELLED.to_owned())]);
 }
 
 #[test]
-fn a_cancelled_add_goes_back_to_the_menu() {
-    let mut app = opened();
-    app.update(ch('f'));
-    typed(&mut app, ".zshrc");
+fn a_typed_path_is_looked_up_then_marked() {
+    let mut app = listing(file_rows());
+    app.update(ch('G'));
+    assert!(files_list(&app).on_custom());
+    app.update(key(KeyCode::Enter));
+    assert!(files_list(&app).field.is_some());
+    typed(&mut app, ".kumo/x");
+    assert!(app.update(key(KeyCode::Enter)).is_none());
+    let notes = app.take_notes();
+    assert_eq!(notes[0], Note::Heading("Files"));
+    assert!(matches!(notes[1], Note::Failed(_)), "{notes:?}");
+    assert!(
+        files_list(&app).field.is_some(),
+        "a refused path keeps asking"
+    );
+
+    for _ in 0..".kumo/x".len() {
+        app.update(key(KeyCode::Backspace));
+    }
+    typed(&mut app, ".a");
+    match app.update(key(KeyCode::Enter)) {
+        Some(Effect::Run(Job::ListFiles(extra))) => {
+            assert_eq!(extra, ["~/.a".parse::<HomePath>().unwrap()]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(app.update(ch('j')).is_none(), "keys wait for the lookup");
+    let mut rows = file_rows();
+    rows.push(file_row(".a", Group::Other, addable(&[])));
+    assert_eq!(app.working(), Some("Reading your files…"));
+    app.update(done(Outcome::Files(rows)));
+    let list = files_list(&app);
+    assert_eq!(list.cursor, 3);
+    assert!(list.items[3].adding());
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::entered("Path", "~/.a"),
+            Note::Info("Marked ~/.a to add.".to_owned())
+        ]
+    );
+
     app.update(key(KeyCode::Enter));
     app.take_notes();
+    app.update(ch('n'));
+    app.update(ch('G'));
+    app.update(ch(' '));
+    app.take_notes();
+    typed(&mut app, ".zshrc");
+    assert!(app.update(key(KeyCode::Enter)).is_none(), "already listed");
+    assert_eq!(files_list(&app).cursor, 0);
+    assert_eq!(
+        app.take_notes()[1],
+        Note::Info("~/.zshrc is already tracked.".to_owned())
+    );
+}
+
+#[test]
+fn a_typed_path_that_does_not_exist_is_not_kept() {
+    let mut app = listing(file_rows());
+    app.update(ch('G'));
+    app.update(key(KeyCode::Enter));
+    typed(&mut app, ".nope");
+    app.update(key(KeyCode::Enter));
+    let mut rows = file_rows();
+    rows.push(file_row(".nope", Group::Other, FileState::Missing));
+    app.update(done(Outcome::Files(rows)));
+    assert_eq!(files_list(&app).extra, Vec::<HomePath>::new());
+    assert_eq!(
+        app.take_notes().last(),
+        Some(&Note::Failed("~/.nope does not exist.".to_owned()))
+    );
+}
+
+#[test]
+fn a_failed_listing_goes_back_to_the_menu() {
+    let mut app = opened();
+    app.update(ch('f'));
+    app.update(done(Outcome::Failed(Error::NotADataRepo)));
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
+    let notes = app.take_notes();
+    assert_eq!(notes[0], Note::Heading("Files"));
+    assert!(matches!(notes[1], Note::Failed(_)), "{notes:?}");
+}
+
+/// Types `rel` into the custom path field of `app` and submits it.
+fn type_path(app: &mut App, rel: &str) -> Option<Effect> {
+    app.update(ch('G'));
+    app.update(key(KeyCode::Enter));
+    typed(app, rel);
+    app.update(key(KeyCode::Enter))
+}
+
+#[test]
+fn a_failed_lookup_keeps_the_list_and_drops_the_path() {
+    let mut app = listing(file_rows());
+    assert!(matches!(
+        type_path(&mut app, ".a"),
+        Some(Effect::Run(Job::ListFiles(_)))
+    ));
+    app.update(done(Outcome::Failed(Error::NotADataRepo)));
+    let list = files_list(&app);
+    assert_eq!(list.extra, Vec::<HomePath>::new());
+    assert_eq!(list.items.len(), 3);
+    assert!(matches!(app.take_notes().last(), Some(Note::Failed(_))));
+}
+
+#[test]
+fn typed_paths_that_cannot_be_added_say_why() {
+    let cases = [
+        (
+            FileState::SameFileAs("~/.zshrc".parse().unwrap()),
+            "~/.x is the same file as ~/.zshrc, which is already tracked.",
+        ),
+        (
+            FileState::Unreadable(Refusal::NotAFile),
+            "~/.x is not a regular file.",
+        ),
+        (
+            FileState::Unreadable(Refusal::TooLarge {
+                limit: 10 * 1024 * 1024,
+            }),
+            "~/.x is larger than 10 MiB.",
+        ),
+        (
+            FileState::Unreadable(Refusal::InDataRepository),
+            "~/.x points into ~/.kumo.",
+        ),
+        (
+            FileState::Unreadable(Refusal::Other("denied".to_owned())),
+            "~/.x cannot be read: denied.",
+        ),
+    ];
+    for (state, message) in cases {
+        let mut app = listing(file_rows());
+        type_path(&mut app, ".x");
+        let mut rows = file_rows();
+        rows.push(file_row(".x", Group::Other, state));
+        app.update(done(Outcome::Files(rows)));
+        assert_eq!(
+            app.take_notes().last(),
+            Some(&Note::Failed(message.to_owned()))
+        );
+        assert_eq!(files_list(&app).extra, Vec::<HomePath>::new());
+    }
+}
+
+#[test]
+fn esc_closes_the_path_field_then_leaves_the_list() {
+    let mut app = listing(file_rows());
+    app.update(ch('G'));
+    app.update(key(KeyCode::Enter));
+    app.update(key(KeyCode::Esc));
+    assert!(files_list(&app).field.is_none());
+    app.update(key(KeyCode::Esc));
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
+    assert_eq!(app.take_notes(), []);
+}
+
+#[test]
+fn esc_on_the_apply_question_goes_back_to_the_list() {
+    let mut app = listing(file_rows());
+    app.update(ch(' '));
+    app.update(key(KeyCode::Enter));
+    app.take_notes();
+    app.update(key(KeyCode::Esc));
+    assert!(matches!(app.screen(), Screen::Files(_)));
+    assert_eq!(app.take_notes(), [Note::entered(APPLY_QUESTION, "no")]);
+}
+
+#[test]
+fn a_failed_apply_reads_the_list_again_and_keeps_the_marks() {
+    let mut app = listing(file_rows());
+    app.update(ch(' '));
+    app.update(key(KeyCode::Enter));
+    app.update(ch('y'));
+    app.take_notes();
+    assert!(matches!(
+        app.update(done(Outcome::Failed(Error::NotTracked))),
+        Some(Effect::Run(Job::ListFiles(extra))) if extra.is_empty()
+    ));
+    assert!(matches!(app.screen(), Screen::Files(_)));
+    assert!(matches!(app.take_notes()[0], Note::Failed(_)));
+    assert_eq!(app.working(), Some("Reading your files…"));
+    app.update(done(Outcome::Files(file_rows())));
+    assert!(files_list(&app).items[0].untracking());
+}
+
+#[test]
+fn ctrl_c_while_applying_quits_when_the_apply_fails() {
+    let mut app = listing(file_rows());
+    app.update(ch(' '));
+    app.update(key(KeyCode::Enter));
+    app.update(ch('y'));
+    assert!(app.update(ctrl('c')).is_none());
+    assert!(matches!(
+        app.update(done(Outcome::Failed(Error::NotTracked))),
+        Some(Effect::Quit)
+    ));
+    assert_eq!(app.working(), None, "nothing is listed again");
+}
+
+#[test]
+fn cancelling_the_passphrase_while_applying_goes_back_to_the_list() {
+    let mut app = listing(file_rows());
+    app.update(ch('j'));
+    app.update(ch(' '));
+    app.update(key(KeyCode::Enter));
+    app.update(ch('y'));
+    app.update(asked(Question::Passphrase { retry: false }));
+    assert!(matches!(
+        app.update(key(KeyCode::Esc)),
+        Some(Effect::Answer(Answer::Passphrase(None)))
+    ));
     app.update(done(Outcome::Cancelled));
-    assert!(matches!(app.screen(), Screen::Menu(_)));
-    assert!(matches!(&app.take_notes()[..], [Note::Info(_)]));
+    assert!(files_list(&app).items[1].adding());
+}
+
+#[test]
+fn ctrl_c_while_listing_quits_when_the_list_arrives() {
+    let mut app = opened();
+    app.update(ch('f'));
+    assert!(app.update(ctrl('c')).is_none());
+    assert!(matches!(
+        app.update(done(Outcome::Files(file_rows()))),
+        Some(Effect::Quit)
+    ));
+
+    let mut app = listing(file_rows());
+    type_path(&mut app, ".a");
+    assert!(app.update(ctrl('c')).is_none());
+    assert!(matches!(
+        app.update(done(Outcome::Files(file_rows()))),
+        Some(Effect::Quit)
+    ));
 }
 
 #[test]

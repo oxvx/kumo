@@ -8,11 +8,10 @@ use crate::Error;
 use crate::config::MachineName;
 use crate::crypto::SecretString;
 use crate::crypto::kdf::KdfParams;
-use crate::data::entry::EntryId;
 use crate::env::Env;
 use crate::fs;
 use crate::fs::home::HomePath;
-use crate::ops::add::add;
+use crate::ops::files::{Applied, Changes, FileRow, apply, list_files};
 use crate::ops::init::{first_run, name_machine};
 use crate::sync::{
     Choice, Conflict, Ctx, Prompts, RepoStatus, Session, SyncOutcome, SyncPlan, run_sync, status,
@@ -31,7 +30,9 @@ pub(crate) enum Job {
     /// Saves the machine name, then opens the data repository.
     NameMachine(MachineName),
     Sync,
-    Add(HomePath),
+    /// Lists the files kumo offers and tracks, with these paths too.
+    ListFiles(Vec<HomePath>),
+    ApplyFiles(Changes),
 }
 
 /// A question the engine asks during a job.
@@ -76,8 +77,9 @@ pub(crate) enum Outcome {
         merge_undone: bool,
     },
     Synced(SyncOutcome),
-    Added(HomePath),
-    /// The user cancelled the add.
+    Files(Vec<FileRow>),
+    FilesApplied(Applied),
+    /// The user cancelled applying the files.
     Cancelled,
     Failed(Error),
 }
@@ -179,10 +181,16 @@ impl Worker {
                     Err(e) => Outcome::Failed(e),
                 }
             }
-            Job::Add(path) => {
+            Job::ListFiles(extra) => {
                 let ctx = self.ctx.as_ref().expect(OPEN_FIRST);
-                let result = add(ctx, &mut self.session, &mut self.prompts, &path);
-                added(path, result)
+                match list_files(ctx, &extra) {
+                    Ok(rows) => Outcome::Files(rows),
+                    Err(e) => Outcome::Failed(e),
+                }
+            }
+            Job::ApplyFiles(changes) => {
+                let ctx = self.ctx.as_ref().expect(OPEN_FIRST);
+                applied(apply(ctx, &mut self.session, &mut self.prompts, &changes))
             }
         }
     }
@@ -204,13 +212,13 @@ impl Worker {
     }
 }
 
-/// The drawing thread sends sync and add jobs only after the data repository is open.
+/// The drawing thread sends sync and file jobs only after the data repository is open.
 const OPEN_FIRST: &str = "the data repository is open";
 
-/// The outcome of adding `path`. `None` from the engine is the user cancelling.
-fn added(path: HomePath, result: crate::Result<Option<EntryId>>) -> Outcome {
+/// The outcome of applying the files. `None` from the engine is the user cancelling.
+fn applied(result: crate::Result<Option<Applied>>) -> Outcome {
     match result {
-        Ok(Some(_)) => Outcome::Added(path),
+        Ok(Some(applied)) => Outcome::FilesApplied(applied),
         Ok(None) => Outcome::Cancelled,
         Err(e) => Outcome::Failed(e),
     }
@@ -319,16 +327,18 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_add_is_not_a_failure() {
-        let path: HomePath = "~/.zshrc".parse().unwrap();
-        let id: EntryId = "000000000001".parse().unwrap();
+    fn cancelling_the_files_is_not_a_failure() {
+        let done = Applied {
+            untracked: vec!["~/.zshrc".parse().unwrap()],
+            added: Vec::new(),
+        };
         assert!(matches!(
-            added(path.clone(), Ok(Some(id))),
-            Outcome::Added(p) if p == path
+            applied(Ok(Some(done.clone()))),
+            Outcome::FilesApplied(a) if a == done
         ));
-        assert!(matches!(added(path.clone(), Ok(None)), Outcome::Cancelled));
+        assert!(matches!(applied(Ok(None)), Outcome::Cancelled));
         assert!(matches!(
-            added(path, Err(Error::EmptyPassphrase)),
+            applied(Err(Error::EmptyPassphrase)),
             Outcome::Failed(Error::EmptyPassphrase)
         ));
     }
