@@ -202,6 +202,95 @@ fn a_conflicting_merge_can_be_aborted() {
     p.a.assert_clean();
 }
 
+/// A at a commit of its own and B's commit fetched, so that merging needs a merge commit.
+fn diverged(remote: &Remote, b_bytes: &[u8], a_bytes: &[u8]) -> (Pair, CommitId, CommitId) {
+    let p = shared(remote);
+    commit_file(&p.b, &p.b_git, "base", b_bytes, "B1");
+    p.b_git.push().unwrap();
+    let mine = commit_file(&p.a, &p.a_git, "a", a_bytes, "A1");
+    p.a_git.fetch().unwrap();
+    let theirs = p.a_git.upstream_head().unwrap().unwrap();
+    (p, mine, theirs)
+}
+
+#[test]
+fn a_merge_without_commit_is_committed_even_with_the_tree_of_head() {
+    let remote = Remote::new();
+    let (p, mine, theirs) = diverged(&remote, b"theirs\n", b"a\n");
+    assert_eq!(
+        p.a_git.merge_no_commit(&theirs).unwrap(),
+        MergeOutcome::Merged
+    );
+    assert_eq!(p.a_git.merge_head().unwrap(), Some(theirs.clone()));
+    assert_eq!(p.a_git.head().unwrap(), Some(mine.clone()));
+
+    p.a_git.checkout_paths(&mine, &["base"]).unwrap();
+    let merge = p.a_git.commit_merge("Merge").unwrap();
+    assert_eq!(p.a_git.merge_head().unwrap(), None);
+    assert_eq!(
+        p.a.run_git(&["rev-parse", "HEAD^1", "HEAD^2"]),
+        format!("{mine}\n{theirs}\n")
+    );
+    assert_eq!(p.a.changed_paths(&mine, &merge), Vec::<String>::new());
+    p.a.assert_clean();
+}
+
+#[test]
+fn conflicts_are_resolved_by_taking_or_removing_paths() {
+    let remote = Remote::new();
+    let p = shared(&remote);
+    commit_file(&p.b, &p.b_git, "base", b"theirs\n", "B1");
+    commit_file(&p.b, &p.b_git, "gone", b"theirs\n", "B2");
+    p.b_git.push().unwrap();
+    commit_file(&p.a, &p.a_git, "base", b"mine\n", "A1");
+    commit_file(&p.a, &p.a_git, "gone", b"mine\n", "A2");
+    p.a_git.fetch().unwrap();
+    let theirs = p.a_git.upstream_head().unwrap().unwrap();
+
+    assert_eq!(
+        p.a_git.merge_no_commit(&theirs).unwrap(),
+        MergeOutcome::Conflicted
+    );
+    assert!(p.a_git.has_unmerged_paths().unwrap());
+    p.a_git.checkout_paths(&theirs, &["base"]).unwrap();
+    p.a_git.remove_paths(&["gone", "missing"]).unwrap();
+    assert!(!p.a_git.has_unmerged_paths().unwrap());
+    p.a_git.commit_merge("Merge").unwrap();
+    assert_eq!(read(&p.a, "base"), b"theirs\n");
+    assert!(!p.a.repo().join("gone").exists());
+    p.a.assert_clean();
+}
+
+#[test]
+fn a_repository_rerere_setting_does_not_resolve_conflicts() {
+    let remote = Remote::new();
+    let p = shared(&remote);
+    commit_file(&p.b, &p.b_git, "base", b"theirs\n", "B1");
+    p.b_git.push().unwrap();
+    commit_file(&p.a, &p.a_git, "base", b"mine\n", "A1");
+    p.a.run_git(&["config", "rerere.enabled", "true"]);
+    p.a_git.fetch().unwrap();
+    let theirs = p.a_git.upstream_head().unwrap().unwrap();
+
+    assert_eq!(
+        p.a_git.merge_no_commit(&theirs).unwrap(),
+        MergeOutcome::Conflicted
+    );
+    p.a_git.checkout_paths(&theirs, &["base"]).unwrap();
+    p.a_git.commit_merge("Merge").unwrap();
+    assert!(!p.a.repo().join(".git/rr-cache").exists());
+}
+
+#[test]
+fn a_merge_that_cannot_start_leaves_no_merge() {
+    let remote = Remote::new();
+    let (p, mine, theirs) = diverged(&remote, b"theirs\n", b"a\n");
+    std::fs::write(p.a.repo().join("base"), b"changed here\n").unwrap();
+    assert!(p.a_git.merge_no_commit(&theirs).is_err());
+    assert_eq!(p.a_git.merge_head().unwrap(), None);
+    assert_eq!(p.a_git.head().unwrap(), Some(mine));
+}
+
 #[test]
 fn a_missing_author_is_reported_with_the_setup_command() {
     let remote = Remote::new();

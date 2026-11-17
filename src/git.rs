@@ -2,8 +2,8 @@
 //!
 //! Every command removes the variables that would point git at another repository or change how
 //! pathspecs match, turns off terminal prompts, then applies `Env::git_env`. It also turns off
-//! commit signing, hooks, the filesystem monitor, `core.autocrlf` and the global attributes file,
-//! and checks symlinks out as plain files.
+//! commit signing, rerere, hooks, the filesystem monitor, `core.autocrlf` and the global attributes
+//! file, and checks symlinks out as plain files.
 
 pub(crate) mod parse;
 
@@ -46,9 +46,11 @@ const PATHSPEC_ENV_VARS: [&str; 4] = [
 ];
 
 /// `core.fsmonitor` is empty rather than `false`: git before 2.36 reads the value as a hook path.
-const FIXED_CONFIG: [&str; 12] = [
+const FIXED_CONFIG: [&str; 14] = [
     "-c",
     "commit.gpgsign=false",
+    "-c",
+    "rerere.enabled=false",
     "-c",
     "core.hooksPath=/dev/null",
     "-c",
@@ -301,14 +303,18 @@ impl Git {
         if nothing_staged {
             return Ok(None);
         }
-        let args = [
-            "commit",
-            "--quiet",
-            "--no-verify",
-            "--cleanup=whitespace",
-            "-m",
-            message,
-        ];
+        self.commit_with(&[], message).map(Some)
+    }
+
+    /// Commits the merge in progress with `message`, even when its tree is the same as `HEAD`'s.
+    pub fn commit_merge(&self, message: &str) -> Result<CommitId> {
+        self.commit_with(&["--allow-empty"], message)
+    }
+
+    fn commit_with(&self, options: &[&str], message: &str) -> Result<CommitId> {
+        let mut args = vec!["commit", "--quiet", "--no-verify", "--cleanup=whitespace"];
+        args.extend_from_slice(options);
+        args.extend(["-m", message]);
         let out = self.output(&args)?;
         if !out.status.success() {
             if !self.has_identity()? {
@@ -316,9 +322,7 @@ impl Git {
             }
             return Err(failure("commit", &out));
         }
-        self.head()?
-            .map(Some)
-            .ok_or(Error::GitOutput { command: "commit" })
+        self.head()?.ok_or(Error::GitOutput { command: "commit" })
     }
 
     /// Merges `commit` into the current branch, committing with `message` unless it fast-forwards.
@@ -345,7 +349,7 @@ impl Git {
         if out.status.success() {
             return Ok(MergeOutcome::Merged);
         }
-        let in_progress = self.merge_in_progress()?;
+        let in_progress = self.merge_head()?.is_some();
         if !self.has_identity()? {
             if in_progress {
                 self.merge_abort()?;
@@ -359,8 +363,66 @@ impl Git {
         }
     }
 
-    fn merge_in_progress(&self) -> Result<bool> {
-        Ok(self.verify_commit("MERGE_HEAD")?.is_some())
+    /// Starts merging `commit` into the current branch without committing, even when it could
+    /// fast-forward. Renames are not detected. No merge may be in progress. [`MergeOutcome::Merged`]
+    /// when every path merged; the merge is left in progress either way.
+    /// [`Error::GitIdentityMissing`] when there is no author to merge as; no merge starts then.
+    pub fn merge_no_commit(&self, commit: &CommitId) -> Result<MergeOutcome> {
+        let args = [
+            "merge",
+            "--quiet",
+            "--no-commit",
+            "--no-ff",
+            "--no-squash",
+            "--no-log",
+            "--no-autostash",
+            "--no-verify",
+            "--no-verify-signatures",
+            "-X",
+            "no-renames",
+            commit.as_str(),
+        ];
+        let out = self.output(&args)?;
+        if self.merge_head()?.is_none() {
+            return Err(if out.status.success() {
+                Error::GitOutput { command: "merge" }
+            } else if !self.has_identity()? {
+                Error::GitIdentityMissing
+            } else {
+                failure("merge", &out)
+            });
+        }
+        Ok(if out.status.success() {
+            MergeOutcome::Merged
+        } else {
+            MergeOutcome::Conflicted
+        })
+    }
+
+    /// The commit being merged. `None` when no merge is in progress.
+    pub fn merge_head(&self) -> Result<Option<CommitId>> {
+        self.verify_commit("MERGE_HEAD")
+    }
+
+    /// Makes `paths` in the index and the work tree what they are in `commit`, resolving their
+    /// conflicts.
+    pub fn checkout_paths(&self, commit: &CommitId, paths: &[&str]) -> Result<()> {
+        let mut args = vec!["checkout", "-q", commit.as_str(), "--"];
+        args.extend_from_slice(paths);
+        self.run("checkout", &args).map(drop)
+    }
+
+    /// Removes `paths` from the index and the work tree, resolving their conflicts. Paths that do
+    /// not exist are skipped.
+    pub fn remove_paths(&self, paths: &[&str]) -> Result<()> {
+        let mut args = vec!["rm", "-q", "-f", "--ignore-unmatch", "--"];
+        args.extend_from_slice(paths);
+        self.run("rm", &args).map(drop)
+    }
+
+    /// Whether the index has paths with unresolved conflicts.
+    pub fn has_unmerged_paths(&self) -> Result<bool> {
+        Ok(!self.run("ls-files", &["ls-files", "-u", "-z"])?.is_empty())
     }
 
     pub fn merge_abort(&self) -> Result<()> {
@@ -674,6 +736,8 @@ mod tests {
             [
                 "-c",
                 "commit.gpgsign=false",
+                "-c",
+                "rerere.enabled=false",
                 "-c",
                 "core.hooksPath=/dev/null",
                 "-c",
