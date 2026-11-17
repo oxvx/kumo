@@ -78,7 +78,7 @@ fn read_text(path: &str) -> String {
 }
 
 fn sealed_key() -> SealedKey {
-    Manifest::from_toml(&read_text("kumo.toml"))
+    Manifest::from_toml(&read("kumo.toml"))
         .unwrap()
         .sealed_key
         .unwrap()
@@ -97,7 +97,13 @@ fn sealed_key_opens_only_with_its_passphrase() {
 #[test]
 fn kumo_toml_round_trips_byte_for_byte() {
     let text = read_text("kumo.toml");
-    assert_eq!(Manifest::from_toml(&text).unwrap().to_toml().unwrap(), text);
+    assert_eq!(
+        Manifest::from_toml(text.as_bytes())
+            .unwrap()
+            .to_toml()
+            .unwrap(),
+        text
+    );
 }
 
 #[test]
@@ -105,12 +111,15 @@ fn stored_files_decode_and_encode_byte_for_byte() {
     let data_key = sealed_key().open(&SecretString::from(PASSPHRASE)).unwrap();
     let keys = StoreKeys::derive(&data_key);
     for fixture in fixtures() {
-        let id = fixture.id;
+        let id: EntryId = fixture.id.parse().unwrap();
         let entry = read_text(&format!("entries/{id}.toml"));
         let stored = read(&format!("store/{id}"));
-        assert_eq!(Entry::from_toml(&entry).unwrap(), fixture.entry, "{id}");
+        assert_eq!(
+            Entry::from_toml(id, entry.as_bytes()).unwrap(),
+            fixture.entry,
+            "{id}"
+        );
         assert_eq!(fixture.entry.to_toml().unwrap(), entry, "{id}");
-        let id: EntryId = id.parse().unwrap();
         let entry = &fixture.entry;
         assert_eq!(
             codec::decode(id, entry, &keys, &stored).unwrap(),

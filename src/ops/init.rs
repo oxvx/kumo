@@ -39,7 +39,7 @@ pub fn first_run(env: &Env, kdf: KdfParams, url: &str, machine_name: MachineName
             let bytes = git
                 .show_file(&head, MANIFEST_FILE)?
                 .ok_or(Error::NotADataRepo)?;
-            Manifest::from_toml_bytes(&bytes)?;
+            Manifest::from_toml(&bytes)?;
             let state = State {
                 base_commit: Some(head),
                 ..State::default()

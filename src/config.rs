@@ -4,7 +4,6 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 
 use crate::fs::{self, atomic};
@@ -26,24 +25,23 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn from_toml(text: &str) -> Result<Self> {
-        toml::from_str(text).map_err(|source| Error::Parse { file: FILE, source })
+    /// Bytes that are not UTF-8 TOML are an [`Error::Parse`].
+    pub fn from_toml(bytes: &[u8]) -> Result<Self> {
+        toml::from_slice(bytes).map_err(|source| Error::Parse {
+            file: FILE.to_owned(),
+            source,
+        })
     }
 
     pub fn to_toml(&self) -> Result<String> {
         Ok(toml::to_string(self)?)
     }
 
-    /// `None` when the file does not exist. Text that is not UTF-8 is a parse error.
+    /// `None` when the file does not exist.
     pub fn load(path: &Path) -> Result<Option<Self>> {
-        let Some(bytes) = fs::read_optional(path)? else {
-            return Ok(None);
-        };
-        let text = std::str::from_utf8(&bytes).map_err(|e| Error::Parse {
-            file: FILE,
-            source: toml::de::Error::custom(e),
-        })?;
-        Self::from_toml(text).map(Some)
+        fs::read_optional(path)?
+            .map(|bytes| Self::from_toml(&bytes))
+            .transpose()
     }
 
     /// Writes the file with mode 0600. Its directory must already exist.
@@ -167,19 +165,21 @@ mod tests {
     fn round_trips_its_exact_text() {
         let text = config("a").to_toml().unwrap();
         assert_eq!(text, "machine = \"a\"\n");
-        assert_eq!(Config::from_toml(&text).unwrap(), config("a"));
+        assert_eq!(Config::from_toml(text.as_bytes()).unwrap(), config("a"));
     }
 
     #[test]
     fn rejects_invalid_config_text() {
-        for bad in ["", "machine = \"a\"\nextra = 1\n", "machine = \"\"\n"] {
+        for bad in [
+            &b""[..],
+            b"machine = \"a\"\nextra = 1\n",
+            b"machine = \"\"\n",
+            b"machine = \"\xff\"\n",
+        ] {
             assert!(
                 matches!(
                     Config::from_toml(bad),
-                    Err(Error::Parse {
-                        file: "config.toml",
-                        ..
-                    })
+                    Err(Error::Parse { file, .. }) if file == "config.toml"
                 ),
                 "{bad:?}"
             );
@@ -203,10 +203,7 @@ mod tests {
         std::fs::write(&path, b"machine = \"\xff\"\n").unwrap();
         assert!(matches!(
             Config::load(&path),
-            Err(Error::Parse {
-                file: "config.toml",
-                ..
-            })
+            Err(Error::Parse { file, .. }) if file == "config.toml"
         ));
     }
 }

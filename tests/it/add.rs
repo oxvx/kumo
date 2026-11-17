@@ -42,11 +42,11 @@ fn decode_store(m: &Machine, id: EntryId) -> Vec<u8> {
         .unwrap()
         .open(&SecretString::from(PASSPHRASE))
         .unwrap();
-    let entry = std::fs::read_to_string(m.repo().join(format!("entries/{id}.toml"))).unwrap();
+    let entry = std::fs::read(m.repo().join(format!("entries/{id}.toml"))).unwrap();
     let stored = std::fs::read(m.repo().join(format!("store/{id}"))).unwrap();
     codec::decode(
         id,
-        &Entry::from_toml(&entry).unwrap(),
+        &Entry::from_toml(id, &entry).unwrap(),
         &StoreKeys::derive(&data_key),
         &stored,
     )

@@ -304,5 +304,5 @@ pub(crate) fn sealed_key_at(git: &Git, commit: &CommitId) -> Result<Option<Seale
     let bytes = git
         .show_file(commit, MANIFEST_FILE)?
         .ok_or(Error::NotADataRepo)?;
-    Ok(Manifest::from_toml_bytes(&bytes)?.sealed_key)
+    Ok(Manifest::from_toml(&bytes)?.sealed_key)
 }

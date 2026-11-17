@@ -17,7 +17,7 @@ fn passphrase_to_stored_content_and_back() {
     .to_toml()
     .unwrap();
 
-    let data_key = Manifest::from_toml(&text)
+    let data_key = Manifest::from_toml(text.as_bytes())
         .unwrap()
         .sealed_key
         .unwrap()

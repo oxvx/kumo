@@ -14,7 +14,7 @@ pub enum Error {
 
     #[error("cannot parse {file}")]
     Parse {
-        file: &'static str,
+        file: String,
         #[source]
         source: toml::de::Error,
     },

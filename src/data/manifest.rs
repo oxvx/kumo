@@ -14,8 +14,11 @@ pub const FORMAT: i64 = 1;
 
 const FILE: &str = super::MANIFEST_FILE;
 
-fn parse_table(text: &str) -> Result<toml::Table> {
-    toml::from_str(text).map_err(|source| Error::Parse { file: FILE, source })
+fn parse_error(source: toml::de::Error) -> Error {
+    Error::Parse {
+        file: FILE.to_owned(),
+        source,
+    }
 }
 
 fn format_of(table: &toml::Table) -> Result<i64> {
@@ -36,27 +39,18 @@ impl Manifest {
     /// Reads and parses the `kumo.toml` file at `path`.
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path).map_err(Error::io("read", path))?;
-        Self::from_toml_bytes(&bytes)
+        Self::from_toml(&bytes)
     }
 
-    /// [`Manifest::from_toml`] on file contents, which must be UTF-8.
-    pub fn from_toml_bytes(bytes: &[u8]) -> Result<Self> {
-        let text =
-            std::str::from_utf8(bytes).map_err(|_| Error::InvalidManifest("not UTF-8 text"))?;
-        Self::from_toml(text)
-    }
-
-    /// Parses `kumo.toml`. [`Error::UnsupportedFormat`] for another format, before any other
-    /// check.
-    pub fn from_toml(text: &str) -> Result<Self> {
-        let table = parse_table(text)?;
+    /// Parses `kumo.toml`. Bytes that are not UTF-8 TOML are an [`Error::Parse`]. A file in another
+    /// format is [`Error::UnsupportedFormat`], before any other check of its fields.
+    pub fn from_toml(bytes: &[u8]) -> Result<Self> {
+        let table: toml::Table = toml::from_slice(bytes).map_err(parse_error)?;
         let format = format_of(&table)?;
         if format != FORMAT {
             return Err(Error::UnsupportedFormat { found: format });
         }
-        let raw: ManifestToml = table
-            .try_into()
-            .map_err(|source| Error::Parse { file: FILE, source })?;
+        let raw: ManifestToml = table.try_into().map_err(parse_error)?;
         let sealed_key = raw.sealed_key.map(SealedKey::try_from).transpose()?;
         Ok(Self { sealed_key })
     }
@@ -168,7 +162,7 @@ mod tests {
         let empty = Manifest::default();
         assert_eq!(empty.to_toml().unwrap(), "format = 1\n");
         assert_eq!(
-            Manifest::from_toml(&empty.to_toml().unwrap()).unwrap(),
+            Manifest::from_toml(empty.to_toml().unwrap().as_bytes()).unwrap(),
             empty
         );
 
@@ -180,7 +174,7 @@ mod tests {
                 && text.contains("[sealed_key.scrypt]"),
             "{text}"
         );
-        assert_eq!(Manifest::from_toml(&text).unwrap(), manifest);
+        assert_eq!(Manifest::from_toml(text.as_bytes()).unwrap(), manifest);
     }
 
     #[test]
@@ -196,27 +190,25 @@ mod tests {
     }
 
     #[test]
-    fn from_toml_bytes_needs_utf8() {
-        assert_eq!(
-            Manifest::from_toml_bytes(b"format = 1\n").unwrap(),
-            Manifest::default()
+    fn text_that_is_not_utf8_is_a_parse_error() {
+        let err = Manifest::from_toml(b"format = 1\n# \xff\n").unwrap_err();
+        assert!(
+            matches!(&err, Error::Parse { file, .. } if file == "kumo.toml"),
+            "{err:?}"
         );
-        assert!(matches!(
-            Manifest::from_toml_bytes(b"format = 1\n# \xff\n"),
-            Err(Error::InvalidManifest("not UTF-8 text"))
-        ));
+        assert_eq!(err.to_string(), "cannot parse kumo.toml");
     }
 
     #[test]
     fn newer_format_is_reported_before_other_errors() {
-        let err = Manifest::from_toml("format = 99\nfuture = true\n").unwrap_err();
+        let err = Manifest::from_toml(b"format = 99\nfuture = true\n").unwrap_err();
         assert!(matches!(err, Error::UnsupportedFormat { found: 99 }));
     }
 
     #[test]
     fn other_formats_are_unsupported_with_a_hint() {
         for format in [0, 2] {
-            let err = Manifest::from_toml(&format!("format = {format}\n")).unwrap_err();
+            let err = Manifest::from_toml(format!("format = {format}\n").as_bytes()).unwrap_err();
             assert!(
                 matches!(err, Error::UnsupportedFormat { found } if found == format),
                 "{format}"
@@ -227,16 +219,14 @@ mod tests {
 
     #[test]
     fn rejects_bad_files() {
+        let parse = |text: &str| Manifest::from_toml(text.as_bytes());
+        assert!(matches!(parse(""), Err(Error::InvalidManifest(_))));
         assert!(matches!(
-            Manifest::from_toml(""),
+            parse("format = \"1\"\n"),
             Err(Error::InvalidManifest(_))
         ));
         assert!(matches!(
-            Manifest::from_toml("format = \"1\"\n"),
-            Err(Error::InvalidManifest(_))
-        ));
-        assert!(matches!(
-            Manifest::from_toml("format = 1\nextra = 1\n"),
+            parse("format = 1\nextra = 1\n"),
             Err(Error::Parse { .. })
         ));
 
@@ -246,38 +236,26 @@ mod tests {
             assert!(text.contains(&prefix), "{field}");
             let longer = text.replacen(&prefix, &format!("{prefix}AAAA"), 1);
             assert!(
-                matches!(Manifest::from_toml(&longer), Err(Error::Parse { .. })),
+                matches!(parse(&longer), Err(Error::Parse { .. })),
                 "{field}"
             );
         }
         let unknown_in_key = text.replacen("[sealed_key]\n", "[sealed_key]\nextra = 1\n", 1);
-        assert!(matches!(
-            Manifest::from_toml(&unknown_in_key),
-            Err(Error::Parse { .. })
-        ));
+        assert!(matches!(parse(&unknown_in_key), Err(Error::Parse { .. })));
         let unknown_in_scrypt = text.replacen(
             "[sealed_key.scrypt]\n",
             "[sealed_key.scrypt]\nextra = 1\n",
             1,
         );
         assert!(matches!(
-            Manifest::from_toml(&unknown_in_scrypt),
+            parse(&unknown_in_scrypt),
             Err(Error::Parse { .. })
         ));
         let wrong_table = text.replace("[sealed_key", "[key");
-        assert!(matches!(
-            Manifest::from_toml(&wrong_table),
-            Err(Error::Parse { .. })
-        ));
+        assert!(matches!(parse(&wrong_table), Err(Error::Parse { .. })));
         let no_scrypt = text.split("[sealed_key.scrypt]").next().unwrap();
-        assert!(matches!(
-            Manifest::from_toml(no_scrypt),
-            Err(Error::Parse { .. })
-        ));
+        assert!(matches!(parse(no_scrypt), Err(Error::Parse { .. })));
         let weak = text.replace("log_n = 4", "log_n = 0");
-        assert!(matches!(
-            Manifest::from_toml(&weak),
-            Err(Error::InvalidKdfParams { .. })
-        ));
+        assert!(matches!(parse(&weak), Err(Error::InvalidKdfParams { .. })));
     }
 }

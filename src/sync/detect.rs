@@ -141,9 +141,7 @@ pub(crate) fn read_entries(git: &Git, tree: &EntryTree) -> Result<BTreeMap<Entry
     let blobs: Vec<ObjectId> = tree.values().map(|b| b.entry_blob.clone()).collect();
     let mut entries = BTreeMap::new();
     for (id, bytes) in tree.keys().zip(git.read_blobs(&blobs)?) {
-        let text =
-            std::str::from_utf8(&bytes).map_err(|_| Error::InvalidEntry("not UTF-8 text"))?;
-        entries.insert(*id, Entry::from_toml(text)?);
+        entries.insert(*id, Entry::from_toml(*id, &bytes)?);
     }
     Ok(entries)
 }

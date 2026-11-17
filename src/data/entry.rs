@@ -87,9 +87,11 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn from_toml(text: &str) -> Result<Self> {
-        toml::from_str(text).map_err(|source| Error::Parse {
-            file: "entry",
+    /// Parses the entry file of `id`. Bytes that are not UTF-8 TOML are an [`Error::Parse`] naming
+    /// `entries/<id>.toml`.
+    pub fn from_toml(id: EntryId, bytes: &[u8]) -> Result<Self> {
+        toml::from_slice(bytes).map_err(|source| Error::Parse {
+            file: super::entry_file(id),
             source,
         })
     }
@@ -101,7 +103,8 @@ impl Entry {
 
 /// Reads the entries directory `dir`, in which every item must be a regular `<id>.toml` file. A
 /// missing directory has no entries; anything else at `dir`, even a symlink to a directory, is an
-/// error.
+/// error. A file that cannot be read is an [`Error::Io`]; one that is not UTF-8 TOML is an
+/// [`Error::Parse`] naming it.
 pub fn load_entries(dir: &Path) -> Result<BTreeMap<EntryId, Entry>> {
     match std::fs::symlink_metadata(dir) {
         Ok(metadata) if metadata.is_dir() => {}
@@ -118,8 +121,8 @@ pub fn load_entries(dir: &Path) -> Result<BTreeMap<EntryId, Entry>> {
         if !file_type.is_file() {
             return Err(Error::NotAFile { path });
         }
-        let text = std::fs::read_to_string(&path).map_err(Error::io("read", &path))?;
-        entries.insert(id, Entry::from_toml(&text)?);
+        let bytes = std::fs::read(&path).map_err(Error::io("read", &path))?;
+        entries.insert(id, Entry::from_toml(id, &bytes)?);
     }
     Ok(entries)
 }
@@ -284,6 +287,12 @@ mod tests {
         }
     }
 
+    const ID_FILE: &str = "entries/00ff10a0b0c0.toml";
+
+    fn id() -> EntryId {
+        "00ff10a0b0c0".parse().unwrap()
+    }
+
     fn entry(encryption: Encryption) -> Entry {
         Entry {
             path: "~/.config/app/.env".parse().unwrap(),
@@ -306,7 +315,7 @@ mod tests {
                 text.contains(&format!("encryption = \"{}\"", e.encryption.name())),
                 "{text}"
             );
-            assert_eq!(Entry::from_toml(&text).unwrap(), e);
+            assert_eq!(Entry::from_toml(id(), text.as_bytes()).unwrap(), e);
         }
     }
 
@@ -335,8 +344,8 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    Entry::from_toml(&format!("{base}{bad}")),
-                    Err(Error::Parse { file: "entry", .. })
+                    Entry::from_toml(id(), format!("{base}{bad}").as_bytes()),
+                    Err(Error::Parse { file, .. }) if file == ID_FILE
                 ),
                 "{bad}"
             );
@@ -349,12 +358,29 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    Entry::from_toml(bad),
-                    Err(Error::Parse { file: "entry", .. })
+                    Entry::from_toml(id(), bad.as_bytes()),
+                    Err(Error::Parse { file, .. }) if file == ID_FILE
                 ),
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn load_names_an_entry_file_that_is_not_utf8() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("entries");
+        std::fs::create_dir(&dir).unwrap();
+        let text = entry(Encryption::File).to_toml().unwrap();
+        let mut bytes = text.into_bytes();
+        bytes.extend_from_slice(b"# \xff\n");
+        std::fs::write(dir.join(format!("{}.toml", id())), bytes).unwrap();
+        let err = load_entries(&dir).unwrap_err();
+        assert!(
+            matches!(&err, Error::Parse { file, .. } if file == ID_FILE),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), format!("cannot parse {ID_FILE}"));
     }
 
     #[test]
