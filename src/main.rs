@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use kumo::crypto::kdf::KdfParams;
 use kumo::env::{Clock, Env};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -47,12 +48,18 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Cli::Run) => {
-            let Some(_env) = env_from(std::env::var_os("HOME")) else {
+            let Some(env) = env_from(std::env::var_os("HOME")) else {
                 eprintln!("kumo: HOME must be an absolute path");
                 return ExitCode::FAILURE;
             };
-            println!("kumo {VERSION}: not implemented yet");
-            ExitCode::SUCCESS
+            let hostname = gethostname::gethostname().to_string_lossy().into_owned();
+            match kumo::tui::run(&env, KdfParams::default(), &hostname) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("kumo: {e}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Err(UnknownArg(arg)) => {
             eprintln!("kumo: unknown argument '{arg}'");

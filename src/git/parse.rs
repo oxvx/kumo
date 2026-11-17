@@ -122,7 +122,7 @@ pub(crate) fn sanitize_stderr(stderr: &[u8]) -> String {
 }
 
 /// Replaces the user information in every `scheme://user:password@host` with `***`.
-fn redact_urls(text: &str) -> String {
+pub(crate) fn redact_urls(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find("://") {

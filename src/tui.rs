@@ -1,0 +1,121 @@
+//! The terminal interface, drawn inline below the shell prompt as a conversation. The worker thread
+//! runs the engine and sends its questions and results over a channel; the calling thread reads
+//! the keys, prints the finished notes and redraws the live area after every event.
+
+mod app;
+mod input;
+mod theme;
+mod view;
+mod worker;
+
+use std::io::{self, IsTerminal};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
+
+use ratatui::backend::CrosstermBackend;
+use ratatui::crossterm::event::{self, Event as TerminalEvent, KeyEvent, KeyEventKind};
+use ratatui::crossterm::terminal;
+use ratatui::{DefaultTerminal, Terminal, TerminalOptions, Viewport};
+
+use crate::crypto::kdf::KdfParams;
+use crate::env::Env;
+use crate::tui::app::{App, Effect};
+use crate::tui::worker::FromWorker;
+
+/// How long to wait for a key before checking the worker's channel again.
+const KEY_WAIT: Duration = Duration::from_millis(50);
+
+/// Everything the drawing thread waits for.
+#[derive(Debug)]
+pub(crate) enum Event {
+    Key(KeyEvent),
+    Resize,
+    Worker(FromWorker),
+}
+
+/// Runs kumo in the terminal until the user quits. `kdf` is used only to create a new data key, and
+/// `hostname` is offered as the name of this machine. Fails before touching anything when stdin or
+/// stdout is not a terminal.
+pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(io::Error::other("stdin and stdout must be a terminal"));
+    }
+    restore_on_panic();
+    terminal::enable_raw_mode()?;
+    let _restore = RestoreTerminal;
+    let options = TerminalOptions {
+        viewport: Viewport::Inline(view::LIVE_ROWS),
+    };
+    let mut terminal = Terminal::with_options(CrosstermBackend::new(io::stdout()), options)?;
+    let (events_tx, events) = mpsc::channel();
+    let worker = worker::spawn(env.clone(), kdf, events_tx);
+    let mut app = App::new(app::suggested_machine_name(hostname));
+    let mut effect = Some(app.start());
+    loop {
+        view::print_notes(&mut terminal, &app.take_notes())?;
+        match effect.take() {
+            Some(Effect::Run(job)) => worker.send(job),
+            Some(Effect::Answer(answer)) => worker.answer(answer),
+            Some(Effect::Quit) => break,
+            Some(Effect::ForceQuit) => return clear_live_area(&mut terminal),
+            None => {}
+        }
+        terminal.draw(|frame| view::draw(frame, &app, env.now()))?;
+        match next_event(&events) {
+            Ok(event) => effect = app.update(event),
+            Err(e) => {
+                let _ = clear_live_area(&mut terminal);
+                return Err(e);
+            }
+        }
+    }
+    clear_live_area(&mut terminal)?;
+    worker.shut_down();
+    Ok(())
+}
+
+/// Erases the live area and leaves the cursor where it began, below the last note.
+fn clear_live_area(terminal: &mut DefaultTerminal) -> io::Result<()> {
+    let top = terminal.get_frame().area().as_position();
+    terminal.clear()?;
+    terminal.set_cursor_position(top)
+}
+
+/// Turns raw mode off before a panic is reported.
+fn restore_on_panic() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = terminal::disable_raw_mode();
+        report(info);
+    }));
+}
+
+struct RestoreTerminal;
+
+impl Drop for RestoreTerminal {
+    fn drop(&mut self) {
+        let _ = terminal::disable_raw_mode();
+    }
+}
+
+/// The next message from the worker, key press or resize. Keys are read on the drawing thread.
+fn next_event(worker_events: &Receiver<Event>) -> io::Result<Event> {
+    loop {
+        match worker_events.try_recv() {
+            Ok(event) => return Ok(event),
+            Err(TryRecvError::Disconnected) => {
+                return Err(io::Error::other("stopped after an internal error"));
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+        if event::poll(KEY_WAIT)? {
+            match event::read()? {
+                TerminalEvent::Key(key) if key.kind == KeyEventKind::Press => {
+                    return Ok(Event::Key(key));
+                }
+                TerminalEvent::Resize(..) => return Ok(Event::Resize),
+                _ => {}
+            }
+        }
+    }
+}

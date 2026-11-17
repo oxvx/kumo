@@ -14,5 +14,6 @@ pub mod git;
 pub mod ops;
 pub mod state;
 pub mod sync;
+pub mod tui;
 
 pub use error::{Error, Result};

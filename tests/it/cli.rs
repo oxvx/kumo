@@ -25,10 +25,16 @@ fn needs_an_absolute_home() {
 }
 
 #[test]
-fn runs_with_an_absolute_home() {
+fn refuses_to_run_without_a_terminal() {
     let home = tempfile::tempdir().unwrap();
     let out = kumo_with_home(&[], Some(home.path().as_os_str()));
-    assert!(out.status.success());
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("kumo: stdin and stdout must be a terminal"),
+        "{stderr}"
+    );
+    assert!(!home.path().join(".kumo").exists());
 }
 
 #[test]
