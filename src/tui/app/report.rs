@@ -1,4 +1,4 @@
-//! What a screen tells the user about an error or the result of a job.
+//! What the notes tell the user about an error or the result of a job.
 
 use std::error::Error as _;
 

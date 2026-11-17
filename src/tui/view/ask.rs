@@ -6,7 +6,7 @@ use crate::tui::view::Page;
 
 pub(super) fn page(ask: &Ask) -> Page {
     let mut page = Page {
-        keys: "Enter continue · Esc cancel",
+        keys: &[("Enter", "continue"), ("Esc", "cancel")],
         ..Page::default()
     };
     match ask {
@@ -22,8 +22,8 @@ pub(super) fn page(ask: &Ask) -> Page {
             }
         }
         Ask::Confirm => {
-            page.head(Line::styled("Sync these changes? (y/n)", theme::TITLE));
-            page.keys = "y or Enter sync · n or Esc cancel";
+            page.row(Line::styled("Sync these changes? (y/n)", theme::TITLE));
+            page.keys = &[("y/Enter", "sync"), ("n/Esc", "cancel")];
         }
     }
     page

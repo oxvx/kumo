@@ -11,67 +11,104 @@ mod notes;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ratatui::Frame;
+use ratatui::buffer::CellWidth;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Paragraph};
 
 pub(crate) use notes::print_notes;
 
 use crate::sync::RepoStatus;
-use crate::tui::app::{App, Report, Screen, VERSION, count};
+use crate::tui::app::{App, Screen, VERSION, count};
 use crate::tui::input::TextInput;
 use crate::tui::theme;
 
-/// Rows of the live area: a rule, the current question, the keys and the status.
-pub(crate) const LIVE_ROWS: u16 = 10;
+/// Rows a [`Page`] can show besides its rule: its rows and its description together.
+const PAGE_ROWS: u16 = 2;
+
+/// Rows of the live area: a blank row, a rule, a [`Page`] with its rule, the keys, the status and a
+/// blank row.
+pub(crate) const LIVE_ROWS: u16 = 1 + 1 + (PAGE_ROWS + 1) + 1 + 1 + 1;
 
 /// Draws `app` in the live area. `now` is the time the status line counts from.
 pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime) {
-    let [rule, content, keys, status] = Layout::vertical([
+    let [_, rule, content, keys, status, _] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(PAGE_ROWS + 1),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    frame.render_widget(Block::new().borders(Borders::TOP).style(theme::KEYS), rule);
+    draw_rule(frame, rule);
     let page = match app.screen() {
-        Screen::Busy(label) => busy::page(label, app.quitting()),
+        Screen::Busy(label) => busy::page(label),
         Screen::Ask(ask) => ask::page(ask),
         Screen::FirstRun(form) => first_run::page(form),
-        Screen::NameMachine { input, error } => first_run::name_page(input, error.as_ref()),
+        Screen::NameMachine(input) => first_run::name_page(input),
         Screen::Menu(item) => menu::page(*item),
-        Screen::Files { input, error } => files::page(input, error.as_ref()),
+        Screen::Files { input, .. } => files::page(input),
         Screen::Stopped => busy::stopped(),
     };
-    frame.render_widget(Paragraph::new(page.keys).style(theme::KEYS), keys);
+    frame.render_widget(Paragraph::new(keys_line(page.keys)), keys);
     page.render(frame, content);
-    let status_text = status_line(app.status(), now);
-    frame.render_widget(Paragraph::new(status_text).style(theme::KEYS), status);
+    frame.render_widget(Paragraph::new(status_line(app.status(), now)), status);
 }
 
-/// What the live area shows. `head` is drawn without wrapping, so that the cursor can be placed in
-/// it; a line with the cursor beyond the right edge is shifted left until the cursor shows. `body`
-/// follows it, wrapped.
+fn draw_rule(frame: &mut Frame, area: Rect) {
+    frame.render_widget(Block::new().borders(Borders::TOP).style(theme::RULE), area);
+}
+
+/// A key and what it does.
+type Key = (&'static str, &'static str);
+
+/// The spans of each of `parts` in one line, with ` · ` in [`theme::RULE`] between parts.
+fn separated<P>(parts: impl IntoIterator<Item = P>) -> Line<'static>
+where
+    P: IntoIterator<Item = Span<'static>>,
+{
+    let mut spans = Vec::new();
+    for (at, part) in parts.into_iter().enumerate() {
+        if at > 0 {
+            spans.push(Span::styled(" · ", theme::RULE));
+        }
+        spans.extend(part);
+    }
+    Line::from(spans)
+}
+
+/// `keys` as `<key> <action> · <key> <action>`.
+fn keys_line(keys: &[Key]) -> Line<'static> {
+    separated(keys.iter().map(|&(key, action)| {
+        [
+            Span::styled(key, theme::KEY),
+            Span::styled(format!(" {action}"), theme::TEXT),
+        ]
+    }))
+}
+
+/// What the live area shows: its rows, a rule below them, then its description. A page without
+/// rows keeps one empty row above the rule. Rows are not wrapped; a row with the cursor beyond the
+/// right edge is shifted left by whole characters until the cursor shows.
 #[derive(Default)]
 struct Page {
-    head: Vec<Line<'static>>,
-    body: Vec<Line<'static>>,
-    keys: &'static str,
-    /// Column and row of the cursor in `head`.
+    rows: Vec<Line<'static>>,
+    description: Option<&'static str>,
+    keys: &'static [Key],
+    /// Column and row of the cursor.
     cursor: Option<(usize, usize)>,
 }
 
 impl Page {
-    fn head(&mut self, line: Line<'static>) {
-        self.head.push(line);
+    fn row(&mut self, line: Line<'static>) {
+        self.rows.push(line);
     }
 
-    fn body(&mut self, text: &str, style: Style) {
-        for line in text.lines() {
-            self.body.push(Line::styled(line.to_owned(), style));
-        }
+    /// Text below the rule.
+    fn description(&mut self, text: &'static str) {
+        self.description = Some(text);
     }
 
     /// A field showing `before` and `after` after `label`, with the cursor between them when
@@ -80,9 +117,9 @@ impl Page {
         let label = format!("{label} › ");
         if focused {
             let column = Span::raw(&label).width() + Span::raw(before).width();
-            self.cursor = Some((column, self.head.len()));
+            self.cursor = Some((column, self.rows.len()));
         }
-        self.head.push(Line::from(vec![
+        self.rows.push(Line::from(vec![
             Span::styled(label, theme::TITLE),
             Span::raw(format!("{before}{after}")),
         ]));
@@ -94,50 +131,54 @@ impl Page {
         self.field(label, before, after, focused);
     }
 
-    /// The report's message, details and hint in the body.
-    fn report(&mut self, report: &Report) {
-        let style = if report.failed {
-            theme::ERROR
-        } else {
-            Style::new()
-        };
-        self.body(&report.message, style);
-        for detail in &report.details {
-            self.body(&format!("  {detail}"), style);
-        }
-        if let Some(hint) = report.hint {
-            self.body(hint, theme::HINT);
-        }
-    }
-
     fn render(self, frame: &mut Frame, area: Rect) {
-        let [head, body] = Layout::vertical([
-            Constraint::Length(cells(self.head.len())),
-            Constraint::Min(0),
-        ])
-        .areas(area);
-        let width = usize::from(head.width);
-        for (row, line) in self.head.into_iter().enumerate() {
-            let line_area = Rect {
-                y: offset(head.y, row),
+        debug_assert!(
+            self.rows.len() + usize::from(self.description.is_some()) <= usize::from(PAGE_ROWS),
+            "a page has more rows than the live area"
+        );
+        let fields = self.rows.len().max(1);
+        let below = |by: usize| {
+            Rect {
+                y: offset(area.y, by),
                 height: 1,
-                ..head
+                ..area
             }
-            .intersection(head);
+            .intersection(area)
+        };
+        draw_rule(frame, below(fields));
+        if let Some(text) = self.description {
+            let paragraph = Paragraph::new(Line::styled(text, theme::TEXT));
+            frame.render_widget(paragraph, below(fields + 1));
+        }
+        let width = usize::from(area.width);
+        for (row, line) in self.rows.into_iter().enumerate() {
+            let line_area = below(row);
             let mut shift = 0;
             if let Some((column, _)) = self.cursor.filter(|&(_, cursor_row)| cursor_row == row) {
-                shift = (column + 1).saturating_sub(width);
-                let position = Position::new(offset(head.x, column - shift), line_area.y);
-                if head.contains(position) {
+                shift = whole_graphemes(&line, (column + 1).saturating_sub(width));
+                let position =
+                    Position::new(offset(area.x, column.saturating_sub(shift)), line_area.y);
+                if area.contains(position) {
                     frame.set_cursor_position(position);
                 }
             }
             let paragraph = Paragraph::new(line).scroll((0, cells(shift)));
             frame.render_widget(paragraph, line_area);
         }
-        let body_paragraph = Paragraph::new(self.body).wrap(Wrap { trim: false });
-        frame.render_widget(body_paragraph, body);
     }
+}
+
+/// The width of the fewest leading graphemes of `line` that are together at least `at_least`
+/// cells wide, or the width of the whole `line` when it is narrower.
+fn whole_graphemes(line: &Line, at_least: usize) -> usize {
+    let mut width = 0;
+    for grapheme in line.styled_graphemes(Style::default()) {
+        if width >= at_least {
+            break;
+        }
+        width += usize::from(grapheme.symbol.cell_width());
+    }
+    width
 }
 
 /// `n` as a count of screen cells, stopping at the largest one.
@@ -151,21 +192,27 @@ fn offset(base: u16, by: usize) -> u16 {
 }
 
 /// `kumo <version> · <machine> · <n> files · last sync <when> · <n> commits not pushed`.
-fn status_line(status: Option<&RepoStatus>, now: SystemTime) -> String {
-    let Some(status) = status else {
-        return format!("kumo {VERSION} · not set up");
-    };
-    let tracked = u64::try_from(status.tracked).unwrap_or(u64::MAX);
-    let mut parts = vec![
-        format!("kumo {VERSION}"),
-        status.machine_name.to_string(),
-        count(tracked, "file"),
-        format!("last sync {}", ago(now, status.last_sync)),
-    ];
-    if let Some(unpushed) = status.unpushed.filter(|&n| n > 0) {
-        parts.push(format!("{} not pushed", count(unpushed, "commit")));
+fn status_line(status: Option<&RepoStatus>, now: SystemTime) -> Line<'static> {
+    let mut parts = vec![Span::styled(format!("kumo {VERSION}"), theme::TEXT)];
+    match status {
+        None => parts.push(Span::styled("not set up", theme::TEXT)),
+        Some(status) => {
+            let tracked = u64::try_from(status.tracked).unwrap_or(u64::MAX);
+            parts.extend([
+                Span::styled(status.machine_name.to_string(), theme::VALUE),
+                Span::styled(count(tracked, "file"), theme::COUNT),
+                Span::styled(
+                    format!("last sync {}", ago(now, status.last_sync)),
+                    theme::TEXT,
+                ),
+            ]);
+            if let Some(unpushed) = status.unpushed.filter(|&n| n > 0) {
+                let text = format!("{} not pushed", count(unpushed, "commit"));
+                parts.push(Span::styled(text, theme::PENDING));
+            }
+        }
     }
-    parts.join(" · ")
+    separated(parts.into_iter().map(|span| [span]))
 }
 
 /// How long before `now` the Unix time `then` was, in the largest whole unit.

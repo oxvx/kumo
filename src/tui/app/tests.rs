@@ -39,7 +39,7 @@ fn opened() -> App {
     app.start();
     assert!(app.update(done(Outcome::Opened)).is_none());
     assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
-    assert_eq!(app.take_notes(), [Note::Info(format!("kumo {VERSION}"))]);
+    assert_eq!(app.take_notes(), [Note::Banner]);
     app
 }
 
@@ -82,6 +82,10 @@ fn the_first_run_needs_a_url_and_a_valid_name() {
     app.update(done(Outcome::NoDataRepo));
     app.take_notes();
     assert!(app.update(key(KeyCode::Enter)).is_none());
+    assert_eq!(
+        app.take_notes(),
+        [Note::Failed("Enter the remote URL.".to_owned())]
+    );
     typed(&mut app, "/tmp/remote.git ");
     assert!(app.update(key(KeyCode::Enter)).is_none());
     assert!(app.update(key(KeyCode::Enter)).is_none());
@@ -89,7 +93,14 @@ fn the_first_run_needs_a_url_and_a_valid_name() {
         panic!("{:?}", app.screen());
     };
     assert_eq!(form.focus, FirstRunField::MachineName);
-    assert!(form.error.is_some());
+    let notes = app.take_notes();
+    assert!(matches!(notes[..], [Note::Failed(_), ..]), "{notes:?}");
+    assert!(app.update(key(KeyCode::Enter)).is_none());
+    assert_eq!(app.take_notes(), notes);
+    let Screen::FirstRun(form) = app.screen() else {
+        panic!("{:?}", app.screen());
+    };
+    assert_eq!(form.url.text(), "/tmp/remote.git ");
 
     typed(&mut app, "Work Mac");
     match app.update(key(KeyCode::Enter)) {
@@ -154,7 +165,8 @@ fn a_failed_open_stops_until_r() {
     app.update(done(Outcome::Failed(locked)));
     assert!(matches!(app.screen(), Screen::Stopped));
     let notes = app.take_notes();
-    assert!(matches!(notes[0], Note::Failed(_)), "{notes:?}");
+    assert_eq!(notes[0], Note::Heading("Open ~/.kumo"));
+    assert!(matches!(notes[1], Note::Failed(_)), "{notes:?}");
     assert!(matches!(notes.last(), Some(Note::Hint(_))), "{notes:?}");
     assert!(app.update(ch('x')).is_none());
     assert!(matches!(app.update(ch('r')), Some(Effect::Run(Job::Open))));
@@ -182,7 +194,18 @@ fn the_files_screen_adds_a_valid_path() {
     app.update(ch('f'));
     typed(&mut app, ".kumo/x");
     assert!(app.update(key(KeyCode::Enter)).is_none());
-    assert!(matches!(app.screen(), Screen::Files { error: Some(_), .. }));
+    let Screen::Files { input, .. } = app.screen() else {
+        panic!("{:?}", app.screen());
+    };
+    assert_eq!(input.text(), "~/.kumo/x");
+    let notes = app.take_notes();
+    assert_eq!(notes[0], Note::Heading("Add a file"));
+    assert!(matches!(notes[1..], [Note::Failed(_), ..]), "{notes:?}");
+    assert!(
+        !notes
+            .iter()
+            .any(|note| matches!(note, Note::Entered { .. }))
+    );
     for _ in 0..".kumo/x".len() {
         app.update(key(KeyCode::Backspace));
     }
@@ -193,15 +216,25 @@ fn the_files_screen_adds_a_valid_path() {
     }
     app.update(done(Outcome::Added("~/.zshrc".parse().unwrap())));
     assert!(matches!(app.screen(), Screen::Menu(_)));
-    let notes = app.take_notes();
     assert_eq!(
-        notes[..2],
+        app.take_notes()[..2],
         [
-            Note::Heading("Add a file"),
-            Note::entered("Path", "~/.zshrc")
+            Note::entered("Path", "~/.zshrc"),
+            Note::Done("Added ~/.zshrc.".to_owned())
         ]
     );
-    assert_eq!(notes[2], Note::Done("Added ~/.zshrc.".to_owned()));
+}
+
+#[test]
+fn the_files_heading_is_noted_once_and_only_after_a_submit() {
+    let mut app = opened();
+    app.update(ch('f'));
+    app.update(key(KeyCode::Esc));
+    assert_eq!(app.take_notes(), []);
+    app.update(ch('f'));
+    typed(&mut app, ".zshrc");
+    app.update(key(KeyCode::Enter));
+    assert_eq!(app.take_notes()[0], Note::Heading("Add a file"));
 }
 
 #[test]
@@ -250,11 +283,18 @@ fn esc_cancels_a_question() {
         app.update(key(KeyCode::Esc)),
         Some(Effect::Answer(Answer::Passphrase(None)))
     ));
-    let mut app = asking(Question::Confirm(SyncPlan::default()));
-    assert!(matches!(
-        app.update(key(KeyCode::Esc)),
-        Some(Effect::Answer(Answer::Confirm(false)))
-    ));
+    for code in [KeyCode::Esc, KeyCode::Char('n')] {
+        let mut app = asking(Question::Confirm(SyncPlan::default()));
+        app.take_notes();
+        assert!(matches!(
+            app.update(key(code)),
+            Some(Effect::Answer(Answer::Confirm(false)))
+        ));
+        assert_eq!(
+            app.take_notes(),
+            [Note::entered("Sync these changes?", "no")]
+        );
+    }
 }
 
 #[test]
@@ -354,11 +394,13 @@ fn ctrl_c_quits_when_idle() {
 #[test]
 fn ctrl_c_during_a_question_cancels_it_then_quits() {
     let mut app = asking(Question::Passphrase { retry: false });
+    app.take_notes();
     assert!(matches!(
         app.update(ctrl('c')),
         Some(Effect::Answer(Answer::Passphrase(None)))
     ));
-    assert!(app.quitting());
+    assert!(matches!(app.screen(), Screen::Busy("Quitting…")));
+    assert!(matches!(app.take_notes()[..], [Note::Hint(_)]));
     assert!(matches!(
         app.update(asked(Question::Confirm(SyncPlan::default()))),
         Some(Effect::Answer(Answer::Confirm(false)))
@@ -373,8 +415,8 @@ fn ctrl_c_during_a_question_cancels_it_then_quits() {
 fn a_result_that_ends_while_quitting_is_still_noted() {
     let mut app = opened();
     app.update(ch('s'));
-    app.take_notes();
     assert!(app.update(ctrl('c')).is_none());
+    app.take_notes();
     assert!(matches!(
         app.update(done(Outcome::Failed(Error::PushRejected))),
         Some(Effect::Quit)
@@ -386,9 +428,11 @@ fn a_result_that_ends_while_quitting_is_still_noted() {
 fn a_second_ctrl_c_while_busy_quits_at_once() {
     let mut app = opened();
     app.update(ch('s'));
+    app.take_notes();
     assert!(app.update(ctrl('c')).is_none());
-    assert!(app.quitting());
+    assert!(matches!(app.take_notes()[..], [Note::Hint(_)]));
     assert!(matches!(app.update(ctrl('c')), Some(Effect::ForceQuit)));
+    assert_eq!(app.take_notes(), []);
 }
 
 #[test]

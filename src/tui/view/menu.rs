@@ -17,9 +17,16 @@ pub(super) fn page(selected: MenuItem) -> Page {
         spans.push(Span::raw("  "));
     }
     let mut page = Page {
-        keys: "←/→ move · Enter choose · s Sync · f Files · q Quit",
+        keys: &[
+            ("←/→", "move"),
+            ("Enter", "choose"),
+            ("s", "Sync"),
+            ("f", "Files"),
+            ("q", "Quit"),
+        ],
         ..Page::default()
     };
-    page.head(Line::from(spans));
+    page.row(Line::from(spans));
+    page.description(selected.description());
     page
 }

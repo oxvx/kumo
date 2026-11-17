@@ -74,11 +74,13 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Erases the live area and leaves the cursor where it began, below the last note.
+/// Erases the live area and leaves the cursor on its second row, one blank row below the last
+/// note.
 fn clear_live_area(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    let top = terminal.get_frame().area().as_position();
+    let mut below = terminal.get_frame().area().as_position();
+    below.y = below.y.saturating_add(1);
     terminal.clear()?;
-    terminal.set_cursor_position(top)
+    terminal.set_cursor_position(below)
 }
 
 /// Turns raw mode off before a panic is reported.

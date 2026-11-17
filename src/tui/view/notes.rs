@@ -6,11 +6,53 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
-use crate::tui::app::Note;
+use crate::tui::app::{Note, VERSION};
 use crate::tui::theme;
 
 /// Rows printed with one [`Terminal::insert_before`].
 const ROWS_AT_ONCE: usize = 1_000;
+
+/// A cloud with two eyes, rows of equal width. `█` is a cell filled with [`theme::CLOUD`].
+pub(super) const CLOUD_ART: [&str; 3] = [
+    "    ██████ █████    ",
+    "  █████ ████ █████  ",
+    " ██████████████████ ",
+];
+
+/// `row` of [`CLOUD_ART`] as one space for each character. A filled cell is drawn as its
+/// background, not as a block character.
+fn cloud_row(row: &str) -> Vec<Span<'static>> {
+    row.chars()
+        .map(|c| {
+            let style = if c == '█' {
+                theme::CLOUD
+            } else {
+                Style::new()
+            };
+            Span::styled(" ", style)
+        })
+        .collect()
+}
+
+/// The cloud with the name and the version, a tagline and the data repository beside it.
+fn banner() -> Vec<Line<'static>> {
+    let beside = [
+        vec![
+            Span::styled("kumo", theme::NAME),
+            Span::styled(format!(" {VERSION}"), theme::TEXT),
+        ],
+        vec![Span::styled("A soft cloud of your own", theme::TEXT)],
+        vec![Span::styled("~/.kumo", theme::VALUE)],
+    ];
+    let mut lines = vec![Line::default()];
+    for (cloud, text) in CLOUD_ART.into_iter().zip(beside) {
+        let mut spans = cloud_row(cloud);
+        spans.push(Span::raw("    "));
+        spans.extend(text);
+        lines.push(Line::from(spans));
+    }
+    lines
+}
 
 /// One line for each line of `text`, the first after `first`, the others after `rest`.
 fn indented(text: &str, first: &str, rest: &str, style: Style) -> Vec<Line<'static>> {
@@ -31,13 +73,17 @@ fn indented(text: &str, first: &str, rest: &str, style: Style) -> Vec<Line<'stat
 /// The lines `note` prints as.
 pub(super) fn lines(note: &Note) -> Vec<Line<'static>> {
     match note {
+        Note::Banner => banner(),
         Note::Heading(text) => vec![
             Line::default(),
-            Line::styled(format!("● {text}"), theme::TITLE),
+            Line::from(vec![
+                Span::styled("● ", theme::BULLET),
+                Span::styled(*text, theme::TITLE),
+            ]),
         ],
         Note::Entered { label, value } => vec![Line::from(vec![
-            Span::raw(format!("  {label} › ")),
-            Span::styled(value.clone(), theme::TITLE),
+            Span::styled(format!("  {label} › "), theme::TEXT),
+            Span::styled(value.clone(), theme::VALUE),
         ])],
         Note::Done(text) => indented(text, "  ✓ ", "    ", theme::DONE),
         Note::Failed(text) => indented(text, "  ✗ ", "    ", theme::ERROR),
@@ -47,7 +93,8 @@ pub(super) fn lines(note: &Note) -> Vec<Line<'static>> {
     }
 }
 
-/// Prints `notes` above the live area of an inline `terminal`, wrapping long lines.
+/// Prints `notes` above the live area of an inline `terminal`. Lines wider than the terminal are
+/// wrapped, except the banner's, which are cut at the right edge.
 pub(crate) fn print_notes<B: Backend>(
     terminal: &mut Terminal<B>,
     notes: &[Note],
@@ -56,8 +103,13 @@ pub(crate) fn print_notes<B: Backend>(
     let width = usize::from(terminal.size()?.width.max(1));
     let rows: Vec<Line<'static>> = notes
         .iter()
-        .flat_map(lines)
-        .flat_map(|line| wrap(line, width))
+        .flat_map(|note| match note {
+            Note::Banner => lines(note),
+            _ => lines(note)
+                .into_iter()
+                .flat_map(|line| wrap(line, width))
+                .collect(),
+        })
         .collect();
     for chunk in rows.chunks(ROWS_AT_ONCE) {
         let height = u16::try_from(chunk.len()).unwrap_or(u16::MAX);

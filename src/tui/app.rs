@@ -32,6 +32,9 @@ pub(crate) enum Effect {
 /// A finished part of the conversation, printed above the live area and kept in the terminal.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Note {
+    /// The cloud with the name, the version, a tagline and the data repository, printed once at
+    /// start.
+    Banner,
     /// The start of a step, such as a sync.
     Heading(&'static str),
     /// A question and what the user entered.
@@ -96,6 +99,14 @@ impl MenuItem {
         }
     }
 
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::Sync => "Send and receive files with your other Macs",
+            Self::Files => "Add a file from your home directory",
+            Self::Quit => "Leave kumo",
+        }
+    }
+
     /// The item `steps` to the right, wrapping around.
     fn shifted(self, steps: usize) -> Self {
         let at = Self::ALL.iter().position(|&item| item == self).unwrap_or(0);
@@ -122,7 +133,6 @@ pub(crate) struct FirstRunForm {
     pub(crate) url: TextInput,
     pub(crate) machine_name: TextInput,
     pub(crate) focus: FirstRunField,
-    pub(crate) error: Option<Report>,
 }
 
 /// A question from the engine being answered.
@@ -165,14 +175,12 @@ pub(crate) enum Screen {
     Busy(&'static str),
     Ask(Ask),
     FirstRun(FirstRunForm),
-    NameMachine {
-        input: TextInput,
-        error: Option<Report>,
-    },
+    NameMachine(TextInput),
     Menu(MenuItem),
+    /// Asks for a path to add. `started` is true once the "Add a file" heading is noted.
     Files {
         input: TextInput,
-        error: Option<Report>,
+        started: bool,
     },
     /// Opening the data repository failed. `r` tries again.
     Stopped,
@@ -198,7 +206,7 @@ impl App {
             status: None,
             quitting: false,
             machine_suggestion,
-            notes: vec![Note::Info(format!("kumo {VERSION}"))],
+            notes: vec![Note::Banner],
         }
     }
 
@@ -208,10 +216,6 @@ impl App {
 
     pub(crate) fn status(&self) -> Option<&RepoStatus> {
         self.status.as_ref()
-    }
-
-    pub(crate) fn quitting(&self) -> bool {
-        self.quitting
     }
 
     /// The notes added since the last call, oldest first.
@@ -266,6 +270,9 @@ impl App {
             return Some(Effect::ForceQuit);
         }
         self.quitting = true;
+        self.note(Note::Hint(
+            "kumo quits when this step ends. Press Ctrl-C again to quit now.",
+        ));
         match &self.screen {
             Screen::Ask(ask) => {
                 let answer = ask.cancel();
@@ -360,7 +367,6 @@ impl App {
                     url: TextInput::default(),
                     machine_name: TextInput::new(&self.machine_suggestion),
                     focus: FirstRunField::Url,
-                    error: None,
                 })
             }
             (Task::FirstRun(_), Outcome::Opened) => {
@@ -370,12 +376,12 @@ impl App {
             (_, Outcome::Opened) => Screen::Menu(MenuItem::Sync),
             (Task::Open, Outcome::Failed(Error::MachineNotSet)) => {
                 self.note(Note::Heading("This machine has no name yet"));
-                Screen::NameMachine {
-                    input: TextInput::new(&self.machine_suggestion),
-                    error: None,
-                }
+                Screen::NameMachine(TextInput::new(&self.machine_suggestion))
             }
-            (Task::Open | Task::NameMachine, Outcome::Failed(e)) => {
+            (task @ (Task::Open | Task::NameMachine), Outcome::Failed(e)) => {
+                if matches!(task, Task::Open) {
+                    self.note(Note::Heading("Open ~/.kumo"));
+                }
                 self.note_report(Report::from_error(&e));
                 Screen::Stopped
             }
@@ -414,9 +420,9 @@ impl App {
             Screen::Busy(label) => (Screen::Busy(label), None),
             Screen::Ask(ask) => self.on_ask_key(ask, key),
             Screen::FirstRun(form) => self.on_first_run_key(form, key),
-            Screen::NameMachine { input, error } => self.on_name_key(input, error, key),
+            Screen::NameMachine(input) => self.on_name_key(input, key),
             Screen::Menu(item) => self.on_menu_key(item, key),
-            Screen::Files { input, error } => self.on_files_key(input, error, key),
+            Screen::Files { input, started } => self.on_files_key(input, started, key),
             Screen::Stopped => match key.code {
                 KeyCode::Char('r') => self.begin(Task::Open, Job::Open),
                 KeyCode::Char('q') | KeyCode::Esc => (Screen::Stopped, Some(Effect::Quit)),
@@ -448,39 +454,41 @@ impl App {
             }
             MenuItem::Files => {
                 let input = TextInput::new("~/");
-                (Screen::Files { input, error: None }, None)
+                let screen = Screen::Files {
+                    input,
+                    started: false,
+                };
+                (screen, None)
             }
             MenuItem::Quit => (Screen::Menu(chosen), Some(Effect::Quit)),
         }
     }
 
+    /// Esc goes back to the menu. Enter notes the "Add a file" heading unless `started`; a valid
+    /// path is noted and starts adding it, and a refused one notes why and keeps asking.
     fn on_files_key(
         &mut self,
         mut input: TextInput,
-        error: Option<Report>,
+        mut started: bool,
         key: KeyEvent,
     ) -> (Screen, Option<Effect>) {
         if key.code == KeyCode::Esc {
             return (Screen::Menu(MenuItem::Files), None);
         }
-        match input.handle(key) {
-            Edit::Submit => match input.text().parse::<HomePath>() {
+        if input.handle(key) == Edit::Submit {
+            if !started {
+                self.note(Note::Heading("Add a file"));
+                started = true;
+            }
+            match input.text().parse::<HomePath>() {
                 Ok(path) => {
-                    self.note(Note::Heading("Add a file"));
                     self.note(Note::entered("Path", path.to_string()));
-                    self.begin(Task::Add, Job::Add(path))
+                    return self.begin(Task::Add, Job::Add(path));
                 }
-                Err(e) => (
-                    Screen::Files {
-                        input,
-                        error: Some(Report::from_error(&e)),
-                    },
-                    None,
-                ),
-            },
-            Edit::Changed => (Screen::Files { input, error: None }, None),
-            Edit::Ignored => (Screen::Files { input, error }, None),
+                Err(e) => self.note_report(Report::from_error(&e)),
+            }
         }
+        (Screen::Files { input, started }, None)
     }
 
     fn on_first_run_key(
@@ -506,6 +514,7 @@ impl App {
         };
         match input.handle(key) {
             Edit::Submit if form.url.text().trim().is_empty() => {
+                self.note(Note::Failed("Enter the remote URL.".to_owned()));
                 form.focus = FirstRunField::Url;
             }
             Edit::Submit if form.focus == FirstRunField::Url => {
@@ -514,49 +523,39 @@ impl App {
             Edit::Submit => match form.machine_name.text().parse::<MachineName>() {
                 Ok(machine_name) => {
                     let url = form.url.text().trim().to_owned();
-                    form.error = None;
                     self.note(Note::entered("Remote URL", redact_urls(&url)));
                     self.note(Note::entered("Machine name", machine_name.to_string()));
                     return self.begin(Task::FirstRun(form), Job::FirstRun { url, machine_name });
                 }
-                Err(e) => form.error = Some(Report::from_error(&e)),
+                Err(e) => self.note_report(Report::from_error(&e)),
             },
-            Edit::Changed => form.error = None,
-            Edit::Ignored => {}
+            Edit::Changed | Edit::Ignored => {}
         }
         (Screen::FirstRun(form), None)
     }
 
-    fn on_name_key(
-        &mut self,
-        mut input: TextInput,
-        error: Option<Report>,
-        key: KeyEvent,
-    ) -> (Screen, Option<Effect>) {
+    fn on_name_key(&mut self, mut input: TextInput, key: KeyEvent) -> (Screen, Option<Effect>) {
         if key.code == KeyCode::Esc {
-            return (Screen::NameMachine { input, error }, Some(Effect::Quit));
+            return (Screen::NameMachine(input), Some(Effect::Quit));
         }
-        match input.handle(key) {
-            Edit::Submit => match input.text().parse::<MachineName>() {
+        if input.handle(key) == Edit::Submit {
+            match input.text().parse::<MachineName>() {
                 Ok(machine_name) => {
                     self.note(Note::entered("Machine name", machine_name.to_string()));
-                    self.begin(Task::NameMachine, Job::NameMachine(machine_name))
+                    return self.begin(Task::NameMachine, Job::NameMachine(machine_name));
                 }
-                Err(e) => (
-                    Screen::NameMachine {
-                        input,
-                        error: Some(Report::from_error(&e)),
-                    },
-                    None,
-                ),
-            },
-            Edit::Changed => (Screen::NameMachine { input, error: None }, None),
-            Edit::Ignored => (Screen::NameMachine { input, error }, None),
+                Err(e) => self.note_report(Report::from_error(&e)),
+            }
         }
+        (Screen::NameMachine(input), None)
     }
 
     fn on_ask_key(&mut self, ask: Ask, key: KeyEvent) -> (Screen, Option<Effect>) {
-        if key.code == KeyCode::Esc {
+        let declined = matches!(ask, Ask::Confirm) && key.code == KeyCode::Char('n');
+        if key.code == KeyCode::Esc || declined {
+            if matches!(ask, Ask::Confirm) {
+                self.note(Note::entered("Sync these changes?", "no"));
+            }
             let answer = ask.cancel();
             return (Screen::Busy("Cancelling…"), Some(Effect::Answer(answer)));
         }
@@ -613,10 +612,6 @@ impl App {
                         Some(Effect::Answer(Answer::Confirm(true))),
                     )
                 }
-                KeyCode::Char('n') => (
-                    Screen::Busy("Cancelling…"),
-                    Some(Effect::Answer(Answer::Confirm(false))),
-                ),
                 _ => (Screen::Ask(Ask::Confirm), None),
             },
         }

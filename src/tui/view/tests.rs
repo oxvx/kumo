@@ -7,7 +7,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::*;
 use crate::tui::Event;
-use crate::tui::app::Note;
+use crate::tui::app::{MenuItem, Note};
 use crate::tui::worker::{Done, FromWorker, Outcome, Question};
 
 /// 2023-11-14T22:13:20Z.
@@ -24,6 +24,15 @@ fn drawn(app: &App) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(WIDTH, LIVE_ROWS)).unwrap();
     terminal.draw(|frame| draw(frame, app, now())).unwrap();
     terminal
+}
+
+/// An inline test terminal `width` cells wide, with the live area at the bottom and `extra_rows`
+/// rows above it.
+fn inline_terminal(width: u16, extra_rows: u16) -> Terminal<TestBackend> {
+    let options = TerminalOptions {
+        viewport: Viewport::Inline(LIVE_ROWS),
+    };
+    Terminal::with_options(TestBackend::new(width, LIVE_ROWS + extra_rows), options).unwrap()
 }
 
 /// The rows of `buffer` as text, without styles. The cell after a wide character is skipped.
@@ -74,17 +83,51 @@ fn press(app: &mut App, code: KeyCode) {
     app.update(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
 }
 
+/// The column where `part` starts in `line`.
+fn column(line: &str, part: &str) -> u16 {
+    let at = line
+        .find(part)
+        .unwrap_or_else(|| panic!("{part} in {line}"));
+    u16::try_from(line[..at].chars().count()).unwrap()
+}
+
 #[test]
-fn the_menu_and_the_status_line() {
-    let lines = rendered(&on_menu(Some(status(Some(NOW - 300), Some(2)))));
-    assert!(shows(&lines, "›  Sync    Files    Quit"), "{lines:#?}");
-    let status = lines.last().unwrap();
+fn the_menu_shows_the_selected_description_and_the_status_line() {
+    let mut app = on_menu(Some(status(Some(NOW - 300), Some(2))));
+    let lines = rendered(&app);
+    assert_eq!(lines.len(), usize::from(LIVE_ROWS));
+    assert_eq!(lines[0], "");
+    assert!(lines[1].starts_with('─'), "{lines:#?}");
+    assert_eq!(lines[2], "›  Sync    Files    Quit");
+    assert!(lines[3].starts_with('─'), "{lines:#?}");
+    assert_eq!(lines[4], MenuItem::Sync.description());
+    assert!(lines[5].contains("Enter choose"), "{lines:#?}");
     assert_eq!(
-        *status,
+        lines[6],
         format!("kumo {VERSION} · Work Mac · 3 files · last sync 5 min ago · 2 commits not pushed")
     );
-    let status = rendered(&on_menu(None)).pop().unwrap();
+    assert_eq!(lines[7], "");
+
+    press(&mut app, KeyCode::Right);
+    assert_eq!(rendered(&app)[4], MenuItem::Files.description());
+    let status = rendered(&on_menu(None)).swap_remove(6);
     assert_eq!(status, format!("kumo {VERSION} · not set up"));
+}
+
+#[test]
+fn the_menu_keys_and_status_line_are_colored() {
+    let terminal = drawn(&on_menu(Some(status(Some(NOW - 300), Some(2)))));
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    let style = |line: usize, part| buffer[(column(&lines[line], part), cells(line))].style();
+    assert_eq!(style(2, "Sync").bg, theme::SELECTED.bg);
+    assert_ne!(style(2, "Files").bg, theme::SELECTED.bg);
+    assert_eq!(style(5, "Enter").fg, theme::KEY.fg);
+    assert_eq!(style(5, "choose").fg, theme::TEXT.fg);
+    assert_eq!(style(5, "·").fg, theme::RULE.fg);
+    assert_eq!(style(6, "Work Mac").fg, theme::VALUE.fg);
+    assert_eq!(style(6, "3 files").fg, theme::COUNT.fg);
+    assert_eq!(style(6, "2 commits").fg, theme::PENDING.fg);
 }
 
 #[test]
@@ -113,18 +156,106 @@ fn a_long_input_is_shifted_to_keep_the_cursor_visible() {
     let mut terminal = drawn(&app);
     terminal
         .backend_mut()
-        .assert_cursor_position((WIDTH - 1, 1));
-    let row = &text(terminal.backend().buffer())[1];
-    assert!(row.ends_with("xxy"), "{row}");
+        .assert_cursor_position((WIDTH - 1, 2));
+    let lines = text(terminal.backend().buffer());
+    assert!(lines[2].ends_with("xxy"), "{lines:#?}");
+    assert!(lines[3].starts_with('─'), "{lines:#?}");
+    assert_eq!(lines[4], "The whole file is encrypted.");
+}
+
+#[test]
+fn a_wide_character_cut_by_the_shift_is_shifted_out_whole() {
+    let mut app = on_menu(None);
+    press(&mut app, KeyCode::Char('f'));
+    // "Path › ~/" is 9 cells, so after 40 two-cell characters the cursor is at column 89 and a
+    // shift of 10 cells would end inside the first of them.
+    for _ in 0..40 {
+        press(&mut app, KeyCode::Char('가'));
+    }
+    let mut terminal = drawn(&app);
+    terminal
+        .backend_mut()
+        .assert_cursor_position((WIDTH - 2, 2));
+    let lines = text(terminal.backend().buffer());
+    assert_eq!(lines[2], "가".repeat(39), "{lines:#?}");
+}
+
+#[test]
+fn the_second_passphrase_is_typed_on_the_second_row() {
+    let mut app = on_menu(None);
+    press(&mut app, KeyCode::Char('s'));
+    app.update(Event::Worker(FromWorker::Ask(Question::NewPassphrase)));
+    for code in [KeyCode::Char('a'), KeyCode::Enter, KeyCode::Char('b')] {
+        press(&mut app, code);
+    }
+    let mut terminal = drawn(&app);
+    terminal.backend_mut().assert_cursor_position((9, 3));
+    let lines = text(terminal.backend().buffer());
+    assert_eq!(lines[2..4], ["New passphrase › •", "Again › •"]);
+    assert!(lines[4].starts_with('─'), "{lines:#?}");
+}
+
+#[test]
+fn busy_shows_its_label_and_stopped_shows_its_keys() {
+    let mut app = App::new("Mac".to_owned());
+    app.start();
+    let lines = rendered(&app);
+    assert_eq!(lines[2], "Opening the data repository…");
+    assert!(lines[3].starts_with('─'), "{lines:#?}");
+    assert_eq!(lines[4..6], ["", ""]);
+
+    app.update(done(Outcome::Failed(crate::Error::PushRejected), None));
+    let lines = rendered(&app);
+    assert_eq!(lines[2], "");
+    assert!(lines[3].starts_with('─'), "{lines:#?}");
+    assert_eq!(lines[4..6], ["", "r try again · q quit"]);
+}
+
+#[test]
+fn the_banner_is_cut_instead_of_wrapped() {
+    let beside = notes::CLOUD_ART[0].chars().count() + 4;
+    let mut terminal = inline_terminal(cells(beside + 6), 4);
+    print_notes(&mut terminal, &[Note::Banner]).unwrap();
+    let lines = text(terminal.backend().buffer());
+    assert_eq!(lines[2], format!("{}A soft", " ".repeat(beside)));
+    assert_eq!(lines[3], format!("{}~/.kum", " ".repeat(beside)));
+}
+
+#[test]
+fn the_banner_shows_the_cloud_beside_the_name() {
+    let mut terminal = inline_terminal(WIDTH, 4);
+    print_notes(&mut terminal, &[Note::Banner]).unwrap();
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    let text_column = notes::CLOUD_ART[0].chars().count() + 4;
+    let beside = " ".repeat(text_column);
+    assert_eq!(
+        lines[..4],
+        [
+            String::new(),
+            format!("{beside}kumo {VERSION}"),
+            format!("{beside}A soft cloud of your own"),
+            format!("{beside}~/.kumo"),
+        ]
+    );
+    for (y, row) in (1..).zip(notes::CLOUD_ART) {
+        for (x, c) in (0..).zip(row.chars()) {
+            let filled = buffer[(x, y)].style().bg == theme::CLOUD.bg;
+            assert_eq!(filled, c == '█', "cell ({x}, {y})");
+        }
+    }
+    let x = cells(text_column);
+    assert_eq!(buffer[(x, 1)].style().fg, theme::NAME.fg);
+    assert_eq!(
+        buffer[(x, 1)].style().add_modifier,
+        theme::NAME.add_modifier
+    );
+    assert_eq!(buffer[(x, 3)].style().fg, theme::VALUE.fg);
 }
 
 #[test]
 fn notes_print_above_the_live_area() {
-    let options = TerminalOptions {
-        viewport: Viewport::Inline(LIVE_ROWS),
-    };
-    let mut terminal =
-        Terminal::with_options(TestBackend::new(WIDTH, LIVE_ROWS + 6), options).unwrap();
+    let mut terminal = inline_terminal(WIDTH, 6);
     let notes = [
         Note::Heading("Sync"),
         Note::Entered {
@@ -147,15 +278,17 @@ fn notes_print_above_the_live_area() {
             "    second"
         ]
     );
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(0, 1)].style().fg, theme::BULLET.fg);
+    assert_eq!(
+        buffer[(column(&lines[2], "•"), 2)].style().fg,
+        theme::VALUE.fg
+    );
 }
 
 #[test]
 fn a_long_note_wraps_instead_of_being_cut() {
-    let options = TerminalOptions {
-        viewport: Viewport::Inline(LIVE_ROWS),
-    };
-    let mut terminal =
-        Terminal::with_options(TestBackend::new(20, LIVE_ROWS + 8), options).unwrap();
+    let mut terminal = inline_terminal(20, 8);
     let notes = [
         Note::Info("a".repeat(30)),
         Note::Info("one two three four five".to_owned()),
