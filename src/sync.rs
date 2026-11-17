@@ -6,6 +6,7 @@ pub mod commit;
 mod detect;
 mod merge;
 mod run;
+pub mod safety;
 mod status;
 
 use std::fmt;
