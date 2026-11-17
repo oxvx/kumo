@@ -1,0 +1,351 @@
+use std::os::unix::fs::symlink;
+
+use kumo::Error;
+use kumo::data::entry::{Encryption, EntryId};
+use kumo::ops::files::{
+    Applied, Changes, FileRow, FileState, Group, NewFile, Refusal, apply, list_files,
+};
+use kumo::state::State;
+use kumo::sync::{Ctx, Session, tracked_entries};
+
+use crate::support::{
+    Answer, Machine, ScriptedPrompts, World, home_path, new_pass, pass, started, sync_plan,
+};
+
+/// [`apply`] with a new session and scripted answers.
+fn apply_files(
+    ctx: &Ctx,
+    changes: &Changes,
+    answers: impl IntoIterator<Item = Answer>,
+) -> kumo::Result<Option<Applied>> {
+    apply(
+        ctx,
+        &mut Session::default(),
+        &mut ScriptedPrompts::new(answers),
+        changes,
+    )
+}
+
+fn adding(rel: &str, encryption: Encryption) -> NewFile {
+    NewFile {
+        path: home_path(rel),
+        encryption,
+    }
+}
+
+/// The group, path and state of each row, with paths relative to the home directory.
+fn rows(list: &[FileRow]) -> Vec<(Group, String, &FileState)> {
+    list.iter()
+        .map(|row| (row.group, row.path.as_str()[2..].to_owned(), &row.state))
+        .collect()
+}
+
+/// `HEAD`, the state and `kumo.toml` of `m`.
+fn snapshot(m: &Machine, ctx: &Ctx) -> (Option<kumo::git::CommitId>, State, Vec<u8>) {
+    (
+        m.git().head().unwrap(),
+        State::load(&ctx.paths().state).unwrap(),
+        std::fs::read(m.repo().join("kumo.toml")).unwrap(),
+    )
+}
+
+#[test]
+fn only_existing_catalog_files_and_the_tracked_files_are_listed_by_group() {
+    let w = World::new();
+    let testrc = w.a.add(&w.a_ctx, ".testrc", b"t\n", 0o600, pass());
+    w.a.write_home(".gitconfig", b"[github]\n\ttoken = gho_x\n", 0o600);
+    std::fs::create_dir_all(w.a.home().join(".config/git/config")).unwrap();
+    w.a.write_home(".tmux.conf", b"set -g mouse on\n", 0o600);
+    symlink(w.a.home().join("gone"), w.a.home().join(".vimrc")).unwrap();
+
+    let list = list_files(&w.a_ctx, &[]).unwrap();
+    let rows = rows(&list);
+    assert_eq!(
+        rows.iter()
+            .map(|(g, p, _)| (*g, p.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (Group::Shell, ".zshrc"),
+            (Group::Git, ".config/git/config"),
+            (Group::Git, ".gitconfig"),
+            (Group::Terminal, ".tmux.conf"),
+            (Group::Other, ".testrc"),
+        ]
+    );
+    assert_eq!(
+        *rows[0].2,
+        FileState::Tracked {
+            id: w.zshrc,
+            encryption: Encryption::File
+        }
+    );
+    assert_eq!(*rows[1].2, FileState::Unreadable(Refusal::NotAFile));
+    let FileState::Addable { warning } = rows[2].2 else {
+        panic!("{:?}", rows[2]);
+    };
+    assert_eq!(warning.names, ["token"]);
+    assert!(matches!(rows[3].2, FileState::Addable { .. }));
+    assert!(matches!(rows[4].2, FileState::Tracked { id, .. } if *id == testrc));
+}
+
+#[test]
+fn a_typed_path_is_listed_even_when_missing_or_in_the_catalog() {
+    let (_remote, _a, ctx) = started();
+    let list = list_files(&ctx, &[home_path(".vimrc"), home_path(".nope")]).unwrap();
+    let rows = rows(&list);
+    assert_eq!(
+        rows.iter()
+            .map(|(g, p, s)| (*g, p.as_str(), *s))
+            .collect::<Vec<_>>(),
+        [
+            (Group::Editor, ".vimrc", &FileState::Missing),
+            (Group::Other, ".nope", &FileState::Missing),
+        ]
+    );
+}
+
+#[test]
+fn a_file_tracked_at_another_path_and_extra_paths_are_shown() {
+    let w = World::new();
+    w.a.add(&w.a_ctx, ".testrc", b"t\n", 0o600, pass());
+    std::fs::hard_link(w.a.home().join(".testrc"), w.a.home().join(".gitconfig")).unwrap();
+    symlink(w.a.repo().join("kumo.toml"), w.a.home().join(".link")).unwrap();
+    std::fs::File::create(w.a.home().join(".big"))
+        .unwrap()
+        .set_len(10 * 1024 * 1024 + 1)
+        .unwrap();
+
+    let extra = [".other", ".TESTRC", ".link", ".big"].map(home_path);
+    let list = list_files(&w.a_ctx, &extra).unwrap();
+    let rows = rows(&list);
+    let state = |rel: &str| rows.iter().find(|(_, p, _)| p == rel).map(|(_, _, s)| *s);
+    assert_eq!(
+        state(".gitconfig"),
+        Some(&FileState::SameFileAs(home_path(".testrc")))
+    );
+    assert_eq!(state(".other"), Some(&FileState::Missing));
+    assert_eq!(state(".TESTRC"), None, "the same path in another case");
+    assert_eq!(
+        state(".link"),
+        Some(&FileState::Unreadable(Refusal::InDataRepository))
+    );
+    assert!(
+        matches!(
+            state(".big"),
+            Some(FileState::Unreadable(Refusal::TooLarge { .. }))
+        ),
+        "{:?}",
+        state(".big")
+    );
+}
+
+#[test]
+fn stopping_tracking_and_adding_make_one_commit() {
+    let w = World::new();
+    w.a.write_home(".a", b"a\n", 0o600);
+    w.a.write_home(".b", b"API_KEY=1\n", 0o600);
+    let before = w.a.git().head().unwrap().unwrap();
+    let changes = Changes {
+        untrack: vec![w.zshrc],
+        add: vec![
+            adding(".a", Encryption::File),
+            adding(".b", Encryption::None),
+        ],
+    };
+
+    let applied = apply_files(&w.a_ctx, &changes, [pass()]).unwrap().unwrap();
+    assert_eq!(applied.untracked, [home_path(".zshrc")]);
+    let added: Vec<_> = applied.added.iter().map(|(_, path)| path.clone()).collect();
+    assert_eq!(added, [home_path(".a"), home_path(".b")]);
+    assert_eq!(w.a.last_subject(), "Stop tracking ~/.zshrc, add 2 files");
+    let head = w.a.git().head().unwrap().unwrap();
+    assert_eq!(
+        w.a.git().divergence(&before).unwrap().ahead,
+        1,
+        "one commit"
+    );
+    let mut committed = w.a.changed_paths(&before, &head);
+    committed.sort();
+    let (a, b) = (applied.added[0].0, applied.added[1].0);
+    let mut expected = Vec::new();
+    for id in [w.zshrc, a, b] {
+        expected.push(format!("entries/{id}.toml"));
+        expected.push(format!("store/{id}"));
+    }
+    expected.sort();
+    assert_eq!(committed, expected);
+    let b_entry = std::fs::read_to_string(w.a.repo().join(format!("entries/{b}.toml"))).unwrap();
+    assert!(b_entry.contains("encryption = \"none\""), "{b_entry}");
+
+    let state = w.a.state();
+    let recorded: Vec<EntryId> = state.recorded.keys().copied().collect();
+    let mut both = vec![a, b];
+    both.sort();
+    assert_eq!(recorded, both);
+    assert_eq!(state.base_commit, Some(head));
+    assert_eq!(w.a.read_home(".zshrc").unwrap(), b"zsh 1\n");
+    w.a.assert_clean();
+}
+
+#[test]
+fn stopping_tracking_alone_asks_nothing() {
+    let w = World::new();
+    let changes = Changes {
+        untrack: vec![w.zshrc],
+        add: Vec::new(),
+    };
+    let applied = apply_files(&w.a_ctx, &changes, []).unwrap().unwrap();
+    assert_eq!(applied.untracked, [home_path(".zshrc")]);
+    assert_eq!(w.a.last_subject(), "Stop tracking ~/.zshrc");
+    assert!(tracked_entries(&w.a_ctx).unwrap().is_empty());
+    assert!(w.a.state().recorded.is_empty());
+    assert_eq!(w.a.read_home(".zshrc").unwrap(), b"zsh 1\n");
+}
+
+#[test]
+fn a_change_that_fails_or_is_cancelled_changes_nothing() {
+    let w = World::new();
+    w.a.write_home(".ok", b"ok\n", 0o600);
+    let before = snapshot(&w.a, &w.a_ctx);
+    let check = || {
+        assert_eq!(snapshot(&w.a, &w.a_ctx), before);
+        w.a.assert_clean();
+        assert!(
+            w.a.repo()
+                .join(format!("entries/{}.toml", w.zshrc))
+                .exists(),
+            "the entry is back in the work tree"
+        );
+    };
+    let with = |add: Vec<NewFile>| Changes {
+        untrack: vec![w.zshrc],
+        add,
+    };
+
+    let missing = with(vec![
+        adding(".ok", Encryption::File),
+        adding(".missing", Encryption::File),
+    ]);
+    let err = apply_files(&w.a_ctx, &missing, []).unwrap_err();
+    assert!(matches!(err, Error::HomeFileMissing { .. }), "{err}");
+    check();
+
+    let cancelled = Answer::Passphrase {
+        retry: false,
+        reply: None,
+    };
+    let ok = with(vec![adding(".ok", Encryption::File)]);
+    assert_eq!(apply_files(&w.a_ctx, &ok, [cancelled]).unwrap(), None);
+    check();
+
+    let unknown = Changes {
+        untrack: vec![EntryId::generate().unwrap()],
+        add: Vec::new(),
+    };
+    let err = apply_files(&w.a_ctx, &unknown, []).unwrap_err();
+    assert!(matches!(err, Error::NotTracked), "{err}");
+    check();
+
+    let twice = Changes {
+        untrack: vec![w.zshrc, w.zshrc],
+        add: Vec::new(),
+    };
+    let err = apply_files(&w.a_ctx, &twice, []).unwrap_err();
+    assert!(
+        matches!(&err, Error::SelectedTwice { path } if path == "~/.zshrc"),
+        "{err}"
+    );
+    check();
+
+    let World {
+        a, a_ctx, zshrc, ..
+    } = w;
+    drop(a_ctx);
+    let ctx = a.open_without_identity().unwrap();
+    let untrack = Changes {
+        untrack: vec![zshrc],
+        add: Vec::new(),
+    };
+    let err = apply_files(&ctx, &untrack, []).unwrap_err();
+    assert!(matches!(err, Error::GitIdentityMissing), "{err}");
+    assert_eq!(snapshot(&a, &ctx), before);
+    a.assert_clean();
+}
+
+#[test]
+fn a_file_chosen_twice_is_refused_and_an_untracked_one_can_come_back() {
+    let w = World::new();
+    w.a.write_home(".a", b"a\n", 0o600);
+    std::fs::hard_link(w.a.home().join(".a"), w.a.home().join(".c")).unwrap();
+    for second in [".c", ".A"] {
+        let changes = Changes {
+            untrack: Vec::new(),
+            add: vec![
+                adding(".a", Encryption::File),
+                adding(second, Encryption::None),
+            ],
+        };
+        let err = apply_files(&w.a_ctx, &changes, []).unwrap_err();
+        assert!(
+            matches!(&err, Error::SelectedTwice { path } if *path == format!("~/{second}")),
+            "{err}"
+        );
+    }
+    let other_case = Changes {
+        untrack: Vec::new(),
+        add: vec![adding(".ZSHRC", Encryption::File)],
+    };
+    let err = apply_files(&w.a_ctx, &other_case, []).unwrap_err();
+    assert!(
+        matches!(&err, Error::AlreadyTracked { path } if path == "~/.ZSHRC"),
+        "{err}"
+    );
+
+    let again = Changes {
+        untrack: vec![w.zshrc],
+        add: vec![adding(".zshrc", Encryption::None)],
+    };
+    let applied = apply_files(&w.a_ctx, &again, [pass()]).unwrap().unwrap();
+    let (id, path) = &applied.added[0];
+    assert_ne!(*id, w.zshrc);
+    assert_eq!(*path, home_path(".zshrc"));
+    assert_eq!(w.a.last_subject(), "Stop tracking ~/.zshrc, add ~/.zshrc");
+    let entries = tracked_entries(&w.a_ctx).unwrap();
+    assert_eq!(entries[id].encryption, Encryption::None);
+}
+
+#[test]
+fn the_first_files_added_together_ask_for_one_new_passphrase() {
+    let (_remote, a, ctx) = started();
+    a.write_home(".a", b"a\n", 0o600);
+    a.write_home(".b", b"b\n", 0o600);
+    let changes = Changes {
+        untrack: Vec::new(),
+        add: vec![
+            adding(".a", Encryption::File),
+            adding(".b", Encryption::None),
+        ],
+    };
+    let applied = apply_files(&ctx, &changes, [new_pass()]).unwrap().unwrap();
+    assert_eq!(applied.added.len(), 2);
+    assert_eq!(a.last_subject(), "Add 2 files");
+    assert_eq!(tracked_entries(&ctx).unwrap().len(), 2);
+}
+
+#[test]
+fn a_file_no_longer_tracked_on_one_machine_is_forgotten_on_the_other() {
+    let w = World::new();
+    let changes = Changes {
+        untrack: vec![w.zshrc],
+        add: Vec::new(),
+    };
+    apply_files(&w.a_ctx, &changes, []).unwrap();
+    sync_plan(&w.a_ctx, [Answer::Confirm(true)]);
+    w.b.write_home(".zshrc", b"edited on b\n", 0o600);
+
+    let plan = sync_plan(&w.b_ctx, [Answer::Confirm(true)]);
+    assert_eq!(plan.forget, [home_path(".zshrc")]);
+    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"edited on b\n");
+    assert!(w.b.state().recorded.is_empty());
+    assert!(tracked_entries(&w.b_ctx).unwrap().is_empty());
+}

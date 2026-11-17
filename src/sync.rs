@@ -14,7 +14,7 @@ use std::fmt;
 use secrecy::ExposeSecret;
 
 pub use run::run_sync;
-pub use status::{RepoStatus, status};
+pub use status::{RepoStatus, status, tracked_entries};
 
 use crate::config::{Config, MachineName};
 use crate::crypto::kdf::KdfParams;

@@ -108,6 +108,12 @@ pub enum Error {
     #[error("'{}' is already tracked", shown(path))]
     AlreadyTracked { path: String },
 
+    #[error("'{}' was chosen twice", shown(path))]
+    SelectedTwice { path: String },
+
+    #[error("a file you chose is no longer tracked; check the list and apply again")]
+    NotTracked,
+
     #[error("invalid machine name '{}': {reason}", shown(name))]
     InvalidMachineName { name: String, reason: &'static str },
 
@@ -172,7 +178,8 @@ pub enum Error {
     RemoteHasDataKey,
 
     #[error(
-        "more than one entry tracks the same file as '{}'; stop tracking all but one of them",
+        "more than one entry tracks the same file as '{}'; stop tracking all but one in Files on \
+         a Mac that tracks them, or on this Mac remove the link that makes them one file",
         shown(path)
     )]
     DuplicateEntry { path: String },

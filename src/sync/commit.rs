@@ -25,9 +25,18 @@ pub(crate) fn commit_message(subject: &str, machine_name: &MachineName) -> Strin
     format!("{subject}\n\nMachine: {machine_name}")
 }
 
-/// The subject of the commit that adds `path`.
-pub(crate) fn add_subject(path: &HomePath) -> String {
-    format!("Add {path}")
+/// The subject of a commit that stops tracking `untracked` and adds `added`: `Add <path>`,
+/// `Add <n> files`, `Stop tracking <path>`, `Stop tracking <n> files`, or both joined by `, add`.
+pub(crate) fn files_subject(untracked: &[&HomePath], added: &[&HomePath]) -> String {
+    let named = |paths: &[&HomePath]| match paths {
+        [path] => path.to_string(),
+        _ => format!("{} files", paths.len()),
+    };
+    match (untracked.is_empty(), added.is_empty()) {
+        (true, _) => format!("Add {}", named(added)),
+        (false, true) => format!("Stop tracking {}", named(untracked)),
+        (false, false) => format!("Stop tracking {}, add {}", named(untracked), named(added)),
+    }
 }
 
 /// The subject of a commit that changes the stores of `paths`: `Update <path>` for one path,
@@ -105,6 +114,11 @@ impl<'a> RepoWrite<'a> {
         self.write(MANIFEST_FILE.to_owned(), manifest.to_toml()?.as_bytes())
     }
 
+    /// Removes the entry and store files of `id` from the index and the work tree.
+    pub fn remove_entry(&mut self, id: EntryId) -> Result<()> {
+        self.git.remove_paths(&[&entry_file(id), &store_file(id)])
+    }
+
     /// Writes `repo_path`, relative to the work tree.
     fn write(&mut self, repo_path: String, bytes: &[u8]) -> Result<()> {
         let path = self.ctx.paths().data_repo.join(&repo_path);
@@ -155,7 +169,18 @@ mod tests {
     fn subjects_name_what_changed() {
         let a: HomePath = "~/.zshrc".parse().unwrap();
         let b: HomePath = "~/.gitconfig".parse().unwrap();
-        assert_eq!(add_subject(&a), "Add ~/.zshrc");
+        assert_eq!(files_subject(&[], &[&a]), "Add ~/.zshrc");
+        assert_eq!(files_subject(&[], &[&a, &b]), "Add 2 files");
+        assert_eq!(files_subject(&[&a], &[]), "Stop tracking ~/.zshrc");
+        assert_eq!(files_subject(&[&a, &b], &[]), "Stop tracking 2 files");
+        assert_eq!(
+            files_subject(&[&a], &[&b]),
+            "Stop tracking ~/.zshrc, add ~/.gitconfig"
+        );
+        assert_eq!(
+            files_subject(&[&a, &b], &[&a, &b, &b]),
+            "Stop tracking 2 files, add 3 files"
+        );
         assert_eq!(update_subject(&[&a]), "Update ~/.zshrc");
         assert_eq!(update_subject(&[&a, &b]), "Update 2 files");
         assert_eq!(merge_subject("main"), "Merge origin/main");

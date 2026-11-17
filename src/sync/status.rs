@@ -1,7 +1,10 @@
 //! A summary of the data repository, read without contacting the remote.
 
+use std::collections::BTreeMap;
+
 use crate::Result;
 use crate::config::MachineName;
+use crate::data::entry::{Entry, EntryId};
 use crate::state::State;
 use crate::sync::Ctx;
 use crate::sync::detect;
@@ -35,4 +38,13 @@ pub fn status(ctx: &Ctx) -> Result<RepoStatus> {
         last_sync: State::load(&ctx.paths().state)?.last_sync,
         unpushed,
     })
+}
+
+/// The entries committed at `HEAD`; none before the first commit.
+pub fn tracked_entries(ctx: &Ctx) -> Result<BTreeMap<EntryId, Entry>> {
+    let git = ctx.git();
+    match git.head()? {
+        Some(head) => detect::read_entries(git, &detect::entry_tree(git, &head)?),
+        None => Ok(BTreeMap::new()),
+    }
 }

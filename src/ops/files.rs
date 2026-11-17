@@ -1,0 +1,441 @@
+//! The files kumo offers and tracks, and applying the user's choice of them in one commit.
+
+use std::collections::{BTreeSet, HashSet};
+use std::path::Path;
+
+use crate::crypto::{ContentHash, KeyId, StoreKeys};
+use crate::data::entry::{Encryption, Entry, EntryId, load_entries};
+use crate::data::manifest::Manifest;
+use crate::data::{ENTRIES_DIR, MANIFEST_FILE, entry_file, store_file};
+use crate::fs;
+use crate::fs::home::{FileId, HomeFile, HomePath, file_id_of, read_home_file};
+use crate::git::Git;
+use crate::ops::untrack;
+use crate::state::State;
+use crate::sync::commit::{RepoWrite, encode_store, files_subject};
+use crate::sync::safety::{self, SecretWarning};
+use crate::sync::{Ctx, Prompts, Session, new_sealed_key, sealed_key_at, tracked_entries};
+use crate::{Error, Result};
+
+/// What a file is for, in the order the list shows the groups.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Group {
+    Shell,
+    Git,
+    Ssh,
+    Editor,
+    Terminal,
+    Tool,
+    /// Any file the catalog does not name.
+    Other,
+}
+
+/// The files offered when they exist in the home directory.
+const CATALOG: [(Group, &str); 30] = [
+    (Group::Shell, "~/.zshrc"),
+    (Group::Shell, "~/.zshenv"),
+    (Group::Shell, "~/.zprofile"),
+    (Group::Shell, "~/.bashrc"),
+    (Group::Shell, "~/.bash_profile"),
+    (Group::Shell, "~/.profile"),
+    (Group::Shell, "~/.inputrc"),
+    (Group::Shell, "~/.config/fish/config.fish"),
+    (Group::Git, "~/.gitconfig"),
+    (Group::Git, "~/.gitignore_global"),
+    (Group::Git, "~/.config/git/config"),
+    (Group::Git, "~/.config/git/ignore"),
+    (Group::Ssh, "~/.ssh/config"),
+    (Group::Editor, "~/.vimrc"),
+    (Group::Editor, "~/.config/nvim/init.lua"),
+    (Group::Editor, "~/.config/nvim/init.vim"),
+    (Group::Editor, "~/.editorconfig"),
+    (Group::Terminal, "~/.tmux.conf"),
+    (Group::Terminal, "~/.config/tmux/tmux.conf"),
+    (Group::Terminal, "~/.config/starship.toml"),
+    (Group::Terminal, "~/.config/ghostty/config"),
+    (Group::Terminal, "~/.config/alacritty/alacritty.toml"),
+    (Group::Terminal, "~/.config/kitty/kitty.conf"),
+    (Group::Terminal, "~/.wezterm.lua"),
+    (Group::Tool, "~/.npmrc"),
+    (Group::Tool, "~/.curlrc"),
+    (Group::Tool, "~/.config/gh/config.yml"),
+    (Group::Tool, "~/.Brewfile"),
+    (Group::Tool, "~/.config/karabiner/karabiner.json"),
+    (Group::Tool, "~/.tool-versions"),
+];
+
+/// One file of the list.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FileRow {
+    pub group: Group,
+    pub path: HomePath,
+    pub state: FileState,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum FileState {
+    Tracked {
+        id: EntryId,
+        encryption: Encryption,
+    },
+    /// Can be added. `warning` applies when it is added without encryption.
+    Addable {
+        warning: SecretWarning,
+    },
+    /// The same file is tracked at another path.
+    SameFileAs(HomePath),
+    Missing,
+    /// Exists but cannot be added.
+    Unreadable(Refusal),
+}
+
+/// Why a home file that exists cannot be added.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Refusal {
+    /// Not a regular file, such as a folder or a FIFO.
+    NotAFile,
+    /// Larger than `limit` bytes.
+    TooLarge { limit: u64 },
+    /// Leads into the data repository.
+    InDataRepository,
+    /// Any other error, as its message.
+    Other(String),
+}
+
+impl Refusal {
+    /// The refusal for `error` from [`read_home_file`], which returns
+    /// [`Error::InvalidHomePath`] only for a path that leads into the data repository.
+    fn of(error: Error) -> Self {
+        match error {
+            Error::NotAFile { .. } => Self::NotAFile,
+            Error::HomeFileTooLarge { limit, .. } => Self::TooLarge { limit },
+            Error::InvalidHomePath { .. } => Self::InDataRepository,
+            error => Self::Other(error.to_string()),
+        }
+    }
+}
+
+/// The entries to stop tracking, then the home files to add.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Changes {
+    pub untrack: Vec<EntryId>,
+    pub add: Vec<NewFile>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NewFile {
+    pub path: HomePath,
+    pub encryption: Encryption,
+}
+
+/// What [`apply`] committed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Applied {
+    pub untracked: Vec<HomePath>,
+    pub added: Vec<(EntryId, HomePath)>,
+}
+
+/// The group of the catalog file `path`, or [`Group::Other`].
+fn catalog_group(path: &HomePath) -> Group {
+    CATALOG
+        .iter()
+        .find(|(_, p)| *p == path.as_str())
+        .map_or(Group::Other, |(group, _)| *group)
+}
+
+/// Every tracked entry at `HEAD`, then the catalog files that exist and the paths of `extra`,
+/// leaving out those tracked at the same path, ignoring ASCII case; sorted by group, then path.
+/// Home files are read only to judge them, and a problem with one of them is kept in its row.
+pub fn list_files(ctx: &Ctx, extra: &[HomePath]) -> Result<Vec<FileRow>> {
+    let home = &ctx.env().home;
+    let data_repo = &ctx.paths().data_repo;
+    let entries = tracked_entries(ctx)?;
+    let tracked: Vec<(&Entry, Option<FileId>)> = entries
+        .values()
+        .map(|entry| (entry, file_id_of(&entry.path.expand(home))))
+        .collect();
+    let mut rows: Vec<FileRow> = entries
+        .iter()
+        .map(|(id, entry)| FileRow {
+            group: catalog_group(&entry.path),
+            path: entry.path.clone(),
+            state: FileState::Tracked {
+                id: *id,
+                encryption: entry.encryption.clone(),
+            },
+        })
+        .collect();
+    let mut seen: HashSet<String> = entries.values().map(|entry| folded(&entry.path)).collect();
+    let catalog = CATALOG.iter().map(|(_, path)| {
+        let path = path.parse::<HomePath>().expect("a catalog path is valid");
+        (path, true)
+    });
+    for (path, offered) in catalog.chain(extra.iter().map(|path| (path.clone(), false))) {
+        if seen.contains(&folded(&path)) {
+            continue;
+        }
+        let state = file_state(&path, home, data_repo, &tracked);
+        if offered && state == FileState::Missing {
+            continue;
+        }
+        seen.insert(folded(&path));
+        rows.push(FileRow {
+            group: catalog_group(&path),
+            path,
+            state,
+        });
+    }
+    rows.sort_by(|a, b| (a.group, &a.path).cmp(&(b.group, &b.path)));
+    Ok(rows)
+}
+
+/// `path` without ASCII case.
+fn folded(path: &HomePath) -> String {
+    path.as_str().to_ascii_lowercase()
+}
+
+/// What `path`, not tracked at that path, is now.
+fn file_state(
+    path: &HomePath,
+    home: &Path,
+    data_repo: &Path,
+    tracked: &[(&Entry, Option<FileId>)],
+) -> FileState {
+    match read_home_file(path, home, data_repo) {
+        Ok(file) => match tracked.iter().find(|(_, id)| *id == Some(file.file_id)) {
+            Some((entry, _)) => FileState::SameFileAs(entry.path.clone()),
+            None => FileState::Addable {
+                warning: safety::check(&file.bytes),
+            },
+        },
+        Err(Error::HomeFileMissing { .. }) => FileState::Missing,
+        Err(e) => FileState::Unreadable(Refusal::of(e)),
+    }
+}
+
+/// Stops tracking `changes.untrack`, then adds `changes.add`, in one local commit; the home files
+/// of the entries no longer tracked stay.
+///
+/// The home files to add are read and checked against the entries that stay and against each other
+/// before any question. The passphrase is asked only when a file is added. The first data key is
+/// created only when the remote has none: [`Error::RemoteHasDataKey`] otherwise. A new data key is
+/// kept in `session` only once the commit and the state are saved. `None` when the user cancels.
+pub fn apply(
+    ctx: &Ctx,
+    session: &mut Session,
+    prompts: &mut dyn Prompts,
+    changes: &Changes,
+) -> Result<Option<Applied>> {
+    if changes.untrack.is_empty() && changes.add.is_empty() {
+        return Err(Error::NothingToCommit);
+    }
+    let mut repo_write = RepoWrite::begin(ctx)?;
+    let data_repo = &ctx.paths().data_repo;
+    let home = &ctx.env().home;
+    let entries = load_entries(&data_repo.join(ENTRIES_DIR))?;
+    let untracked = untrack::paths(&entries, &changes.untrack)?;
+    let staying: Vec<&Entry> = entries
+        .iter()
+        .filter(|(id, _)| !changes.untrack.contains(id))
+        .map(|(_, entry)| entry)
+        .collect();
+    let files = read_new_files(home, data_repo, &staying, &changes.add)?;
+    let mut state = State::load(&ctx.paths().state)?;
+    let new = new_entries(data_repo, changes, &files)?;
+    let Some(Encoded { stores, new_keys }) =
+        encode_new(ctx, &mut repo_write, session, prompts, &new)?
+    else {
+        return Ok(None);
+    };
+
+    for id in &changes.untrack {
+        untrack::remove(&mut repo_write, &mut state, *id)?;
+    }
+    for ((id, entry, file), stored) in new.iter().zip(&stores) {
+        repo_write.write_store(*id, stored)?;
+        repo_write.write_entry(*id, entry)?;
+        state.record(*id, &entry.path, ContentHash::of(&file.bytes));
+    }
+    let untracked_paths: Vec<&HomePath> = untracked.iter().collect();
+    let added_paths: Vec<&HomePath> = new.iter().map(|(_, entry, _)| &entry.path).collect();
+    repo_write.commit(&files_subject(&untracked_paths, &added_paths), &mut state)?;
+    if let Some((key_id, keys)) = new_keys {
+        session.remember_store_keys(key_id, keys);
+    }
+    Ok(Some(Applied {
+        untracked,
+        added: new
+            .into_iter()
+            .map(|(id, entry, _)| (id, entry.path))
+            .collect(),
+    }))
+}
+
+/// Reads the home files of `add`. [`Error::AlreadyTracked`] for one that an entry in `staying`
+/// tracks, and [`Error::SelectedTwice`] for one that an earlier file of `add` is; both compare
+/// paths ignoring ASCII case, and the files the paths lead to.
+fn read_new_files(
+    home: &Path,
+    data_repo: &Path,
+    staying: &[&Entry],
+    add: &[NewFile],
+) -> Result<Vec<HomeFile>> {
+    let mut files: Vec<HomeFile> = Vec::with_capacity(add.len());
+    for new_file in add {
+        let path = &new_file.path;
+        let file = read_home_file(path, home, data_repo)?;
+        let same = |other: &HomePath, other_file: Option<FileId>| {
+            other.as_str().eq_ignore_ascii_case(path.as_str()) || other_file == Some(file.file_id)
+        };
+        if staying
+            .iter()
+            .any(|entry| same(&entry.path, file_id_of(&entry.path.expand(home))))
+        {
+            return Err(Error::AlreadyTracked {
+                path: path.to_string(),
+            });
+        }
+        if add
+            .iter()
+            .zip(&files)
+            .any(|(earlier, earlier_file)| same(&earlier.path, Some(earlier_file.file_id)))
+        {
+            return Err(Error::SelectedTwice {
+                path: path.to_string(),
+            });
+        }
+        files.push(file);
+    }
+    Ok(files)
+}
+
+/// An entry to add: its new id, the entry and its home file.
+type NewEntry<'f> = (EntryId, Entry, &'f HomeFile);
+
+/// The stores of the entries to add, and the data key made for them, which is kept in the
+/// session only once the commit is saved.
+struct Encoded {
+    stores: Vec<Vec<u8>>,
+    new_keys: Option<(KeyId, StoreKeys)>,
+}
+
+/// The entries of `changes.add`, whose home files are `files`, each with a new id that is not one
+/// of `changes.untrack`.
+fn new_entries<'f>(
+    data_repo: &Path,
+    changes: &Changes,
+    files: &'f [HomeFile],
+) -> Result<Vec<NewEntry<'f>>> {
+    let mut taken: BTreeSet<EntryId> = changes.untrack.iter().copied().collect();
+    let mut new = Vec::with_capacity(files.len());
+    for (new_file, file) in changes.add.iter().zip(files) {
+        let id = unused_id(data_repo, &taken)?;
+        taken.insert(id);
+        let entry = Entry {
+            path: new_file.path.clone(),
+            permissions: file.permissions,
+            encryption: new_file.encryption.clone(),
+        };
+        new.push((id, entry, file));
+    }
+    Ok(new)
+}
+
+/// The stores of `new`, encoded with the data key sealed in `kumo.toml` and unlocked with
+/// `session`, or, when there is none, with a new data key whose sealed key `repo_write` writes to
+/// `kumo.toml`. [`Error::RemoteHasDataKey`] when the upstream already has one. Asks nothing when
+/// `new` is empty. `None` when the user cancels.
+fn encode_new(
+    ctx: &Ctx,
+    repo_write: &mut RepoWrite<'_>,
+    session: &mut Session,
+    prompts: &mut dyn Prompts,
+    new: &[NewEntry<'_>],
+) -> Result<Option<Encoded>> {
+    if new.is_empty() {
+        return Ok(Some(Encoded {
+            stores: Vec::new(),
+            new_keys: None,
+        }));
+    }
+    let manifest = Manifest::load(&ctx.paths().data_repo.join(MANIFEST_FILE))?;
+    if let Some(sealed_key) = &manifest.sealed_key {
+        let Some(keys) = session.unlock(sealed_key, prompts)? else {
+            return Ok(None);
+        };
+        return Ok(Some(Encoded {
+            stores: encode_all(new, keys)?,
+            new_keys: None,
+        }));
+    }
+    if upstream_has_sealed_key(ctx.git())? {
+        return Err(Error::RemoteHasDataKey);
+    }
+    let Some((sealed_key, keys)) = new_sealed_key(ctx.kdf(), prompts)? else {
+        return Ok(None);
+    };
+    let stores = encode_all(new, &keys)?;
+    let key_id = sealed_key.key_id();
+    repo_write.write_manifest(&Manifest {
+        sealed_key: Some(sealed_key),
+    })?;
+    Ok(Some(Encoded {
+        stores,
+        new_keys: Some((key_id, keys)),
+    }))
+}
+
+/// The stores of `new`, encoded with `keys`.
+fn encode_all(new: &[NewEntry<'_>], keys: &StoreKeys) -> Result<Vec<Vec<u8>>> {
+    new.iter()
+        .map(|(id, entry, file)| encode_store(*id, entry, keys, &file.bytes))
+        .collect()
+}
+
+/// Fetches, then whether the upstream's `kumo.toml` has a sealed key. When the fetch fails, the
+/// upstream fetched before is used; `false` when there is none.
+fn upstream_has_sealed_key(git: &Git) -> Result<bool> {
+    git.fetch().ok();
+    match git.upstream_head()? {
+        Some(upstream) => Ok(sealed_key_at(git, &upstream)?.is_some()),
+        None => Ok(false),
+    }
+}
+
+/// A new entry id that is not in `taken` and whose entry and store files do not exist in
+/// `data_repo`.
+fn unused_id(data_repo: &Path, taken: &BTreeSet<EntryId>) -> Result<EntryId> {
+    loop {
+        let id = EntryId::generate()?;
+        if !taken.contains(&id)
+            && !fs::exists_no_follow(&data_repo.join(entry_file(id)))?
+            && !fs::exists_no_follow(&data_repo.join(store_file(id)))?
+        {
+            return Ok(id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_files_have_groups() {
+        let group = |p: &str| catalog_group(&p.parse().unwrap());
+        assert_eq!(group("~/.zshrc"), Group::Shell);
+        assert_eq!(group("~/.config/git/config"), Group::Git);
+        assert_eq!(group("~/.ssh/config"), Group::Ssh);
+        assert_eq!(group("~/.vimrc"), Group::Editor);
+        assert_eq!(group("~/.tmux.conf"), Group::Terminal);
+        assert_eq!(group("~/.npmrc"), Group::Tool);
+        assert_eq!(group("~/.ssh/keys/github"), Group::Other);
+        assert_eq!(group("~/.testrc"), Group::Other);
+
+        let mut seen = HashSet::new();
+        for (_, path) in CATALOG {
+            let path: HomePath = path.parse().unwrap();
+            assert!(seen.insert(folded(&path)), "{path} twice");
+        }
+    }
+}
