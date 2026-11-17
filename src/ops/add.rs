@@ -8,15 +8,17 @@ use crate::data::manifest::Manifest;
 use crate::data::{ENTRIES_DIR, MANIFEST_FILE, entry_file, store_file};
 use crate::fs;
 use crate::fs::home::{HomePath, file_id_of, read_home_file};
+use crate::git::Git;
 use crate::state::State;
 use crate::sync::commit::{RepoWrite, add_subject, encode_store};
-use crate::sync::{Ctx, Prompts, Session, new_sealed_key};
+use crate::sync::{Ctx, Prompts, Session, new_sealed_key, sealed_key_at};
 use crate::{Error, Result};
 
 /// Encrypts the whole home file `path` into the data repository and commits it locally.
 ///
-/// The home file is read and checked against the tracked entries before any question. A new data
-/// key is kept in `session` only once the commit and the state are saved. `None` when the user
+/// The home file is read and checked against the tracked entries before any question. The first
+/// data key is created only when the remote has none: [`Error::RemoteHasDataKey`] otherwise. A new
+/// data key is kept in `session` only once the commit and the state are saved. `None` when the user
 /// cancels.
 pub fn add(
     ctx: &Ctx,
@@ -53,6 +55,9 @@ pub fn add(
         };
         encode_store(id, &entry, keys, &file.bytes)?
     } else {
+        if upstream_has_sealed_key(ctx.git())? {
+            return Err(Error::RemoteHasDataKey);
+        }
         let Some((sealed_key, keys)) = new_sealed_key(ctx.kdf(), prompts)? else {
             return Ok(None);
         };
@@ -72,6 +77,16 @@ pub fn add(
         session.remember_store_keys(key_id, keys);
     }
     Ok(Some(id))
+}
+
+/// Fetches, then whether the upstream's `kumo.toml` has a sealed key. When the fetch fails, the
+/// upstream fetched before is used; `false` when there is none.
+fn upstream_has_sealed_key(git: &Git) -> Result<bool> {
+    git.fetch().ok();
+    match git.upstream_head()? {
+        Some(upstream) => Ok(sealed_key_at(git, &upstream)?.is_some()),
+        None => Ok(false),
+    }
 }
 
 /// A new entry id whose entry and store files do not exist in `data_repo`.

@@ -9,10 +9,11 @@ use kumo::fs::home::MAX_FILE_BYTES;
 use kumo::git::CommitId;
 use kumo::ops::add::add;
 use kumo::state::State;
-use kumo::sync::{Ctx, Session};
+use kumo::sync::{Ctx, Session, SyncOutcome};
 
 use crate::support::{
     Answer, Machine, PASSPHRASE, ScriptedPrompts, home_path, new_pass, pass, started,
+    sync_confirming, try_sync,
 };
 
 /// Prompts that answer only the question for a new passphrase.
@@ -59,6 +60,60 @@ fn snapshot(m: &Machine, ctx: &Ctx) -> (Option<CommitId>, State, Vec<u8>) {
         State::load(&ctx.paths().state).unwrap(),
         std::fs::read(m.repo().join("kumo.toml")).unwrap(),
     )
+}
+
+#[test]
+fn the_first_add_refuses_a_remote_that_has_a_data_key() {
+    let (remote, a, a_ctx) = started();
+    let b = Machine::new("Test B");
+    let b_ctx = b.first_run(&remote);
+    add_first(&a, &a_ctx, &mut Session::default(), ".zshrc");
+    sync_confirming(&a_ctx);
+
+    b.write_home(".bashrc", b"b\n", 0o600);
+    let before = snapshot(&b, &b_ctx);
+    assert!(matches!(
+        add(
+            &b_ctx,
+            &mut Session::default(),
+            &mut ScriptedPrompts::new([]),
+            &home_path(".bashrc")
+        ),
+        Err(Error::RemoteHasDataKey)
+    ));
+    assert_eq!(snapshot(&b, &b_ctx), before);
+    b.assert_clean();
+}
+
+#[test]
+fn a_failed_fetch_still_refuses_a_data_key_fetched_before() {
+    let (remote, a, a_ctx) = started();
+    let b = Machine::new("Test B");
+    let b_ctx = b.first_run(&remote);
+    add_first(&a, &a_ctx, &mut Session::default(), ".zshrc");
+    sync_confirming(&a_ctx);
+    let cancelled = try_sync(&b_ctx, [pass(), Answer::Confirm(false)]).unwrap();
+    assert_eq!(cancelled, SyncOutcome::Cancelled);
+
+    b.run_git(&["remote", "set-url", "origin", "/nonexistent/remote.git"]);
+    b.write_home(".bashrc", b"b\n", 0o600);
+    assert!(matches!(
+        add(
+            &b_ctx,
+            &mut Session::default(),
+            &mut ScriptedPrompts::new([]),
+            &home_path(".bashrc")
+        ),
+        Err(Error::RemoteHasDataKey)
+    ));
+}
+
+#[test]
+fn the_first_add_creates_the_data_key_when_the_fetch_fails() {
+    let (_remote, a, ctx) = started();
+    a.run_git(&["remote", "set-url", "origin", "/nonexistent/remote.git"]);
+    let id = add_first(&a, &ctx, &mut Session::default(), ".zshrc");
+    assert_eq!(decode_store(&a, id), b"first\n");
 }
 
 #[test]

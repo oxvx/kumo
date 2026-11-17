@@ -168,6 +168,9 @@ pub enum Error {
     )]
     SealedKeyConflict,
 
+    #[error("the remote already has a data key; sync first, then add the file")]
+    RemoteHasDataKey,
+
     #[error(
         "more than one entry tracks the same file as '{}'; stop tracking all but one of them",
         shown(path)
