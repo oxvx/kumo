@@ -70,7 +70,7 @@ fn a_missing_data_repository_asks_for_the_remote() {
     assert_eq!(form.focus, FirstRunField::Url);
     assert_eq!(
         app.take_notes()[0],
-        Note::Heading("Set up kumo on this machine")
+        Note::Heading("Set up kumo on this Mac")
     );
 }
 

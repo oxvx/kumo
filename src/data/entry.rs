@@ -470,7 +470,7 @@ mod tests {
         }
         assert!(matches!(
             check("encryption = \"values\"\nsyntax = \"dotenv\"\nsecrets = [\"A\", \"A\"]\n"),
-            Err(Error::DuplicateSecret(_))
+            Err(Error::DuplicateIdentifier(_))
         ));
         assert!(matches!(
             check("encryption = \"values\"\nsyntax = \"dotenv\"\nsecrets = [\"1A\"]\n"),

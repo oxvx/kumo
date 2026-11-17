@@ -117,7 +117,7 @@ mod tests {
         assert!(matches!(dotenv_secrets(&[]), Err(Error::InvalidEntry(_))));
         assert!(matches!(
             dotenv_secrets(&["A", "A"]),
-            Err(Error::DuplicateSecret(_))
+            Err(Error::DuplicateIdentifier(_))
         ));
         assert!(matches!(
             dotenv_secrets(&["1A"]),

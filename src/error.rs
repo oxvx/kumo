@@ -19,7 +19,7 @@ pub enum Error {
         source: toml::de::Error,
     },
 
-    #[error("cannot serialize")]
+    #[error("cannot serialize to TOML")]
     Serialize(#[from] toml::ser::Error),
 
     #[error("invalid kumo.toml: {0}")]
@@ -46,8 +46,8 @@ pub enum Error {
     #[error("invalid variable name '{}'", shown(.0))]
     InvalidVarName(String),
 
-    #[error("duplicate secret '{}'", shown(.0))]
-    DuplicateSecret(String),
+    #[error("'{}' is listed twice in secrets", shown(.0))]
+    DuplicateIdentifier(String),
 
     #[error("invalid scrypt parameters (log_n {log_n}, r {r}, p {p})")]
     InvalidKdfParams { log_n: u8, r: u32, p: u32 },
@@ -156,7 +156,7 @@ pub enum Error {
     #[error("commit {} is not in the data repository", shown(.0))]
     MissingCommit(String),
 
-    #[error("this machine has no name yet")]
+    #[error("this Mac has no name yet")]
     MachineNotSet,
 
     #[error("the repository is not a kumo data repository; use an empty repository")]
@@ -169,8 +169,8 @@ pub enum Error {
     OperationInProgress(&'static str),
 
     #[error(
-        "this machine and the remote changed the sealed key differently; remove the entries \
-         added on one machine, or change the passphrase on one machine only"
+        "this Mac and the remote changed the sealed key differently; remove the entries added \
+         on one Mac, or change the passphrase on one Mac only"
     )]
     SealedKeyConflict,
 
@@ -191,7 +191,7 @@ pub enum Error {
     BackupExists { path: String },
 
     #[error(
-        "'{}' is synced, so this Mac's file cannot be copied there; keep this Mac's version instead",
+        "'{}' is tracked, so this Mac's file cannot be copied there; keep this Mac's version instead",
         shown(path)
     )]
     BackupTracked { path: String },

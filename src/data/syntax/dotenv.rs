@@ -90,7 +90,7 @@ impl TryFrom<Vec<VarName>> for SecretVars {
         let mut set = BTreeSet::new();
         for var in vars {
             if set.contains(&var) {
-                return Err(Error::DuplicateSecret(var.into()));
+                return Err(Error::DuplicateIdentifier(var.into()));
             }
             set.insert(var);
         }

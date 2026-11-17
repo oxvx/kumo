@@ -327,8 +327,8 @@ impl App {
             }
             Question::NewPassphrase => {
                 self.note(Note::Info(
-                    "The first file needs a new passphrase. Every machine asks for it, and it \
-                     cannot be recovered."
+                    "The first file needs a new passphrase. Every Mac asks for it, and it cannot \
+                     be recovered."
                         .to_owned(),
                 ));
                 Ask::NewPassphrase {
@@ -416,7 +416,7 @@ impl App {
         let mut next = None;
         self.screen = match (task, done.outcome) {
             (Task::Open | Task::NameMachine, Outcome::NoDataRepo) => {
-                self.note(Note::Heading("Set up kumo on this machine"));
+                self.note(Note::Heading("Set up kumo on this Mac"));
                 self.note(Note::Info(
                     "kumo clones the remote into ~/.kumo. An empty remote is set up for kumo."
                         .to_owned(),
@@ -440,7 +440,7 @@ impl App {
                 Screen::Menu(MenuItem::Sync)
             }
             (Task::Open, Outcome::Failed(Error::MachineNotSet)) => {
-                self.note(Note::Heading("This machine has no name yet"));
+                self.note(Note::Heading("This Mac has no name yet"));
                 Screen::NameMachine(TextInput::new(&self.machine_suggestion))
             }
             (task @ (Task::Open | Task::NameMachine), Outcome::Failed(e)) => {

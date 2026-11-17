@@ -118,8 +118,8 @@ impl Report {
             );
         }
         report.hint = Some(match (added.len(), untracked.len()) {
-            (1, 0) => "It is committed on this machine. Sync sends it to the remote.",
-            (_, 0) => "They are committed on this machine. Sync sends them to the remote.",
+            (1, 0) => "It is committed on this Mac. Sync sends it to the remote.",
+            (_, 0) => "They are committed on this Mac. Sync sends them to the remote.",
             (0, 1) => {
                 "It stays in your home directory. After Sync, your other Macs stop syncing it and \
                  keep their copies."
@@ -129,8 +129,8 @@ impl Report {
                  and keep their copies."
             }
             _ => {
-                "The changes are committed on this machine. Sync sends them to the remote; the \
-                 files you stopped tracking stay in your home directory."
+                "The changes are committed on this Mac. Sync sends them to the remote; the files \
+                 you stopped tracking stay in your home directory."
             }
         });
         report
@@ -351,14 +351,14 @@ pub(crate) mod tests {
         assert_eq!(one.details, Vec::<String>::new());
         assert_eq!(
             one.hint,
-            Some("It is committed on this machine. Sync sends it to the remote.")
+            Some("It is committed on this Mac. Sync sends it to the remote.")
         );
         let two = applied(&["~/.a", "~/.b"], &[]);
         assert_eq!(two.message, "Added 2 files.");
         assert_eq!(two.details, ["Added ~/.a", "Added ~/.b"]);
         assert_eq!(
             two.hint,
-            Some("They are committed on this machine. Sync sends them to the remote.")
+            Some("They are committed on this Mac. Sync sends them to the remote.")
         );
         let stopped = applied(&[], &["~/.z"]);
         assert_eq!(stopped.message, "Stopped tracking ~/.z.");
@@ -388,8 +388,8 @@ pub(crate) mod tests {
         assert_eq!(
             both.hint,
             Some(
-                "The changes are committed on this machine. Sync sends them to the remote; the \
-                 files you stopped tracking stay in your home directory."
+                "The changes are committed on this Mac. Sync sends them to the remote; the files \
+                 you stopped tracking stay in your home directory."
             )
         );
     }
