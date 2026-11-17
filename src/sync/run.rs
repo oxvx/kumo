@@ -4,16 +4,14 @@ use std::collections::BTreeMap;
 
 use crate::crypto::sealed::SealedKey;
 use crate::crypto::{ContentHash, StoreKeys};
-use crate::data::MANIFEST_FILE;
 use crate::data::entry::{Entry, EntryId};
-use crate::data::manifest::Manifest;
 use crate::fs::home::{HomeFile, HomePath, check_write_target};
 use crate::git::{CommitId, Git, MergeOutcome};
 use crate::state::State;
 use crate::sync::apply::{self, HomeWrite};
 use crate::sync::commit::{RepoWrite, commit_message, encode_store, merge_subject, update_subject};
 use crate::sync::detect::{self, Decision, EntryTree};
-use crate::sync::{Ctx, Prompts, Session, SyncOutcome, SyncPlan};
+use crate::sync::{Ctx, Prompts, Session, SyncOutcome, SyncPlan, sealed_key_at};
 use crate::{Error, Result};
 
 /// Syncs the data repository with `origin`, and the home files with the data repository.
@@ -317,14 +315,6 @@ fn merge_sealed_keys(
     } else {
         Err(Error::SealedKeyConflict)
     }
-}
-
-/// The sealed key in the `kumo.toml` of `commit`, which must be in a format this build reads.
-fn sealed_key_at(git: &Git, commit: &CommitId) -> Result<Option<SealedKey>> {
-    let bytes = git
-        .show_file(commit, MANIFEST_FILE)?
-        .ok_or(Error::NotADataRepo)?;
-    Ok(Manifest::from_toml_bytes(&bytes)?.sealed_key)
 }
 
 /// The paths of the entries `ids` in `ours`, or in `theirs` for those `ours` does not have.

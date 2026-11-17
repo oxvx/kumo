@@ -19,7 +19,7 @@ use crate::data::manifest::Manifest;
 use crate::env::{Env, Paths};
 use crate::fs::home::HomePath;
 use crate::fs::lock::Lock;
-use crate::git::{Divergence, Git};
+use crate::git::{CommitId, Divergence, Git};
 use crate::{Error, Result};
 
 /// Times the passphrase is asked for before giving up.
@@ -209,4 +209,12 @@ pub fn new_sealed_key(
         return Err(Error::SelfCheckFailed("sealed key"));
     }
     Ok(Some((sealed_key, StoreKeys::derive(&data_key))))
+}
+
+/// The sealed key in the `kumo.toml` of `commit`, which must be in a format this build reads.
+pub(crate) fn sealed_key_at(git: &Git, commit: &CommitId) -> Result<Option<SealedKey>> {
+    let bytes = git
+        .show_file(commit, MANIFEST_FILE)?
+        .ok_or(Error::NotADataRepo)?;
+    Ok(Manifest::from_toml_bytes(&bytes)?.sealed_key)
 }
