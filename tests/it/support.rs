@@ -154,8 +154,8 @@ pub fn run_git(cwd: &Path, env: &[(OsString, OsString)], args: &[&str]) -> Vec<u
     out.stdout
 }
 
-/// Git environment for a test HOME. With `identity`, git commits as that author through
-/// `user.name` and `user.email`; without it, git refuses to guess an author.
+/// Git environment for a test HOME. With `identity`, git commits as that identity through
+/// `user.name` and `user.email`; without it, git refuses to guess an identity.
 fn git_env(home: &Path, identity: Option<(&str, &str)>) -> Vec<(OsString, OsString)> {
     let mut env: Vec<(OsString, OsString)> = vec![
         ("HOME".into(), home.into()),
@@ -415,14 +415,14 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// A machine named `name` whose git author is `name`.
+    /// A machine named `name` whose git identity is `name`.
     pub fn new(name: &str) -> Self {
         let email = format!("{}@example.com", name.replace(' ', ".").to_lowercase());
         Self::build(name, Some(&email))
     }
 
-    /// A machine named `name` whose git has no author configured. Panics when the test process
-    /// sets an author through the environment, which would override that.
+    /// A machine named `name` whose git has no identity configured. Panics when the test process
+    /// sets an identity through the environment, which would override that.
     pub fn without_identity(name: &str) -> Self {
         for var in [
             "GIT_AUTHOR_NAME",
@@ -432,7 +432,7 @@ impl Machine {
         ] {
             assert!(
                 std::env::var_os(var).is_none(),
-                "unset {var} to run the tests that need a missing git author"
+                "unset {var} to run the tests that need a missing git identity"
             );
         }
         Self::build(name, None)
@@ -503,12 +503,12 @@ impl Machine {
         Git::new(&self.repo(), &self.env.git_env)
     }
 
-    /// The data repository as seen by git with no author configured.
+    /// The data repository as seen by git with no identity configured.
     pub fn git_without_identity(&self) -> Git {
         Git::new(&self.repo(), &git_env(self.home(), None))
     }
 
-    /// [`Ctx::open`] on this machine with no author configured for git.
+    /// [`Ctx::open`] on this machine with no identity configured for git.
     pub fn open_without_identity(&self) -> kumo::Result<Ctx> {
         let env = Env {
             git_env: git_env(self.home(), None),

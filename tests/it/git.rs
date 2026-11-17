@@ -292,7 +292,7 @@ fn a_merge_that_cannot_start_leaves_no_merge() {
 }
 
 #[test]
-fn a_missing_author_is_reported_with_the_setup_command() {
+fn a_missing_identity_is_reported_with_the_setup_command() {
     let remote = Remote::new();
     let m = Machine::new("Test A");
     m.clone_remote(&remote);
@@ -305,7 +305,7 @@ fn a_missing_author_is_reported_with_the_setup_command() {
 }
 
 #[test]
-fn a_merge_commit_without_an_author_is_reported_and_leaves_no_merge() {
+fn a_merge_commit_without_an_identity_is_reported_and_leaves_no_merge() {
     let remote = Remote::new();
     let p = shared(&remote);
     commit_file(&p.b, &p.b_git, "b", b"1\n", "B1");

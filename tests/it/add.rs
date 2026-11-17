@@ -349,7 +349,7 @@ fn a_merge_in_progress_is_refused() {
 }
 
 #[test]
-fn a_missing_author_writes_nothing() {
+fn a_missing_identity_writes_nothing() {
     let (remote, _a, _ctx) = started();
     let b = Machine::without_identity("Test B");
     let ctx = b.first_run(&remote);

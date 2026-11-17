@@ -407,7 +407,7 @@ fn a_different_file_on_the_first_sync_is_asked_about() {
 }
 
 #[test]
-fn a_merge_that_cannot_be_committed_for_lack_of_an_author_is_undone() {
+fn a_merge_that_cannot_be_committed_for_lack_of_an_identity_is_undone() {
     let w = World::new();
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     sync_confirming(&w.a_ctx);

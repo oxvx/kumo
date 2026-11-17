@@ -1,7 +1,8 @@
 //! Runs git commands on the data repository.
 //!
 //! Every command removes the variables that would point git at another repository or change how
-//! pathspecs match, turns off terminal prompts, then applies `Env::git_env`. It also turns off
+//! pathspecs match, turns off terminal prompts, runs ssh in batch mode so that a key passphrase or
+//! host key question fails instead of waiting, then applies `Env::git_env`. It also turns off
 //! commit signing, rerere, hooks, the filesystem monitor, `core.autocrlf` and the global attributes
 //! file, and checks symlinks out as plain files.
 
@@ -45,6 +46,12 @@ const PATHSPEC_ENV_VARS: [&str; 4] = [
     "GIT_ICASE_PATHSPECS",
 ];
 
+/// The ssh that git runs. It fails instead of asking on the terminal for a key passphrase or a
+/// host key confirmation.
+const SSH_COMMAND: &str = "ssh -o BatchMode=yes";
+
+/// `-c` options on every command: no commit signing, rerere, hooks, filesystem monitor, global
+/// attributes file or line-ending conversion, and symlinks checked out as plain files.
 /// `core.fsmonitor` is empty rather than `false`: git before 2.36 reads the value as a hook path.
 const FIXED_CONFIG: [&str; 14] = [
     "-c",
@@ -327,7 +334,7 @@ impl Git {
 
     /// Merges `commit` into the current branch, committing with `message` unless it fast-forwards.
     /// Renames are not detected. No merge may be in progress. A merge that cannot be committed for
-    /// lack of an author is aborted.
+    /// lack of a committer identity is aborted.
     pub fn merge(&self, commit: &CommitId, message: &str) -> Result<MergeOutcome> {
         let args = [
             "merge",
@@ -366,7 +373,7 @@ impl Git {
     /// Starts merging `commit` into the current branch without committing, even when it could
     /// fast-forward. Renames are not detected. No merge may be in progress. [`MergeOutcome::Merged`]
     /// when every path merged; the merge is left in progress either way.
-    /// [`Error::GitIdentityMissing`] when there is no author to merge as; no merge starts then.
+    /// [`Error::GitIdentityMissing`] when git has no committer identity; no merge starts then.
     pub fn merge_no_commit(&self, commit: &CommitId) -> Result<MergeOutcome> {
         let args = [
             "merge",
@@ -475,7 +482,7 @@ impl Git {
             .map(drop)
     }
 
-    /// Pushes the current branch to `origin` and records it as the upstream.
+    /// Pushes the current branch to `origin` and sets `origin/<branch>` as its tracking branch.
     /// [`Error::PushRejected`] when `origin` has commits that are not here.
     pub fn push(&self) -> Result<()> {
         let args = ["push", "--porcelain", "--no-signed", "-u", "origin", "HEAD"];
@@ -542,19 +549,18 @@ impl Git {
         let Some(blob) = self.verify_object(&format!("{object}^{{blob}}"))? else {
             return Ok(None);
         };
-        self.run("cat-file", &["cat-file", "blob", &blob]).map(Some)
+        self.run("cat-file", &["cat-file", "blob", blob.as_str()])
+            .map(Some)
     }
 
     /// The object id `rev` names. `None` when it names nothing.
-    fn verify_object(&self, rev: &str) -> Result<Option<String>> {
+    fn verify_object(&self, rev: &str) -> Result<Option<ObjectId>> {
         let out = self.output(&["rev-parse", "-q", "--verify", rev])?;
         if !exit_zero_or_one("rev-parse", &out)? {
             return Ok(None);
         }
-        std::str::from_utf8(&out.stdout)
-            .ok()
-            .and_then(|s| s.strip_suffix('\n'))
-            .map(|s| Some(s.to_owned()))
+        parse::object_id_line(&out.stdout)
+            .map(Some)
             .ok_or(Error::GitOutput {
                 command: "rev-parse",
             })
@@ -590,12 +596,12 @@ impl Git {
             .success())
     }
 
-    fn run(&self, name: &'static str, args: &[&str]) -> Result<Vec<u8>> {
+    fn run(&self, command: &'static str, args: &[&str]) -> Result<Vec<u8>> {
         let out = self.output(args)?;
         if out.status.success() {
             Ok(out.stdout)
         } else {
-            Err(failure(name, &out))
+            Err(failure(command, &out))
         }
     }
 
@@ -604,7 +610,7 @@ impl Git {
     }
 
     /// [`Git::run`] with `input` on standard input.
-    fn run_with_input(&self, name: &'static str, args: &[&str], input: &str) -> Result<Vec<u8>> {
+    fn run_with_input(&self, command: &'static str, args: &[&str], input: &str) -> Result<Vec<u8>> {
         let mut child = self
             .command(args)
             .stdin(Stdio::piped())
@@ -623,7 +629,7 @@ impl Git {
         if out.status.success() {
             Ok(out.stdout)
         } else {
-            Err(failure(name, &out))
+            Err(failure(command, &out))
         }
     }
 
@@ -640,10 +646,6 @@ impl Git {
         cmd
     }
 }
-
-/// The ssh that git runs. It fails instead of asking on the terminal for a key passphrase or a
-/// host key confirmation.
-const SSH_COMMAND: &str = "ssh -o BatchMode=yes";
 
 /// A git command with the fixed environment and configuration, before its arguments.
 fn base_command(git_env: &[(OsString, OsString)]) -> Command {

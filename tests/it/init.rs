@@ -175,7 +175,7 @@ fn a_rejected_push_leaves_nothing() {
 }
 
 #[test]
-fn a_missing_author_leaves_nothing() {
+fn a_missing_identity_leaves_nothing() {
     let remote = Remote::new();
     let m = Machine::without_identity("Test A");
     assert!(matches!(

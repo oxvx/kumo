@@ -14,6 +14,12 @@ pub(crate) fn commit_id_line(out: &[u8]) -> Option<CommitId> {
     line.parse().ok()
 }
 
+/// One object id followed by a newline.
+pub(crate) fn object_id_line(out: &[u8]) -> Option<ObjectId> {
+    let line = std::str::from_utf8(out.strip_suffix(b"\n")?).ok()?;
+    line.parse().ok()
+}
+
 /// `rev-list --left-right --count HEAD...<other>`: `<ahead>\t<behind>\n`.
 pub(crate) fn left_right_counts(out: &[u8]) -> Option<Divergence> {
     let line = std::str::from_utf8(out.strip_suffix(b"\n")?).ok()?;
@@ -159,6 +165,17 @@ mod tests {
         );
         for bad in [ID.to_owned(), format!("{ID}\n{ID}\n"), "abc\n".to_owned()] {
             assert_eq!(commit_id_line(bad.as_bytes()), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn reads_one_object_id_line() {
+        assert_eq!(
+            object_id_line(format!("{ID}\n").as_bytes()),
+            Some(ID.parse().unwrap())
+        );
+        for bad in [ID.to_owned(), format!("{ID}\n{ID}\n"), "abc\n".to_owned()] {
+            assert_eq!(object_id_line(bad.as_bytes()), None, "{bad:?}");
         }
     }
 
