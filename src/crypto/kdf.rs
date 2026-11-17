@@ -62,19 +62,31 @@ impl KdfParams {
     }
 }
 
+/// The parameters for a new data key.
+impl Default for KdfParams {
+    fn default() -> Self {
+        Self {
+            log_n: 19,
+            r: 8,
+            p: 1,
+        }
+    }
+}
+
+/// The scrypt salt of a sealed key.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Salt([u8; 32]);
+pub(crate) struct Salt([u8; 32]);
 
 impl Salt {
-    pub fn generate() -> Result<Self> {
+    pub(crate) fn generate() -> Result<Self> {
         Ok(Self(random()?))
     }
 
-    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
-    pub fn as_bytes(&self) -> &[u8; 32] {
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
@@ -82,7 +94,7 @@ impl Salt {
 /// Derives the key that seals the data key from a passphrase.
 pub(crate) fn derive_kek(
     passphrase: &SecretString,
-    params: &KdfParams,
+    params: KdfParams,
     salt: &Salt,
 ) -> Zeroizing<[u8; 32]> {
     let scrypt_params = scrypt::Params::new(params.log_n, params.r, params.p)
@@ -96,17 +108,6 @@ pub(crate) fn derive_kek(
     )
     .expect("32 bytes is a valid scrypt output length");
     kek
-}
-
-/// The parameters for a new data key.
-impl Default for KdfParams {
-    fn default() -> Self {
-        Self {
-            log_n: 19,
-            r: 8,
-            p: 1,
-        }
-    }
 }
 
 /// Scrypt parameters far below the production minimum.
@@ -148,9 +149,9 @@ mod tests {
         let pass = SecretString::from("correct horse");
         let params = test_kdf();
         let salt = Salt::from_bytes([1; 32]);
-        let a = derive_kek(&pass, &params, &salt);
-        let b = derive_kek(&pass, &params, &salt);
-        let c = derive_kek(&pass, &params, &Salt::from_bytes([2; 32]));
+        let a = derive_kek(&pass, params, &salt);
+        let b = derive_kek(&pass, params, &salt);
+        let c = derive_kek(&pass, params, &Salt::from_bytes([2; 32]));
         assert_eq!(a, b);
         assert_ne!(a, c);
     }

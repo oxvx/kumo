@@ -73,7 +73,7 @@ pub enum Encryption {
 impl Encryption {
     /// The name written in `entries/<id>.toml` and authenticated by stores.
     pub fn name(&self) -> &'static str {
-        EncryptionName::of(self).as_str()
+        EncryptionName::of(self).name()
     }
 }
 
@@ -154,7 +154,7 @@ impl EncryptionName {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::None => "none",
             Self::Values => "values",
@@ -169,14 +169,14 @@ impl TryFrom<String> for EncryptionName {
     fn try_from(name: String) -> Result<Self> {
         Self::ALL
             .into_iter()
-            .find(|encryption| encryption.as_str() == name)
+            .find(|encryption| encryption.name() == name)
             .ok_or(Error::InvalidEntry("unknown encryption"))
     }
 }
 
 impl From<EncryptionName> for &'static str {
     fn from(name: EncryptionName) -> Self {
-        name.as_str()
+        name.name()
     }
 }
 

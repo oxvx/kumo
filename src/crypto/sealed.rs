@@ -42,7 +42,7 @@ impl SealedKey {
     ) -> Result<Self> {
         let salt = Salt::generate()?;
         let nonce = random()?;
-        let kek = derive_kek(passphrase, &params, &salt);
+        let kek = derive_kek(passphrase, params, &salt);
 
         let mut plaintext = Zeroizing::new([0u8; PLAINTEXT_LEN]);
         plaintext[..MAGIC.len()].copy_from_slice(MAGIC);
@@ -67,7 +67,7 @@ impl SealedKey {
 
     /// Opens the sealed key. Fails with [`Error::WrongPassphrase`] for any wrong or tampered input.
     pub fn open(&self, passphrase: &SecretString) -> Result<DataKey> {
-        let kek = derive_kek(passphrase, &self.params, &self.salt);
+        let kek = derive_kek(passphrase, self.params, &self.salt);
         let plaintext = siv_decrypt(&kek, &self.nonce, self.key_id.as_bytes(), &self.ciphertext)
             .map(Zeroizing::new)
             .ok_or(Error::WrongPassphrase)?;
@@ -125,7 +125,7 @@ mod tests {
     #[test]
     fn bad_magic_is_rejected() {
         let mut sealed = SealedKey::create(&pass("right"), test_kdf()).unwrap().0;
-        let kek = derive_kek(&pass("right"), &sealed.params, &sealed.salt);
+        let kek = derive_kek(&pass("right"), sealed.params, &sealed.salt);
         let mut plaintext = [0u8; PLAINTEXT_LEN];
         plaintext[..MAGIC.len()].copy_from_slice(b"other-1");
         let ciphertext =

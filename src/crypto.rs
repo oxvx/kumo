@@ -39,11 +39,11 @@ const MAC_INFO: &[u8] = b"kumo-v1 mac";
 pub struct DataKey(Zeroizing<[u8; 32]>);
 
 impl DataKey {
-    pub fn generate() -> Result<Self> {
+    pub(crate) fn generate() -> Result<Self> {
         Ok(Self(Zeroizing::new(random()?)))
     }
 
-    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(Zeroizing::new(bytes))
     }
 
@@ -63,15 +63,15 @@ impl fmt::Debug for DataKey {
 pub struct KeyId([u8; 16]);
 
 impl KeyId {
-    pub fn generate() -> Result<Self> {
+    pub(crate) fn generate() -> Result<Self> {
         Ok(Self(random()?))
     }
 
-    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+    pub(crate) fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
 
-    pub fn as_bytes(&self) -> &[u8; 16] {
+    pub(crate) fn as_bytes(&self) -> &[u8; 16] {
         &self.0
     }
 }

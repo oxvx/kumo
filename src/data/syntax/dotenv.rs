@@ -10,15 +10,12 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
-
 use crate::crypto::values::is_token;
 use crate::{Error, Result};
 
 /// A variable name: `[A-Za-z_][A-Za-z0-9_]*`.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct VarName(String);
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) struct VarName(String);
 
 impl VarName {
     fn is_start(b: u8) -> bool {
@@ -73,7 +70,7 @@ impl Borrow<str> for VarName {
 pub struct SecretVars(BTreeSet<VarName>);
 
 impl SecretVars {
-    pub fn contains(&self, var: &str) -> bool {
+    fn contains(&self, var: &str) -> bool {
         self.0.contains(var)
     }
 

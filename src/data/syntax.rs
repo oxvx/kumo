@@ -48,12 +48,6 @@ pub enum Secrets {
 }
 
 impl Secrets {
-    pub fn syntax(&self) -> Syntax {
-        match self {
-            Self::Dotenv(_) => Syntax::Dotenv,
-        }
-    }
-
     /// Fails on an empty list, a duplicate or an identifier the syntax does not allow.
     pub fn new(syntax: Syntax, identifiers: Vec<String>) -> Result<Self> {
         match syntax {
@@ -64,6 +58,12 @@ impl Secrets {
                     .collect::<Result<Vec<_>>>()?;
                 Ok(Self::Dotenv(vars.try_into()?))
             }
+        }
+    }
+
+    pub fn syntax(&self) -> Syntax {
+        match self {
+            Self::Dotenv(_) => Syntax::Dotenv,
         }
     }
 
