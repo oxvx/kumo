@@ -2,7 +2,7 @@
 
 use crate::fs::home::HomePath;
 use crate::ops::files::Refusal;
-use crate::sync::Choice;
+use crate::sync::{Choice, ConflictKind};
 use crate::tui::input::SecretInput;
 
 /// The question asked before a sync moves any file.
@@ -14,15 +14,24 @@ pub(crate) const APPLY_QUESTION: &str = "Apply these changes?";
 /// The label shown while a sync runs.
 pub(crate) const SYNCING: &str = "Syncing…";
 
-/// The side [`Choice::Mine`] keeps.
+/// The side [`Choice::Mine`] keeps, in either kind of conflict.
 pub(crate) const MINE_LABEL: &str = "this Mac";
 
-/// The side [`Choice::Theirs`] keeps.
-pub(crate) const THEIRS_LABEL: &str = "the remote";
+/// The side [`Choice::Theirs`] keeps in a [`ConflictKind::Repository`] conflict.
+pub(crate) const REMOTE_LABEL: &str = "the remote";
 
-/// The side `choice` keeps: [`MINE_LABEL`] or [`THEIRS_LABEL`].
-pub(crate) fn choice_label(choice: Choice) -> &'static str {
-    choice.pick(MINE_LABEL, THEIRS_LABEL)
+/// The side [`Choice::Theirs`] keeps in a [`ConflictKind::Home`] conflict: the content the merge
+/// gives, which may come from this Mac or the remote.
+pub(crate) const SYNCED_LABEL: &str = "the synced version";
+
+/// The side `choice` keeps in a conflict of `kind`: [`MINE_LABEL`] for [`Choice::Mine`];
+/// [`REMOTE_LABEL`] or [`SYNCED_LABEL`] for [`Choice::Theirs`].
+pub(crate) fn choice_label(kind: ConflictKind, choice: Choice) -> &'static str {
+    let theirs = match kind {
+        ConflictKind::Repository => REMOTE_LABEL,
+        ConflictKind::Home => SYNCED_LABEL,
+    };
+    choice.pick(MINE_LABEL, theirs)
 }
 
 /// `1 file`, `2 files`.

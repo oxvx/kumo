@@ -1,8 +1,9 @@
-//! The lines that show how this machine's version of a conflicting file differs from the remote's.
+//! The lines that show how this machine's version of a conflicting file differs from the other
+//! version.
 
 use similar::{ChangeTag, TextDiff};
 
-use crate::sync::Choice;
+use crate::sync::{Choice, ConflictKind};
 use crate::tui::app::report::printable;
 use crate::tui::wording::{choice_label, count};
 
@@ -23,7 +24,7 @@ pub(crate) enum DiffKind {
     Context,
     /// Only in this machine's version.
     Removed,
-    /// Only in the remote's version.
+    /// Only in the other version.
     Added,
     /// Unchanged lines left out between two groups of changes.
     Gap,
@@ -35,7 +36,7 @@ pub(crate) enum DiffKind {
 pub(crate) struct DiffLine {
     pub(crate) kind: DiffKind,
     /// The line's number, counted from 1: in this machine's version for a removed line, in the
-    /// remote's for the others.
+    /// other version for the others.
     pub(crate) number: Option<usize>,
     pub(crate) text: String,
 }
@@ -107,19 +108,27 @@ fn bytes(len: usize) -> String {
     count(len, "byte")
 }
 
-/// How `mine`, this machine's version, differs from `theirs`, the remote's; `None` is a version
-/// that removed the entry. The changed lines with [`CONTEXT_LINES`] around them when both versions
-/// are text or forgotten, after a line naming the sides; otherwise one line for each version.
-pub(crate) fn lines(mine: Option<&[u8]>, theirs: Option<&[u8]>) -> Vec<DiffLine> {
+/// How `mine`, this machine's version, differs from `theirs`, the other version of a conflict of
+/// `kind`; `None` is a version that removed the entry. The changed lines with [`CONTEXT_LINES`]
+/// around them when both versions are text or forgotten, after a line naming the sides; otherwise
+/// one line for each version. The sides are named by [`choice_label`].
+pub(crate) fn lines(
+    kind: ConflictKind,
+    mine: Option<&[u8]>,
+    theirs: Option<&[u8]>,
+) -> Vec<DiffLine> {
     let (old, new) = (Shown::of(mine), Shown::of(theirs));
-    let (ours, remote) = (choice_label(Choice::Mine), choice_label(Choice::Theirs));
+    let (ours, other) = (
+        choice_label(kind, Choice::Mine),
+        choice_label(kind, Choice::Theirs),
+    );
     let (Some(old_text), Some(new_text)) = (old.text(), new.text()) else {
-        return vec![remark(old.describe(ours)), remark(new.describe(remote))];
+        return vec![remark(old.describe(ours)), remark(new.describe(other))];
     };
     let mut lines = vec![remark(format!(
         "- {} · + {}",
         old.label(ours),
-        new.label(remote)
+        new.label(other)
     ))];
     let diff = TextDiff::from_lines(old_text, new_text);
     let groups = diff.grouped_ops(CONTEXT_LINES);
@@ -215,7 +224,7 @@ mod tests {
         let mine = b"1\n2\n3\n4\nold\n6\n7\n8\n9\n";
         let theirs = b"1\n2\n3\n4\nnew\nmore\n6\n7\n8\n9\n";
         assert_eq!(
-            rows(&lines(Some(mine), Some(theirs))),
+            rows(&lines(ConflictKind::Repository, Some(mine), Some(theirs))),
             [
                 (Remark, None, "- this Mac · + the remote"),
                 (Context, Some(2), "2"),
@@ -235,14 +244,18 @@ mod tests {
     fn groups_far_apart_are_separated_by_a_gap() {
         let mine = numbered("", 1..=20);
         let theirs = mine.replace("2\n", "two\n").replace("19\n", "nineteen\n");
-        let lines = lines(Some(mine.as_bytes()), Some(theirs.as_bytes()));
+        let lines = lines(
+            ConflictKind::Repository,
+            Some(mine.as_bytes()),
+            Some(theirs.as_bytes()),
+        );
         let gaps = lines.iter().filter(|l| l.kind == DiffKind::Gap).count();
         assert_eq!(gaps, 1);
     }
 
     #[test]
     fn a_forgotten_version_shows_every_line_of_the_other() {
-        let lines = lines(None, Some(b"x\ny\n"));
+        let lines = lines(ConflictKind::Repository, None, Some(b"x\ny\n"));
         assert_eq!(
             lines[0].text,
             "- this Mac (no longer synced) · + the remote"
@@ -250,7 +263,7 @@ mod tests {
         let added: Vec<_> = lines.iter().filter(|l| l.kind == DiffKind::Added).collect();
         assert_eq!(added.len(), 2);
         assert_eq!(
-            super::lines(None, Some(b""))[1].text,
+            super::lines(ConflictKind::Repository, None, Some(b""))[1].text,
             "The other version is an empty file."
         );
     }
@@ -258,7 +271,7 @@ mod tests {
     #[test]
     fn lines_are_made_printable_and_cut() {
         let mine = format!("\tx\r\n\u{1b}[31m\n{}\n", "y".repeat(500));
-        let lines = lines(Some(mine.as_bytes()), Some(b"z"));
+        let lines = lines(ConflictKind::Repository, Some(mine.as_bytes()), Some(b"z"));
         let removed: Vec<&str> = lines
             .iter()
             .filter(|l| l.kind == DiffKind::Removed)
@@ -278,7 +291,7 @@ mod tests {
     #[test]
     fn long_diffs_count_the_lines_not_shown() {
         let mine = numbered("", 0..300);
-        let lines = lines(Some(mine.as_bytes()), None);
+        let lines = lines(ConflictKind::Repository, Some(mine.as_bytes()), None);
         assert_eq!(
             lines.last().unwrap().text,
             format!("… {} more lines not shown", 300 - MAX_LINES)
@@ -290,15 +303,20 @@ mod tests {
         let same = numbered("same", 0..10);
         let mine = numbered("a", 0..MAX_LINES) + &same + "b\n";
         let theirs = same + "c\n";
-        let lines = lines(Some(mine.as_bytes()), Some(theirs.as_bytes()));
+        let lines = lines(
+            ConflictKind::Repository,
+            Some(mine.as_bytes()),
+            Some(theirs.as_bytes()),
+        );
         assert_ne!(lines[lines.len() - 2].kind, DiffKind::Gap);
         assert!(lines.last().unwrap().text.ends_with("more lines not shown"));
     }
 
     #[test]
     fn versions_that_are_not_text_show_their_sizes() {
+        use ConflictKind::*;
         assert_eq!(
-            rows(&lines(Some(b"a\0b"), None)),
+            rows(&lines(Repository, Some(b"a\0b"), None)),
             [
                 (DiffKind::Remark, None, "this Mac: binary, 3 bytes"),
                 (DiffKind::Remark, None, "the remote: no longer synced"),
@@ -306,18 +324,31 @@ mod tests {
         );
         let large = vec![b'a'; MAX_COMPARED_BYTES + 1];
         assert_eq!(
-            lines(Some(b"a"), Some(&large))[1].text,
+            lines(Repository, Some(b"a"), Some(&large))[1].text,
             format!("the remote: {} bytes, too large to compare", large.len())
         );
         assert_eq!(
-            lines(Some(&[0xff]), Some(b"a"))[0].text,
+            lines(Repository, Some(&[0xff]), Some(b"a"))[0].text,
             "this Mac: binary, 1 byte"
+        );
+        assert_eq!(
+            lines(Home, Some(&[0xff]), Some(&large))[1].text,
+            format!(
+                "the synced version: {} bytes, too large to compare",
+                large.len()
+            )
         );
     }
 
     #[test]
+    fn a_home_conflict_names_the_synced_version() {
+        let lines = lines(ConflictKind::Home, Some(b"a\n"), Some(b"b\n"));
+        assert_eq!(lines[0].text, "- this Mac · + the synced version");
+    }
+
+    #[test]
     fn equal_versions_say_so() {
-        let lines = lines(Some(b"a\n"), Some(b"a\n"));
+        let lines = lines(ConflictKind::Repository, Some(b"a\n"), Some(b"a\n"));
         assert_eq!(lines[1].text, "The two versions are the same.");
     }
 }

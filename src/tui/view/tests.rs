@@ -306,11 +306,27 @@ fn a_conflict_question_fits_the_live_area() {
     assert_eq!(lines[2], "Keep which version of ~/.zshrc?");
     assert_eq!(
         lines[4],
+        "r saves this Mac's file as <file>.kumo-mine before replacing it."
+    );
+    assert_eq!(lines[5], "m this Mac · r the synced version · Esc cancel");
+    let path = cell_x(&lines[2], "~/.zshrc");
+    assert_eq!(buffer[(path, 2)].style().fg, THEME.value.fg);
+}
+
+#[test]
+fn a_repository_conflict_question_names_the_remote() {
+    let mut app = on_menu(None);
+    press(&mut app, KeyCode::Char('s'));
+    let conflict = testing::conflict(ConflictKind::Repository, Some(b"a\n"), Some(b"b\n"));
+    app.update(Event::Worker(FromWorker::Ask(Question::Choose(conflict))));
+    let terminal = drawn_rows(&app, LIVE_ROWS);
+    let lines = text(terminal.backend().buffer());
+    assert_eq!(lines[2], "Keep which version of ~/.zshrc?");
+    assert_eq!(
+        lines[4],
         "r copies this Mac's file to <file>.kumo-mine if it has unsynced edits."
     );
     assert_eq!(lines[5], "m this Mac · r the remote · Esc cancel");
-    let path = cell_x(&lines[2], "~/.zshrc");
-    assert_eq!(buffer[(path, 2)].style().fg, THEME.value.fg);
 }
 
 #[test]

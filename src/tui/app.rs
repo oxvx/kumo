@@ -17,7 +17,7 @@ use crate::config::MachineName;
 use crate::fs::home::HomePath;
 use crate::git::parse::redact_urls;
 use crate::ops::files::FileState;
-use crate::sync::{Choice, RepoStatus, SyncOutcome};
+use crate::sync::{Choice, ConflictKind, RepoStatus, SyncOutcome};
 use crate::tui::Event;
 use crate::tui::input::{Edit, SecretInput, TextInput};
 use crate::tui::wording::{APPLY_QUESTION, SYNC_QUESTION, SYNCING, choice_label, masked};
@@ -168,9 +168,10 @@ pub(crate) enum Ask {
         confirming: bool,
     },
     Confirm,
-    /// Which version of the conflicting entry at `path` to keep.
+    /// Which version of the conflicting entry at `path`, a conflict of `kind`, to keep.
     Choose {
         path: HomePath,
+        kind: ConflictKind,
     },
 }
 
@@ -189,6 +190,7 @@ impl Ask {
             Question::Confirm(_) => Self::Confirm,
             Question::Choose(conflict) => Self::Choose {
                 path: conflict.path().clone(),
+                kind: conflict.kind,
             },
         }
     }
@@ -755,13 +757,13 @@ impl App {
                 }
                 _ => (Screen::Ask(Ask::Confirm), None),
             },
-            Ask::Choose { path } => {
+            Ask::Choose { path, kind } => {
                 let choice = match key.code {
                     KeyCode::Char('m') => Choice::Mine,
                     KeyCode::Char('r') => Choice::Theirs,
-                    _ => return (Screen::Ask(Ask::Choose { path }), None),
+                    _ => return (Screen::Ask(Ask::Choose { path, kind }), None),
                 };
-                self.note(Note::entered("Keep", choice_label(choice)));
+                self.note(Note::entered("Keep", choice_label(kind, choice)));
                 (
                     Screen::Busy(SYNCING),
                     Some(Effect::Answer(Answer::Choose(Some(choice)))),

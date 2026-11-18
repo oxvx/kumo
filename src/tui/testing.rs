@@ -124,8 +124,9 @@ fn resolved(
     }
 }
 
-/// Resolves `~/.a` with this Mac's version, `~/.b` with the remote's after copying this Mac's
-/// file, and `~/.d` with the remote's, which removed it.
+/// Resolves `~/.a`, a repository conflict, with this Mac's version; `~/.b`, a home conflict, with
+/// the synced version after copying this Mac's file; and `~/.d`, a repository conflict, with the
+/// remote's, which removed it.
 pub(crate) fn resolving_plan() -> SyncPlan {
     SyncPlan {
         send: vec![path("~/.a")],

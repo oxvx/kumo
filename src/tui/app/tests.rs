@@ -619,7 +619,8 @@ fn a_plan_notes_its_resolved_entries_apart() {
             Note::Detail("forget  ~/.e".to_owned()),
             Note::Detail("keep    ~/.a from this Mac".to_owned()),
             Note::Detail(
-                "keep    ~/.b from the remote; this Mac's file is copied to ~/.b.kumo-mine"
+                "keep    ~/.b from the synced version; this Mac's file is copied to \
+                 ~/.b.kumo-mine"
                     .to_owned()
             ),
             Note::Detail("forget  ~/.d, as on the remote".to_owned()),
@@ -757,9 +758,7 @@ fn a_conflict_is_noted_with_its_diff_then_asked() {
         notes[..2],
         [
             Note::Heading("Sync"),
-            Note::Info(
-                "~/.zshrc changed on this Mac and on the remote since the last sync.".to_owned()
-            )
+            Note::Info("~/.zshrc on this Mac differs from the synced version.".to_owned())
         ]
     );
     let Note::Diff(lines) = &notes[2] else {
@@ -777,10 +776,14 @@ fn a_conflict_is_noted_with_its_diff_then_asked() {
     );
     assert!(matches!(
         app.screen(),
-        Screen::Ask(Ask::Choose { path }) if path.as_str() == "~/.zshrc"
+        Screen::Ask(Ask::Choose { path, kind: ConflictKind::Home }) if path.as_str() == "~/.zshrc"
     ));
 
     let cases = [
+        (
+            testing::conflict(ConflictKind::Repository, Some(b"a\n"), Some(b"b\n")),
+            "~/.zshrc changed on this Mac and on the remote since the last sync.",
+        ),
         (
             testing::conflict(ConflictKind::Repository, None, Some(b"b\n")),
             "~/.zshrc changed on the remote but is no longer synced on this Mac.",
@@ -797,12 +800,15 @@ fn a_conflict_is_noted_with_its_diff_then_asked() {
 }
 
 #[test]
-fn m_keeps_this_mac_and_r_keeps_the_remote() {
-    for (letter, choice, kept) in [
-        ('m', Choice::Mine, "this Mac"),
-        ('r', Choice::Theirs, "the remote"),
+fn m_keeps_this_mac_and_r_keeps_the_other_version() {
+    use ConflictKind::*;
+    for (kind, letter, choice, kept) in [
+        (Repository, 'm', Choice::Mine, "this Mac"),
+        (Repository, 'r', Choice::Theirs, "the remote"),
+        (Home, 'm', Choice::Mine, "this Mac"),
+        (Home, 'r', Choice::Theirs, "the synced version"),
     ] {
-        let mut app = asking(conflict(ConflictKind::Home, b"a\n", b"b\n"));
+        let mut app = asking(conflict(kind, b"a\n", b"b\n"));
         app.take_notes();
         assert!(app.update(key(KeyCode::Enter)).is_none());
         match app.update(ch(letter)) {

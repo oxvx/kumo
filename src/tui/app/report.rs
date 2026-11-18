@@ -9,7 +9,7 @@ use crate::Error;
 use crate::fs::home::HomePath;
 use crate::ops::files::{Applied, FileState};
 use crate::sync::safety::SecretWarning;
-use crate::sync::{Conflict, Resolved, SyncOutcome, SyncPlan};
+use crate::sync::{Conflict, ConflictKind, Resolved, SyncOutcome, SyncPlan};
 use crate::tui::wording::{choice_label, count, refusal_sentence};
 
 /// The cells the kind of each line of a plan takes, so the paths after it line up.
@@ -256,17 +256,26 @@ pub(super) fn changes_notes(items: &[Item]) -> Vec<Note> {
     notes
 }
 
-/// Which side changed `conflict`, then how the two versions differ.
+/// What `conflict` is: for a repository conflict, which side changed it. Then how the two versions
+/// differ.
 pub(super) fn conflict_notes(conflict: &Conflict) -> Vec<Note> {
     let path = conflict.path();
-    let info = match (&conflict.mine, &conflict.theirs) {
-        (None, _) => format!("{path} changed on the remote but is no longer synced on this Mac."),
-        (_, None) => format!("{path} changed on this Mac but is no longer synced on the remote."),
-        _ => format!("{path} changed on this Mac and on the remote since the last sync."),
+    let info = match (conflict.kind, &conflict.mine, &conflict.theirs) {
+        (ConflictKind::Home, ..) => format!("{path} on this Mac differs from the synced version."),
+        (ConflictKind::Repository, None, _) => {
+            format!("{path} changed on the remote but is no longer synced on this Mac.")
+        }
+        (ConflictKind::Repository, _, None) => {
+            format!("{path} changed on this Mac but is no longer synced on the remote.")
+        }
+        (ConflictKind::Repository, ..) => {
+            format!("{path} changed on this Mac and on the remote since the last sync.")
+        }
     };
     vec![
         Note::Info(info),
         Note::Diff(diff::lines(
+            conflict.kind,
             conflict.mine.as_ref().map(|v| v.bytes.as_slice()),
             conflict.theirs.as_ref().map(|v| v.bytes.as_slice()),
         )),
@@ -316,8 +325,10 @@ fn unresolved(plan: &SyncPlan) -> [Vec<&HomePath>; 3] {
 
 /// The confirmation's line for `resolved`, padded like the other lines of the plan.
 fn planned(resolved: &Resolved) -> String {
-    let Resolved { path, choice, .. } = resolved;
-    let side = choice_label(*choice);
+    let Resolved {
+        path, kind, choice, ..
+    } = resolved;
+    let side = choice_label(*kind, *choice);
     match resolved {
         Resolved { removed: true, .. } => {
             format!("{:<PLAN_LABEL_CELLS$}{path}, as on {side}", "forget")
@@ -335,8 +346,10 @@ fn planned(resolved: &Resolved) -> String {
 
 /// The report's line for `resolved`.
 fn kept(resolved: &Resolved) -> String {
-    let Resolved { path, choice, .. } = resolved;
-    let side = choice_label(*choice);
+    let Resolved {
+        path, kind, choice, ..
+    } = resolved;
+    let side = choice_label(*kind, *choice);
     match resolved {
         Resolved { removed: true, .. } => format!("Forgot {path}, as on {side}"),
         Resolved {
@@ -446,7 +459,7 @@ mod tests {
                 "Received ~/.c",
                 "Forgot ~/.e",
                 "Kept ~/.a from this Mac",
-                "Kept ~/.b from the remote; this Mac's file was copied to ~/.b.kumo-mine",
+                "Kept ~/.b from the synced version; this Mac's file was copied to ~/.b.kumo-mine",
                 "Forgot ~/.d, as on the remote",
             ]
         );
