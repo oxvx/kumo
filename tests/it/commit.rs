@@ -21,8 +21,8 @@ fn entry() -> Entry {
 fn dropping_a_write_puts_the_repository_back() {
     let (_remote, a, ctx) = started();
     let mut repo_write = RepoWrite::begin(&ctx).unwrap();
-    repo_write.write_store(id(), b"stored").unwrap();
-    repo_write.write_entry(id(), &entry()).unwrap();
+    repo_write.write_store_file(id(), b"stored").unwrap();
+    repo_write.write_entry_file(id(), &entry()).unwrap();
     drop(repo_write);
     a.assert_clean();
     assert!(!a.repo().join("store").exists());
@@ -36,8 +36,8 @@ fn a_commit_has_the_trailer_and_advances_the_base() {
     let mut state = State::load(&ctx.paths().state).unwrap();
 
     let mut repo_write = RepoWrite::begin(&ctx).unwrap();
-    repo_write.write_store(id(), b"stored").unwrap();
-    repo_write.write_entry(id(), &entry()).unwrap();
+    repo_write.write_store_file(id(), b"stored").unwrap();
+    repo_write.write_entry_file(id(), &entry()).unwrap();
     let commit = repo_write.commit("Add ~/.zshrc", &mut state).unwrap();
 
     assert_eq!(state.base_commit, Some(commit.clone()));

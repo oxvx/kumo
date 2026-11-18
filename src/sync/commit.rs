@@ -9,7 +9,7 @@ use crate::data::manifest::Manifest;
 use crate::data::{KUMO_PATHS, MANIFEST_FILE, entry_file, store_file};
 use crate::fs::atomic;
 use crate::fs::home::HomePath;
-use crate::git::{CommitId, Git};
+use crate::git::CommitId;
 use crate::state::State;
 use crate::sync::{Ctx, merge};
 use crate::{Error, Result};
@@ -76,7 +76,6 @@ pub(crate) fn encode_store(
 #[must_use = "dropping a RepoWrite discards what it wrote"]
 pub struct RepoWrite<'a> {
     ctx: &'a Ctx,
-    git: &'a Git,
     parent: Option<CommitId>,
     written: Vec<String>,
     committed: bool,
@@ -95,18 +94,17 @@ impl<'a> RepoWrite<'a> {
         let parent = git.head()?;
         Ok(Self {
             ctx,
-            git,
             parent,
             written: Vec::new(),
             committed: false,
         })
     }
 
-    pub fn write_store(&mut self, id: EntryId, bytes: &[u8]) -> Result<()> {
+    pub fn write_store_file(&mut self, id: EntryId, bytes: &[u8]) -> Result<()> {
         self.write(store_file(id), bytes)
     }
 
-    pub fn write_entry(&mut self, id: EntryId, entry: &Entry) -> Result<()> {
+    pub fn write_entry_file(&mut self, id: EntryId, entry: &Entry) -> Result<()> {
         self.write(entry_file(id), entry.to_toml()?.as_bytes())
     }
 
@@ -114,9 +112,11 @@ impl<'a> RepoWrite<'a> {
         self.write(MANIFEST_FILE.to_owned(), manifest.to_toml()?.as_bytes())
     }
 
-    /// Removes the entry and store files of `id` from the index and the work tree.
+    /// Removes the entry file and the store file of `id` from the index and the work tree.
     pub fn remove_entry(&mut self, id: EntryId) -> Result<()> {
-        self.git.remove_paths(&[&entry_file(id), &store_file(id)])
+        self.ctx
+            .git()
+            .remove_paths(&[&entry_file(id), &store_file(id)])
     }
 
     /// Writes `repo_path`, relative to the work tree.
@@ -132,9 +132,9 @@ impl<'a> RepoWrite<'a> {
     /// the commit stays. [`Error::NothingToCommit`] when the written files match `HEAD`.
     pub fn commit(mut self, subject: &str, state: &mut State) -> Result<CommitId> {
         let paths: Vec<&str> = self.written.iter().map(String::as_str).collect();
-        self.git.stage(&paths)?;
-        let commit = self
-            .git
+        let git = self.ctx.git();
+        git.stage(&paths)?;
+        let commit = git
             .commit(&commit_message(subject, self.ctx.machine_name()))?
             .ok_or(Error::NothingToCommit)?;
         self.committed = true;
@@ -147,7 +147,10 @@ impl<'a> RepoWrite<'a> {
 impl Drop for RepoWrite<'_> {
     fn drop(&mut self) {
         if !self.committed {
-            let _ = self.git.restore_to_head(&KUMO_PATHS, &[TEMP_FILE_PATHSPEC]);
+            let _ = self
+                .ctx
+                .git()
+                .restore_to_head(&KUMO_PATHS, &[TEMP_FILE_PATHSPEC]);
         }
     }
 }

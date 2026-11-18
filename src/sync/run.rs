@@ -349,8 +349,8 @@ struct HomeSend<'a> {
     id: EntryId,
     entry: &'a Entry,
     bytes: &'a [u8],
-    /// Whether to commit `entry` too, because `HEAD` has another one.
-    with_entry: bool,
+    /// Whether to commit the entry file too, because `HEAD` has another one.
+    with_entry_file: bool,
 }
 
 /// What to do with every entry.
@@ -460,8 +460,8 @@ impl<'a> Actions<'a> {
             Choice::Mine => {
                 self.choices.insert(id, choice);
                 let blob = |tree: &EntryTree| tree.get(&id).map(|blobs| blobs.entry_blob.clone());
-                let with_entry = blob(&sides.head_tree) != blob(&sides.predicted_tree);
-                self.send(id, entry, &file.bytes, with_entry);
+                let with_entry_file = blob(&sides.head_tree) != blob(&sides.predicted_tree);
+                self.send(id, entry, &file.bytes, with_entry_file);
             }
             Choice::Theirs => {
                 let local_hash = Some(ContentHash::of(&file.bytes));
@@ -515,13 +515,13 @@ impl<'a> Actions<'a> {
         });
     }
 
-    fn send(&mut self, id: EntryId, entry: &'a Entry, bytes: &'a [u8], with_entry: bool) {
+    fn send(&mut self, id: EntryId, entry: &'a Entry, bytes: &'a [u8], with_entry_file: bool) {
         self.plan.send.push(entry.path.clone());
         self.to_send.push(HomeSend {
             id,
             entry,
             bytes,
-            with_entry,
+            with_entry_file,
         });
     }
 }
@@ -534,11 +534,11 @@ fn commit_sends(
     state: &mut State,
 ) -> Result<()> {
     for send in sends {
-        if send.with_entry {
-            repo_write.write_entry(send.id, send.entry)?;
+        if send.with_entry_file {
+            repo_write.write_entry_file(send.id, send.entry)?;
         }
         let stored = encode_store(send.id, send.entry, keys, send.bytes)?;
-        repo_write.write_store(send.id, &stored)?;
+        repo_write.write_store_file(send.id, &stored)?;
         state.record(send.id, &send.entry.path, ContentHash::of(send.bytes));
     }
     let paths: Vec<&HomePath> = sends.iter().map(|send| &send.entry.path).collect();

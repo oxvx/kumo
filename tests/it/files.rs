@@ -214,7 +214,7 @@ fn a_change_that_fails_or_is_cancelled_changes_nothing() {
             w.a.repo()
                 .join(format!("entries/{}.toml", w.zshrc))
                 .exists(),
-            "the entry is back in the work tree"
+            "the entry file is back in the work tree"
         );
     };
     let with = |add: Vec<NewFile>| Changes {

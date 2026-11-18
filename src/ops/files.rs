@@ -252,8 +252,8 @@ pub fn apply(
         untrack::remove(&mut repo_write, &mut state, *id)?;
     }
     for ((id, entry, file), stored) in new.iter().zip(&stores) {
-        repo_write.write_store(*id, stored)?;
-        repo_write.write_entry(*id, entry)?;
+        repo_write.write_store_file(*id, stored)?;
+        repo_write.write_entry_file(*id, entry)?;
         state.record(*id, &entry.path, ContentHash::of(&file.bytes));
     }
     let untracked_paths: Vec<&HomePath> = untracked.iter().collect();

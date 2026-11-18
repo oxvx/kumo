@@ -61,8 +61,8 @@ impl<'a> MergeSession<'a> {
         Ok(session)
     }
 
-    /// Makes the entry and the store of `id` what they are in `from`, or removes both when `from`
-    /// is `None`.
+    /// Makes the entry file and the store file of `id` what they are in `from`, or removes both
+    /// when `from` is `None`.
     pub(crate) fn take(&self, id: EntryId, from: Option<&CommitId>) -> Result<()> {
         let (entry, store) = (entry_file(id), store_file(id));
         let paths = [entry.as_str(), store.as_str()];
