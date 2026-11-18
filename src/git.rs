@@ -522,6 +522,18 @@ impl Git {
             .ok_or(Error::GitOutput { command: "ls-tree" })
     }
 
+    /// The item named `name` at the top of the tree of `commit`. `None` when there is none.
+    pub fn top_item(&self, commit: &CommitId, name: &str) -> Result<Option<TreeItem>> {
+        let args = ["ls-tree", "-z", "--full-tree", commit.as_str(), "--", name];
+        let items = parse::tree_items(&self.run("ls-tree", &args)?, "")
+            .ok_or(Error::GitOutput { command: "ls-tree" })?;
+        match <[TreeItem; 1]>::try_from(items) {
+            Ok([item]) if item.name == name => Ok(Some(item)),
+            Err(items) if items.is_empty() => Ok(None),
+            _ => Err(Error::GitOutput { command: "ls-tree" }),
+        }
+    }
+
     /// The contents of the blobs `ids`, in the same order. [`Error::BlobTooLarge`] when one is
     /// larger than [`MAX_BLOB_BYTES`]; nothing is read then.
     pub fn read_blobs(&self, ids: &[ObjectId]) -> Result<Vec<Vec<u8>>> {

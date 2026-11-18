@@ -6,7 +6,7 @@ use kumo::ops::files::{
     AddedFile, Applied, Changes, FileRow, FileState, Group, NewFile, Refusal, apply, list_files,
 };
 use kumo::state::State;
-use kumo::sync::{Ctx, Session, tracked_entries};
+use kumo::sync::{Ctx, Session, status, tracked_entries};
 
 use crate::support::{
     Answer, Machine, ScriptedPrompts, World, home_path, new_pass, pass, started, sync_plan,
@@ -348,4 +348,36 @@ fn a_file_no_longer_tracked_on_one_machine_is_forgotten_on_the_other() {
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"edited on b\n");
     assert!(w.b.state().recorded.is_empty());
     assert!(tracked_entries(&w.b_ctx).unwrap().is_empty());
+}
+
+#[test]
+fn a_head_whose_entries_or_store_is_not_a_directory_is_refused() {
+    const ENTRIES: &str = "entries/ is a file, a symlink or a submodule";
+    const STORE: &str = "store/ is a file, a symlink or a submodule";
+    let cases = [
+        ("entries", true, ENTRIES),
+        ("store", true, STORE),
+        ("entries", false, ENTRIES),
+    ];
+    for (dir, as_link, expected) in cases {
+        let (_remote, a, ctx) = started();
+        a.add(&ctx, ".zshrc", b"zsh 1\n", 0o600, new_pass());
+        let path = a.repo().join(dir);
+        std::fs::remove_dir_all(&path).unwrap();
+        if as_link {
+            symlink("missing", &path).unwrap();
+        } else {
+            std::fs::write(&path, b"not a directory\n").unwrap();
+        }
+        a.run_git(&["add", "-A", dir]);
+        a.run_git(&["commit", "--quiet", "-m", "Replace"]);
+
+        let check = |err: Error| match err {
+            Error::InvalidRepoLayout(message) => assert_eq!(message, expected, "{dir}"),
+            other => panic!("{dir}: {other}"),
+        };
+        check(status(&ctx).unwrap_err());
+        check(tracked_entries(&ctx).unwrap_err());
+        check(list_files(&ctx, &[]).unwrap_err());
+    }
 }

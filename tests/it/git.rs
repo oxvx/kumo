@@ -564,6 +564,33 @@ fn list_dir_names_the_items_of_one_directory() {
 }
 
 #[test]
+fn top_item_names_the_kind_of_a_top_level_path() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    a.write("entries/a", b"a");
+    a.write("other", b"o");
+    a.write("storeX", b"s");
+    std::os::unix::fs::symlink("missing", a.repo().join("link")).unwrap();
+    git.stage(&["entries", "other", "storeX", "link"]).unwrap();
+    let first = git.commit("Files").unwrap().unwrap();
+    let cacheinfo = format!("160000,{first},sub");
+    a.run_git(&["update-index", "--add", "--cacheinfo", &cacheinfo]);
+    let id = git.commit("Submodule").unwrap().unwrap();
+
+    let kind = |name: &str| git.top_item(&id, name).unwrap().map(|item| item.kind);
+    assert_eq!(kind("entries"), Some(ItemKind::Tree));
+    assert_eq!(kind("other"), Some(ItemKind::Blob));
+    assert_eq!(kind("link"), Some(ItemKind::Blob));
+    assert_eq!(kind("sub"), Some(ItemKind::Submodule));
+    assert_eq!(kind("missing"), None);
+    assert_eq!(kind("store"), None);
+    let sub = git.top_item(&id, "sub").unwrap().unwrap();
+    assert_eq!(sub.name, "sub");
+    assert_eq!(sub.object.as_str(), first.as_str());
+}
+
+#[test]
 fn read_blobs_returns_exact_bytes_in_order_up_to_the_limit() {
     let remote = Remote::new();
     let a = Machine::new("Test A");

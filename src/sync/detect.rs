@@ -8,7 +8,7 @@ use crate::data::codec;
 use crate::data::entry::{Entry, EntryId, id_from_file_name};
 use crate::data::{ENTRIES_DIR, STORE_DIR};
 use crate::fs::home::{HomeFile, HomePath, read_home_file_if_present};
-use crate::git::{CommitId, Git, ItemKind, ObjectId};
+use crate::git::{CommitId, Git, ItemKind, ObjectId, TreeItem};
 use crate::state::State;
 use crate::sync::Choice;
 use crate::{Error, Result};
@@ -23,11 +23,17 @@ pub(crate) struct EntryBlobs {
 /// The entries of one commit, as blob ids.
 pub(crate) type EntryTree = BTreeMap<EntryId, EntryBlobs>;
 
-/// Lists the entries of `commit`. Every item in `entries/` and `store/` must be a blob (a file or a
-/// symlink) named for an id, and each id must have both.
+/// Lists the entries of `commit`. `entries/` and `store/` are each a directory or absent. Every item
+/// in them must be a blob (a file or a symlink) named for an id, and each id must have both.
 pub(crate) fn entry_tree(git: &Git, commit: &CommitId) -> Result<EntryTree> {
     let mut entry_blobs = BTreeMap::new();
-    for item in git.list_dir(commit, ENTRIES_DIR)? {
+    let entry_items = dir_items(
+        git,
+        commit,
+        ENTRIES_DIR,
+        "entries/ is a file, a symlink or a submodule",
+    )?;
+    for item in entry_items {
         if item.kind != ItemKind::Blob {
             return Err(Error::InvalidRepoLayout(
                 "an item in entries/ is a directory or a submodule",
@@ -36,7 +42,13 @@ pub(crate) fn entry_tree(git: &Git, commit: &CommitId) -> Result<EntryTree> {
         entry_blobs.insert(id_from_file_name(&item.name)?, item.object);
     }
     let mut store_blobs = BTreeMap::new();
-    for item in git.list_dir(commit, STORE_DIR)? {
+    let store_items = dir_items(
+        git,
+        commit,
+        STORE_DIR,
+        "store/ is a file, a symlink or a submodule",
+    )?;
+    for item in store_items {
         if item.kind != ItemKind::Blob {
             return Err(Error::InvalidRepoLayout(
                 "an item in store/ is a directory or a submodule",
@@ -64,6 +76,24 @@ pub(crate) fn entry_tree(git: &Git, commit: &CommitId) -> Result<EntryTree> {
             (id, blobs)
         })
         .collect())
+}
+
+/// The items directly inside directory `dir` of `commit`; empty when `dir` is absent.
+/// [`Error::InvalidRepoLayout`] with `not_a_dir` when `dir` is there but not a directory.
+fn dir_items(
+    git: &Git,
+    commit: &CommitId,
+    dir: &str,
+    not_a_dir: &'static str,
+) -> Result<Vec<TreeItem>> {
+    let items = git.list_dir(commit, dir)?;
+    if items.is_empty()
+        && let Some(item) = git.top_item(commit, dir)?
+        && item.kind != ItemKind::Tree
+    {
+        return Err(Error::InvalidRepoLayout(not_a_dir));
+    }
+    Ok(items)
 }
 
 /// The result of [`predict_merge`].

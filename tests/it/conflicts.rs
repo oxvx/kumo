@@ -676,3 +676,37 @@ fn an_entry_without_a_store_is_refused() {
         |err| matches!(err, Error::InvalidRepoLayout(_)),
     );
 }
+
+#[test]
+fn a_remote_with_linked_entries_and_store_is_refused() {
+    tampering_is_refused_before_the_key(
+        |work| {
+            for dir in ["entries", "store"] {
+                std::fs::remove_dir_all(work.join(dir)).unwrap();
+                std::os::unix::fs::symlink("missing", work.join(dir)).unwrap();
+            }
+        },
+        |err| {
+            matches!(
+                err,
+                Error::InvalidRepoLayout("entries/ is a file, a symlink or a submodule")
+            )
+        },
+    );
+}
+
+#[test]
+fn a_remote_with_a_linked_store_is_refused() {
+    tampering_is_refused_before_the_key(
+        |work| {
+            std::fs::remove_dir_all(work.join("store")).unwrap();
+            std::os::unix::fs::symlink("missing", work.join("store")).unwrap();
+        },
+        |err| {
+            matches!(
+                err,
+                Error::InvalidRepoLayout("store/ is a file, a symlink or a submodule")
+            )
+        },
+    );
+}
