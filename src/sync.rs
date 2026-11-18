@@ -141,14 +141,17 @@ pub struct SyncPlan {
 }
 
 impl SyncPlan {
-    fn is_empty(&self) -> bool {
-        self.send.is_empty()
+    /// Whether the user is asked before the sync goes ahead: when the plan sends, receives, forgets
+    /// or resolves an entry, when the commits of the two sides differ, or when the remote branch
+    /// has no commits.
+    fn needs_confirmation(&self) -> bool {
+        !(self.send.is_empty()
             && self.receive.is_empty()
             && self.forget.is_empty()
             && self.resolved.is_empty()
             && self
                 .divergence
-                .is_some_and(|d| d.ahead == 0 && d.behind == 0)
+                .is_some_and(|d| d.ahead == 0 && d.behind == 0))
     }
 }
 
@@ -315,4 +318,29 @@ pub(crate) fn sealed_key_at(git: &Git, commit: &CommitId) -> Result<Option<Seale
         .show_file(commit, MANIFEST_FILE)?
         .ok_or(Error::NotADataRepo)?;
     Ok(Manifest::from_toml(&bytes)?.sealed_key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_plan_in_step_with_the_remote_needs_no_confirmation() {
+        let with = |ahead, behind| SyncPlan {
+            divergence: Some(Divergence { ahead, behind }),
+            ..SyncPlan::default()
+        };
+        assert!(!with(0, 0).needs_confirmation());
+        assert!(with(1, 0).needs_confirmation());
+        assert!(with(0, 1).needs_confirmation());
+        assert!(
+            SyncPlan::default().needs_confirmation(),
+            "no remote commits"
+        );
+        let sending = SyncPlan {
+            send: vec!["~/.a".parse().unwrap()],
+            ..with(0, 0)
+        };
+        assert!(sending.needs_confirmation());
+    }
 }

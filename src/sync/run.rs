@@ -26,8 +26,8 @@ use crate::{Error, Result};
 /// anything changes; cancelling any question changes nothing. A copy of a home file whose path is
 /// the path of a synced entry is refused before anything changes. Nothing is asked when already
 /// up to date. Confirmation is asked when there is anything to send, receive, forget or resolve,
-/// when the commits differ, or when there is no upstream. When every home file is applied without
-/// error, [`State::base_commit`] moves to `HEAD`.
+/// when the commits differ, or when the remote branch has no commits. When every home file is
+/// applied without error, [`State::base_commit`] moves to `HEAD`.
 pub fn run_sync(
     ctx: &Ctx,
     session: &mut Session,
@@ -90,7 +90,7 @@ pub fn run_sync(
     if let Some(upstream) = &sides.upstream {
         actions.plan.divergence = Some(git.divergence(upstream)?);
     }
-    if !actions.plan.is_empty() && !prompts.confirm(&actions.plan) {
+    if actions.plan.needs_confirmation() && !prompts.confirm(&actions.plan) {
         return Ok(SyncOutcome::Cancelled);
     }
 
@@ -653,19 +653,6 @@ mod tests {
     use super::*;
     use crate::crypto::SecretString;
     use crate::crypto::kdf::test_kdf;
-    use crate::git::Divergence;
-
-    #[test]
-    fn a_plan_is_empty_only_in_step_with_the_remote() {
-        let with = |ahead, behind| SyncPlan {
-            divergence: Some(Divergence { ahead, behind }),
-            ..SyncPlan::default()
-        };
-        assert!(with(0, 0).is_empty());
-        assert!(!with(1, 0).is_empty());
-        assert!(!with(0, 1).is_empty());
-        assert!(!SyncPlan::default().is_empty(), "no remote commits");
-    }
 
     fn key() -> SealedKey {
         let passphrase = SecretString::from("p");
