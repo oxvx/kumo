@@ -1,9 +1,6 @@
 //! One tracked file: `entries/<id>.toml`.
 
-use std::collections::BTreeMap;
 use std::fmt;
-use std::io::ErrorKind;
-use std::path::Path;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -99,32 +96,6 @@ impl Entry {
     pub fn to_toml(&self) -> Result<String> {
         Ok(toml::to_string(self)?)
     }
-}
-
-/// Reads the entries directory `dir`, in which every item must be a regular `<id>.toml` file. A
-/// missing directory has no entries; anything else at `dir`, even a symlink to a directory, is an
-/// error. A file that cannot be read is an [`Error::Io`]; one that is not UTF-8 TOML is an
-/// [`Error::Parse`] naming it.
-pub fn load_entries(dir: &Path) -> Result<BTreeMap<EntryId, Entry>> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => return Err(Error::io("list", dir)(ErrorKind::NotADirectory.into())),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(e) => return Err(Error::io("inspect", dir)(e)),
-    }
-    let mut entries = BTreeMap::new();
-    for item in std::fs::read_dir(dir).map_err(Error::io("list", dir))? {
-        let item = item.map_err(Error::io("list", dir))?;
-        let path = item.path();
-        let id = id_from_file_name(&item.file_name().to_string_lossy())?;
-        let file_type = item.file_type().map_err(Error::io("inspect", &path))?;
-        if !file_type.is_file() {
-            return Err(Error::NotAFile { path });
-        }
-        let bytes = std::fs::read(&path).map_err(Error::io("read", &path))?;
-        entries.insert(id, Entry::from_toml(id, &bytes)?);
-    }
-    Ok(entries)
 }
 
 /// The id in an entry file name, `<id>.toml`.
@@ -367,76 +338,16 @@ mod tests {
     }
 
     #[test]
-    fn load_names_an_entry_file_that_is_not_utf8() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("entries");
-        std::fs::create_dir(&dir).unwrap();
+    fn names_an_entry_file_that_is_not_utf8() {
         let text = entry(Encryption::File).to_toml().unwrap();
         let mut bytes = text.into_bytes();
         bytes.extend_from_slice(b"# \xff\n");
-        std::fs::write(dir.join(format!("{}.toml", id())), bytes).unwrap();
-        let err = load_entries(&dir).unwrap_err();
+        let err = Entry::from_toml(id(), &bytes).unwrap_err();
         assert!(
             matches!(&err, Error::Parse { file, .. } if file == ID_FILE),
             "{err:?}"
         );
         assert_eq!(err.to_string(), format!("cannot parse {ID_FILE}"));
-    }
-
-    #[test]
-    fn loads_every_entry_file() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("entries");
-        assert!(load_entries(&dir).unwrap().is_empty());
-
-        std::fs::create_dir(&dir).unwrap();
-        let e = entry(Encryption::File);
-        std::fs::write(dir.join("00ff10a0b0c0.toml"), e.to_toml().unwrap()).unwrap();
-        let loaded = load_entries(&dir).unwrap();
-        assert_eq!(
-            loaded.into_iter().collect::<Vec<_>>(),
-            [("00ff10a0b0c0".parse().unwrap(), e)]
-        );
-    }
-
-    #[test]
-    fn rejects_odd_entry_files() {
-        let text = entry(Encryption::File).to_toml().unwrap();
-        for name in ["README", "00FF10A0B0C0.toml"] {
-            let root = tempfile::tempdir().unwrap();
-            let dir = root.path().join("entries");
-            std::fs::create_dir(&dir).unwrap();
-            std::fs::write(dir.join(name), &text).unwrap();
-            assert!(
-                matches!(load_entries(&dir), Err(Error::InvalidEntryFileName(n)) if n == name),
-                "{name}"
-            );
-        }
-
-        for linked in [false, true] {
-            let root = tempfile::tempdir().unwrap();
-            let dir = root.path().join("entries");
-            std::fs::create_dir(&dir).unwrap();
-            let item = dir.join("00ff10a0b0c0.toml");
-            if linked {
-                std::fs::write(root.path().join("real.toml"), &text).unwrap();
-                std::os::unix::fs::symlink("../real.toml", &item).unwrap();
-            } else {
-                std::fs::create_dir(&item).unwrap();
-            }
-            assert!(
-                matches!(load_entries(&dir), Err(Error::NotAFile { .. })),
-                "{linked}"
-            );
-        }
-
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir(root.path().join("real")).unwrap();
-        std::os::unix::fs::symlink("real", root.path().join("entries")).unwrap();
-        assert!(matches!(
-            load_entries(&root.path().join("entries")),
-            Err(Error::Io { action: "list", .. })
-        ));
     }
 
     #[test]

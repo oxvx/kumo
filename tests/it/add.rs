@@ -432,22 +432,25 @@ fn an_entry_whose_home_file_is_gone_is_not_compared() {
 }
 
 #[test]
-fn a_linked_entries_directory_is_refused() {
-    let (_remote, a, ctx) = started();
-    let outside = a.home().join("outside");
-    std::fs::create_dir(&outside).unwrap();
-    std::os::unix::fs::symlink(&outside, a.repo().join("entries")).unwrap();
-    a.run_git(&["add", "entries"]);
-    a.run_git(&["commit", "--quiet", "-m", "Link"]);
-    a.write_home(".zshrc", b"z\n", 0o600);
-    assert!(matches!(
-        add(
+fn a_linked_entries_or_store_directory_is_refused() {
+    for dir in ["entries", "store"] {
+        let (_remote, a, ctx) = started();
+        let outside = a.home().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, a.repo().join(dir)).unwrap();
+        a.run_git(&["add", dir]);
+        a.run_git(&["commit", "--quiet", "-m", "Link"]);
+        a.write_home(".zshrc", b"z\n", 0o600);
+        let result = add(
             &ctx,
             &mut Session::default(),
             &mut ScriptedPrompts::new([]),
-            &home_path(".zshrc")
-        ),
-        Err(Error::Io { action: "list", .. })
-    ));
-    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+            &home_path(".zshrc"),
+        );
+        assert!(
+            matches!(result, Err(Error::InvalidRepoLayout(_))),
+            "{dir}: {result:?}"
+        );
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{dir}");
+    }
 }

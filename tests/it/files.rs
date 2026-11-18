@@ -9,7 +9,7 @@ use kumo::state::State;
 use kumo::sync::{Ctx, Session, status, tracked_entries};
 
 use crate::support::{
-    Answer, Machine, ScriptedPrompts, World, home_path, new_pass, pass, started, sync_plan,
+    Answer, Machine, ScriptedPrompts, World, add, home_path, new_pass, pass, started, sync_plan,
 };
 
 /// [`apply`] with a new session and scripted answers.
@@ -379,5 +379,107 @@ fn a_head_whose_entries_or_store_is_not_a_directory_is_refused() {
         check(status(&ctx).unwrap_err());
         check(tracked_entries(&ctx).unwrap_err());
         check(list_files(&ctx, &[]).unwrap_err());
+    }
+}
+
+/// The kind of item [`an_odd_item_in_entries_or_store_is_refused`] commits.
+enum Item {
+    File,
+    /// A directory with a file inside, since git does not track an empty one.
+    Dir,
+    /// A symlink, committed with a store file of the same id.
+    Link,
+}
+
+/// The error [`an_odd_item_in_entries_or_store_is_refused`] expects, with its name, message or
+/// file.
+enum Expected {
+    FileName(&'static str),
+    Layout(&'static str),
+    Parse(&'static str),
+}
+
+impl Expected {
+    fn matches(&self, err: &Error) -> bool {
+        match (self, err) {
+            (Self::FileName(name), Error::InvalidEntryFileName(n)) => n == name,
+            (Self::Layout(message), Error::InvalidRepoLayout(m)) => m == message,
+            (Self::Parse(file), Error::Parse { file: f, .. }) => f == file,
+            _ => false,
+        }
+    }
+}
+
+#[test]
+fn an_odd_item_in_entries_or_store_is_refused() {
+    use Expected::{FileName, Layout, Parse};
+    let cases = [
+        ("entries", "README", Item::File, FileName("README")),
+        (
+            "entries",
+            "00FF10A0B0C0.toml",
+            Item::File,
+            FileName("00FF10A0B0C0.toml"),
+        ),
+        ("store", "README", Item::File, FileName("README")),
+        (
+            "entries",
+            "000000000099.toml",
+            Item::Dir,
+            Layout("an item in entries/ is a directory or a submodule"),
+        ),
+        (
+            "store",
+            "000000000099",
+            Item::Dir,
+            Layout("an item in store/ is a directory or a submodule"),
+        ),
+        (
+            "entries",
+            "000000000099.toml",
+            Item::Link,
+            Parse("entries/000000000099.toml"),
+        ),
+    ];
+    for (dir, name, item, expected) in cases {
+        let (_remote, a, ctx) = started();
+        a.add(&ctx, ".zshrc", b"zsh 1\n", 0o600, new_pass());
+        let path = a.repo().join(dir).join(name);
+        match item {
+            Item::File => std::fs::write(&path, b"odd\n").unwrap(),
+            Item::Dir => {
+                std::fs::create_dir(&path).unwrap();
+                std::fs::write(path.join("inside"), b"odd\n").unwrap();
+            }
+            Item::Link => {
+                symlink("missing", &path).unwrap();
+                std::fs::write(a.repo().join("store/000000000099"), b"odd\n").unwrap();
+            }
+        }
+        a.run_git(&["add", "-A", "entries", "store"]);
+        a.run_git(&["commit", "--quiet", "-m", "Add an odd item"]);
+        a.write_home(".bashrc", b"b\n", 0o600);
+
+        let check = |result: Result<(), Error>| match result {
+            Err(err) => assert!(expected.matches(&err), "{dir}/{name}: {err:?}"),
+            Ok(()) => panic!("{dir}/{name}: accepted"),
+        };
+        // `status` counts the entries without parsing them.
+        if matches!(item, Item::Link) {
+            assert!(status(&ctx).is_ok(), "{dir}/{name}");
+        } else {
+            check(status(&ctx).map(drop));
+        }
+        check(tracked_entries(&ctx).map(drop));
+        check(list_files(&ctx, &[]).map(drop));
+        check(
+            add(
+                &ctx,
+                &mut Session::default(),
+                &mut ScriptedPrompts::new([]),
+                &home_path(".bashrc"),
+            )
+            .map(drop),
+        );
     }
 }

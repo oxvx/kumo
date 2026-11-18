@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 use crate::crypto::{ContentHash, KeyId, StoreKeys};
-use crate::data::entry::{Encryption, Entry, EntryId, load_entries};
+use crate::data::entry::{Encryption, Entry, EntryId};
 use crate::data::manifest::Manifest;
-use crate::data::{ENTRIES_DIR, MANIFEST_FILE, entry_file, store_file};
+use crate::data::{MANIFEST_FILE, entry_file, store_file};
 use crate::fs;
 use crate::fs::home::{FileId, HomeFile, HomePath, file_id_of, read_home_file};
 use crate::git::Git;
@@ -216,10 +216,11 @@ fn file_state(
 /// Stops tracking `changes.untrack`, then adds `changes.add`, in one local commit; the home files
 /// of the entries no longer tracked stay.
 ///
-/// The home files to add are read and checked against the entries that stay and against each other
-/// before any question. The passphrase is asked only when a file is added. The first data key is
-/// created only when the remote has none: [`Error::RemoteHasDataKey`] otherwise. A new data key is
-/// kept in `session` only once the commit and the state are saved. `None` when the user cancels.
+/// The entries are read from `HEAD`, like [`list_files`]. The home files to add are read and
+/// checked against the entries that stay and against each other before any question. The
+/// passphrase is asked only when a file is added. The first data key is created only when the
+/// remote has none: [`Error::RemoteHasDataKey`] otherwise. A new data key is kept in `session` only
+/// once the commit and the state are saved. `None` when the user cancels.
 pub fn apply(
     ctx: &Ctx,
     session: &mut Session,
@@ -232,7 +233,7 @@ pub fn apply(
     let mut repo_write = RepoWrite::begin(ctx)?;
     let data_repo = &ctx.paths().data_repo;
     let home = &ctx.env().home;
-    let entries = load_entries(&data_repo.join(ENTRIES_DIR))?;
+    let entries = tracked_entries(ctx)?;
     let untracked = untracked_paths(&entries, &changes.untrack)?;
     let staying: Vec<&Entry> = entries
         .iter()
