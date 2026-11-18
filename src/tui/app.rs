@@ -9,7 +9,7 @@ mod report;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 pub(crate) use diff::{DiffKind, DiffLine};
-pub(crate) use files::{FileList, Item, LIST_ROWS, Line, window};
+pub(crate) use files::{FileList, Item, LIST_LINES, ListLine, window};
 pub(crate) use report::Report;
 
 use crate::Error;
@@ -446,12 +446,12 @@ impl App {
                     Outcome::Files(rows) => {
                         list.refresh(rows);
                         if let Some(path) = typed {
-                            self.focus(&mut list, &path);
+                            self.show_typed_path(&mut list, &path);
                         }
                     }
                     Outcome::Failed(e) => {
                         if let Some(path) = &typed {
-                            list.extra.retain(|extra| extra != path);
+                            list.typed_paths.retain(|typed| typed != path);
                         }
                         self.note_report(Report::from_error(&e));
                     }
@@ -472,7 +472,7 @@ impl App {
                 if self.quitting {
                     return (Screen::Files(list), None);
                 }
-                let job = Job::ListFiles(list.extra.clone());
+                let job = Job::ListFiles(list.typed_paths.clone());
                 let effect = self.run(Task::ReadFiles { typed: None }, job);
                 (Screen::Files(list), Some(effect))
             }
@@ -526,19 +526,19 @@ impl App {
         }
     }
 
-    /// Moves, marks and applies on the list, or edits the custom path field while it is open. A
-    /// typed path already in the list gets the cursor; another one is looked up first. Keys are
-    /// ignored while a typed path is being looked up.
+    /// Moves, marks and applies on the list, or edits the path field while it is open. A typed
+    /// path already in the list gets the cursor; another one is looked up first. Keys are ignored
+    /// while a typed path is being looked up.
     fn on_files_key(&mut self, mut list: Box<FileList>, key: KeyEvent) -> (Screen, Option<Effect>) {
         if self.task.is_some() {
             return (Screen::Files(list), None);
         }
-        if let Some(mut field) = list.field.take() {
+        if let Some(mut field) = list.path_field.take() {
             if key.code == KeyCode::Esc {
                 return (Screen::Files(list), None);
             }
             if field.handle(key) != Edit::Submit {
-                list.field = Some(field);
+                list.path_field = Some(field);
                 return (Screen::Files(list), None);
             }
             self.start_files(&mut list);
@@ -546,17 +546,17 @@ impl App {
                 Ok(path) => {
                     self.note(Note::entered("Path", path.to_string()));
                     if list.position(&path).is_some() {
-                        self.focus(&mut list, &path);
+                        self.show_typed_path(&mut list, &path);
                     } else {
-                        list.extra.push(path.clone());
-                        let job = Job::ListFiles(list.extra.clone());
+                        list.typed_paths.push(path.clone());
+                        let job = Job::ListFiles(list.typed_paths.clone());
                         let effect = self.run(Task::ReadFiles { typed: Some(path) }, job);
                         return (Screen::Files(list), Some(effect));
                     }
                 }
                 Err(e) => {
                     self.note_report(Report::from_error(&e));
-                    list.field = Some(field);
+                    list.path_field = Some(field);
                 }
             }
             return (Screen::Files(list), None);
@@ -566,11 +566,11 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => list.move_by(true),
             KeyCode::Home | KeyCode::Char('g') => list.move_to_end(false),
             KeyCode::End | KeyCode::Char('G') => list.move_to_end(true),
-            KeyCode::Char(' ') | KeyCode::Enter if list.on_custom() => {
-                list.field = Some(TextInput::new("~/"));
+            KeyCode::Char(' ') | KeyCode::Enter if list.on_add_path() => {
+                list.path_field = Some(TextInput::new("~/"));
             }
             KeyCode::Char(' ') => list.toggle_mark(),
-            KeyCode::Char('e') => list.toggle_plain(),
+            KeyCode::Char('e') => list.toggle_encryption(),
             KeyCode::Enter if list.any_marked() => {
                 self.start_files(&mut list);
                 self.note_all(report::changes_notes(&list.items));
@@ -611,7 +611,7 @@ impl App {
 
     /// Points the cursor at the item at `path` and marks it when it can be added, noting what was
     /// found. A path that cannot be added is no longer looked up.
-    fn focus(&mut self, list: &mut FileList, path: &HomePath) {
+    fn show_typed_path(&mut self, list: &mut FileList, path: &HomePath) {
         let Some(at) = list.position(path) else {
             return;
         };
@@ -622,7 +622,7 @@ impl App {
             FileState::Addable { .. } => item.marked = true,
             FileState::Tracked { .. } => {}
             FileState::Missing | FileState::SameFileAs(_) | FileState::Refused(_) => {
-                list.extra.retain(|extra| extra != path);
+                list.typed_paths.retain(|typed| typed != path);
             }
         }
         self.note(note);

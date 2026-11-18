@@ -6,8 +6,8 @@ use crate::fs::home::HomePath;
 use crate::ops::files::{Changes, FileRow, FileState, Group, NewFile};
 use crate::tui::input::TextInput;
 
-/// Lines of the list the Files screen shows at most, with the custom path line.
-pub(crate) const LIST_ROWS: u16 = 12;
+/// Lines of the list the Files screen shows at most, with the add-path line.
+pub(crate) const LIST_LINES: u16 = 12;
 
 /// One file of the list.
 #[derive(Debug)]
@@ -16,7 +16,7 @@ pub(crate) struct Item {
     /// Marked to stop tracking a tracked file, or to add any other file.
     pub(crate) marked: bool,
     /// Added without encryption when marked.
-    pub(crate) plain: bool,
+    pub(crate) unencrypted: bool,
 }
 
 impl Item {
@@ -41,29 +41,29 @@ impl Item {
 
 /// One line of the list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Line {
+pub(crate) enum ListLine {
     /// The heading of a group, above its first file.
     Group(Group),
     /// The item at this index.
     Item(usize),
-    /// An empty line above the custom path line.
+    /// An empty line above the add-path line.
     Gap,
-    /// The line that opens the custom path field.
-    Custom,
+    /// The line that opens the path field.
+    AddPath,
 }
 
 #[derive(Debug)]
 pub(crate) struct FileList {
     pub(crate) items: Vec<Item>,
-    /// An index of `items`, or `items.len()` for the custom path line.
+    /// An index of `items`, or `items.len()` for the add-path line.
     pub(crate) cursor: usize,
-    /// The custom path being typed.
-    pub(crate) field: Option<TextInput>,
+    /// The field a path is being typed in.
+    pub(crate) path_field: Option<TextInput>,
     /// Paths typed in that the list shows too.
-    pub(crate) extra: Vec<HomePath>,
+    pub(crate) typed_paths: Vec<HomePath>,
     /// Whether the "Files" heading is noted.
     pub(crate) started: bool,
-    /// The first line shown when [`LIST_ROWS`] lines show.
+    /// The first line shown when [`LIST_LINES`] lines show.
     pub(crate) top: usize,
 }
 
@@ -72,8 +72,8 @@ impl FileList {
         Self {
             items: rows.into_iter().map(Item::from).collect(),
             cursor: 0,
-            field: None,
-            extra: Vec::new(),
+            path_field: None,
+            typed_paths: Vec::new(),
             started: false,
             top: 0,
         }
@@ -81,26 +81,26 @@ impl FileList {
 
     /// The index in `lines` of the first line to show with the cursor, and of the cursor's line.
     /// The first is the group heading when the cursor is on the first file of its group.
-    pub(crate) fn cursor_lines(&self, lines: &[Line]) -> (usize, usize) {
+    pub(crate) fn cursor_lines(&self, lines: &[ListLine]) -> (usize, usize) {
         let at = lines
             .iter()
             .position(|line| match line {
-                Line::Item(at) => *at == self.cursor,
-                Line::Custom => self.on_custom(),
-                Line::Group(_) | Line::Gap => false,
+                ListLine::Item(at) => *at == self.cursor,
+                ListLine::AddPath => self.on_add_path(),
+                ListLine::Group(_) | ListLine::Gap => false,
             })
             .unwrap_or(0);
         let heading = at
             .checked_sub(1)
-            .filter(|&above| matches!(lines[above], Line::Group(_)));
+            .filter(|&above| matches!(lines[above], ListLine::Group(_)));
         (heading.unwrap_or(at), at)
     }
 
-    /// Moves [`FileList::top`] the least that shows the cursor in [`LIST_ROWS`] lines.
+    /// Moves [`FileList::top`] the least that shows the cursor in [`LIST_LINES`] lines.
     fn scroll(&mut self) {
         let lines = self.lines();
         let (first, at) = self.cursor_lines(&lines);
-        self.top = window(self.top, first, at, usize::from(LIST_ROWS));
+        self.top = window(self.top, first, at, usize::from(LIST_LINES));
     }
 
     /// Puts the cursor on the item at `at`.
@@ -128,7 +128,7 @@ impl FileList {
                             (FileState::Tracked { .. }, FileState::Tracked { .. })
                                 | (FileState::Addable { .. }, FileState::Addable { .. })
                         );
-                    item.plain = before.plain;
+                    item.unencrypted = before.unencrypted;
                 }
                 item
             })
@@ -146,28 +146,28 @@ impl FileList {
             .position(|item| item.row.path.folded() == path.folded())
     }
 
-    /// Every line, with a heading above the first file of each group, and the custom path line
-    /// after an empty line.
-    pub(crate) fn lines(&self) -> Vec<Line> {
+    /// Every line, with a heading above the first file of each group, and the add-path line after
+    /// an empty line.
+    pub(crate) fn lines(&self) -> Vec<ListLine> {
         let mut lines = Vec::with_capacity(self.items.len() + 9);
         let mut group = None;
         for (at, item) in self.items.iter().enumerate() {
             if group != Some(item.row.group) {
                 group = Some(item.row.group);
-                lines.push(Line::Group(item.row.group));
+                lines.push(ListLine::Group(item.row.group));
             }
-            lines.push(Line::Item(at));
+            lines.push(ListLine::Item(at));
         }
-        lines.push(Line::Gap);
-        lines.push(Line::Custom);
+        lines.push(ListLine::Gap);
+        lines.push(ListLine::AddPath);
         lines
     }
 
-    pub(crate) fn on_custom(&self) -> bool {
+    pub(crate) fn on_add_path(&self) -> bool {
         self.cursor == self.items.len()
     }
 
-    /// Moves the cursor `down` lines or up, stopping at the first file and the custom path line.
+    /// Moves the cursor `down` lines or up, stopping at the first file and the add-path line.
     pub(crate) fn move_by(&mut self, down: bool) {
         self.cursor = if down {
             (self.cursor + 1).min(self.items.len())
@@ -194,9 +194,9 @@ impl FileList {
     }
 
     /// Switches encryption for the file under the cursor when it is marked to be added.
-    pub(crate) fn toggle_plain(&mut self) {
+    pub(crate) fn toggle_encryption(&mut self) {
         if let Some(item) = self.items.get_mut(self.cursor).filter(|item| item.adding()) {
-            item.plain = !item.plain;
+            item.unencrypted = !item.unencrypted;
         }
     }
 
@@ -212,7 +212,7 @@ impl FileList {
                 FileState::Tracked { id, .. } if item.marked => changes.untrack.push(*id),
                 FileState::Addable { .. } if item.marked => changes.add.push(NewFile {
                     path: item.row.path.clone(),
-                    encryption: if item.plain {
+                    encryption: if item.unencrypted {
                         Encryption::None
                     } else {
                         Encryption::File
@@ -230,7 +230,7 @@ impl From<FileRow> for Item {
         Self {
             row,
             marked: false,
-            plain: false,
+            unencrypted: false,
         }
     }
 }
@@ -260,18 +260,18 @@ mod tests {
     }
 
     #[test]
-    fn groups_head_their_first_file_and_the_custom_line_ends_the_list() {
+    fn groups_head_their_first_file_and_the_add_path_line_ends_the_list() {
         assert_eq!(
             list().lines(),
             [
-                Line::Group(Group::Shell),
-                Line::Item(0),
-                Line::Group(Group::Git),
-                Line::Item(1),
-                Line::Group(Group::Other),
-                Line::Item(2),
-                Line::Gap,
-                Line::Custom,
+                ListLine::Group(Group::Shell),
+                ListLine::Item(0),
+                ListLine::Group(Group::Git),
+                ListLine::Item(1),
+                ListLine::Group(Group::Other),
+                ListLine::Item(2),
+                ListLine::Gap,
+                ListLine::AddPath,
             ]
         );
     }
@@ -279,14 +279,14 @@ mod tests {
     #[test]
     fn only_tracked_and_addable_files_are_marked_and_only_additions_change_encryption() {
         let mut list = list();
-        list.toggle_plain();
+        list.toggle_encryption();
         list.toggle_mark();
-        list.toggle_plain();
+        list.toggle_encryption();
         assert!(list.items[0].untracking());
-        assert!(!list.items[0].plain);
+        assert!(!list.items[0].unencrypted);
         list.move_by(true);
         list.toggle_mark();
-        list.toggle_plain();
+        list.toggle_encryption();
         list.move_by(true);
         list.toggle_mark();
         assert!(!list.items[2].marked);
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(changes.add[0].encryption, Encryption::None);
         list.move_by(true);
         list.move_by(true);
-        assert!(list.on_custom());
+        assert!(list.on_add_path());
         list.move_to_end(false);
         assert_eq!(list.cursor, 0);
     }
@@ -305,13 +305,13 @@ mod tests {
         let mut list = list();
         list.move_by(true);
         list.toggle_mark();
-        list.toggle_plain();
+        list.toggle_encryption();
         let rows = vec![
             file_row(".gitconfig", Group::Git, addable(&[])),
             file_row(".a", Group::Other, addable(&[])),
         ];
         list.refresh(rows);
-        assert!(list.items[0].adding() && list.items[0].plain);
+        assert!(list.items[0].adding() && list.items[0].unencrypted);
         assert_eq!(list.cursor, 0);
         assert_eq!(list.position(&"~/.A".parse().unwrap()), Some(1));
     }

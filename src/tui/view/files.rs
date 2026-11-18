@@ -1,11 +1,11 @@
 //! The Files list and the question before applying it.
 
 use ratatui::style::Style;
-use ratatui::text::{Line as TextLine, Span};
+use ratatui::text::{Line, Span};
 
 use crate::data::entry::Encryption;
 use crate::ops::files::{FileState, Group};
-use crate::tui::app::{FileList, Item, Line, window};
+use crate::tui::app::{FileList, Item, ListLine, window};
 use crate::tui::theme::Theme;
 use crate::tui::view::{Key, Page};
 use crate::tui::wording::{APPLY_QUESTION, refusal_label};
@@ -13,8 +13,8 @@ use crate::tui::wording::{APPLY_QUESTION, refusal_label};
 /// Cells before a path: the pointer and the mark.
 const LEAD: usize = 7;
 
-const FIELD_KEYS: &[Key] = &[("Enter", "add"), ("Esc", "cancel")];
-const CUSTOM_KEYS: &[Key] = &[("↑/↓", "move"), ("Enter", "type a path"), ("Esc", "back")];
+const PATH_FIELD_KEYS: &[Key] = &[("Enter", "add"), ("Esc", "cancel")];
+const ADD_PATH_KEYS: &[Key] = &[("↑/↓", "move"), ("Enter", "type a path"), ("Esc", "back")];
 const ADDING_KEYS: &[Key] = &[
     ("↑/↓", "move"),
     ("Space", "mark"),
@@ -63,15 +63,14 @@ pub(super) fn page(
     {
         let pointer = if at == cursor { " › " } else { "   " };
         match line {
-            Line::Group(group) => page.row(TextLine::styled(
-                format!("  {}", label(*group)),
-                theme.title,
-            )),
-            Line::Item(at) => page.row(item_line(&list.items[*at], pointer, column, theme)),
-            Line::Gap => page.row(TextLine::default()),
-            Line::Custom => match &list.field {
+            ListLine::Group(group) => {
+                page.row(Line::styled(format!("  {}", label(*group)), theme.title));
+            }
+            ListLine::Item(at) => page.row(item_line(&list.items[*at], pointer, column, theme)),
+            ListLine::Gap => page.row(Line::default()),
+            ListLine::AddPath => match &list.path_field {
                 Some(input) => page.text_field("Path", input, true, theme),
-                None => page.row(TextLine::from(vec![
+                None => page.row(Line::from(vec![
                     Span::styled(pointer, theme.bullet),
                     Span::styled("+ Add another path…", theme.key),
                 ])),
@@ -79,18 +78,18 @@ pub(super) fn page(
         }
     }
     while page.rows.len() < visible {
-        page.row(TextLine::default());
+        page.row(Line::default());
     }
     page
 }
 
 /// The keys that do something with the cursor where it is.
 fn keys(list: &FileList) -> &'static [Key] {
-    if list.field.is_some() {
-        return FIELD_KEYS;
+    if list.path_field.is_some() {
+        return PATH_FIELD_KEYS;
     }
     let Some(item) = list.items.get(list.cursor) else {
-        return CUSTOM_KEYS;
+        return ADD_PATH_KEYS;
     };
     match (item.markable(), item.adding(), list.any_marked()) {
         (_, true, _) => ADDING_KEYS,
@@ -107,10 +106,7 @@ pub(super) fn confirm_page(theme: &Theme) -> Page {
         keys: &[("y/Enter", "apply"), ("n/Esc", "back")],
         ..Page::default()
     };
-    page.row(TextLine::styled(
-        format!("{APPLY_QUESTION} (y/n)"),
-        theme.title,
-    ));
+    page.row(Line::styled(format!("{APPLY_QUESTION} (y/n)"), theme.title));
     page
 }
 
@@ -128,12 +124,7 @@ fn label(group: Group) -> &'static str {
 
 /// `item` after `pointer`: its mark, its path in `column` cells, then what applying will do to it
 /// when marked, or what it is now. A file that cannot be marked is dimmed.
-fn item_line(
-    item: &Item,
-    pointer: &'static str,
-    column: usize,
-    theme: &Theme,
-) -> TextLine<'static> {
+fn item_line(item: &Item, pointer: &'static str, column: usize, theme: &Theme) -> Line<'static> {
     let mark = if item.marked { "[x] " } else { "[ ] " };
     let mut spans = vec![
         Span::styled(pointer, theme.bullet),
@@ -146,7 +137,7 @@ fn item_line(
         }
         (FileState::Addable { warning }, true) => {
             spans.push(Span::styled("+ add", theme.done));
-            if item.plain {
+            if item.unencrypted {
                 spans.push(Span::styled("  not encrypted", theme.pending));
                 if !warning.is_empty() {
                     spans.push(Span::styled("  ! secrets", theme.hint));
@@ -172,7 +163,7 @@ fn item_line(
     } else {
         theme.rule
     };
-    TextLine::from(spans).style(style)
+    Line::from(spans).style(style)
 }
 
 /// `text` filled with spaces to `width` cells, or `…` and as much of its end as fits, filled to

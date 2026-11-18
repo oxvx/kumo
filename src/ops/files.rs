@@ -148,10 +148,10 @@ fn catalog_group(path: &HomePath) -> Group {
 }
 
 /// A row for each entry committed at `HEAD`, then for each catalog path whose state is not
-/// [`FileState::Missing`] and each path of `extra`, leaving out a path that, ignoring ASCII case,
-/// already has a row; sorted by group, then path. Home files are read only to judge them, and a
-/// problem with one of them is kept in its row.
-pub fn list_files(ctx: &Ctx, extra: &[HomePath]) -> Result<Vec<FileRow>> {
+/// [`FileState::Missing`] and each path the user typed in `typed`, leaving out a path that,
+/// ignoring ASCII case, already has a row; sorted by group, then path. Home files are read only to
+/// judge them, and a problem with one of them is kept in its row.
+pub fn list_files(ctx: &Ctx, typed: &[HomePath]) -> Result<Vec<FileRow>> {
     let home = &ctx.env().home;
     let data_repo = &ctx.paths().data_repo;
     let entries = tracked_entries(ctx)?;
@@ -175,7 +175,7 @@ pub fn list_files(ctx: &Ctx, extra: &[HomePath]) -> Result<Vec<FileRow>> {
         let path = path.parse::<HomePath>().expect("a catalog path is valid");
         (path, true)
     });
-    for (path, offered) in catalog.chain(extra.iter().map(|path| (path.clone(), false))) {
+    for (path, offered) in catalog.chain(typed.iter().map(|path| (path.clone(), false))) {
         if seen.contains(&path.folded()) {
             continue;
         }

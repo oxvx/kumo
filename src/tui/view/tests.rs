@@ -511,7 +511,7 @@ fn a_long_list_scrolls_to_keep_the_cursor_shown() {
 }
 
 #[test]
-fn the_custom_path_field_takes_its_line() {
+fn the_path_field_takes_the_add_path_line() {
     let mut app = listing(file_rows());
     press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Enter);
@@ -526,11 +526,11 @@ fn the_custom_path_field_takes_its_line() {
 fn nothing_panics_on_a_short_terminal() {
     let menu = on_menu(None);
     let list = listing(file_rows());
-    let mut field = listing(file_rows());
-    press(&mut field, KeyCode::End);
-    press(&mut field, KeyCode::Enter);
+    let mut path_field = listing(file_rows());
+    press(&mut path_field, KeyCode::End);
+    press(&mut path_field, KeyCode::Enter);
     for rows in 1..=8 {
-        for app in [&menu, &list, &field] {
+        for app in [&menu, &list, &path_field] {
             drawn_rows(app, rows);
         }
     }

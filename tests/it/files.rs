@@ -105,7 +105,7 @@ fn a_typed_path_is_listed_even_when_missing_or_in_the_catalog() {
 }
 
 #[test]
-fn a_file_tracked_at_another_path_and_extra_paths_are_shown() {
+fn a_file_tracked_at_another_path_and_typed_paths_are_shown() {
     let w = World::new();
     w.a.add(&w.a_ctx, ".testrc", b"t\n", 0o600, pass());
     std::fs::hard_link(w.a.home().join(".testrc"), w.a.home().join(".gitconfig")).unwrap();
@@ -115,8 +115,8 @@ fn a_file_tracked_at_another_path_and_extra_paths_are_shown() {
         .set_len(10 * 1024 * 1024 + 1)
         .unwrap();
 
-    let extra = [".other", ".TESTRC", ".link", ".big"].map(home_path);
-    let list = list_files(&w.a_ctx, &extra).unwrap();
+    let typed = [".other", ".TESTRC", ".link", ".big"].map(home_path);
+    let list = list_files(&w.a_ctx, &typed).unwrap();
     let rows = rows(&list);
     let state = |rel: &str| rows.iter().find(|(_, p, _)| p == rel).map(|(_, _, s)| *s);
     assert_eq!(

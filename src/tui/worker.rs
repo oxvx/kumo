@@ -30,7 +30,7 @@ pub(crate) enum Job {
     /// Saves the machine name, then opens the data repository.
     NameMachine(MachineName),
     Sync,
-    /// Lists the files kumo offers and tracks, with these paths too.
+    /// Lists the files kumo offers and tracks, with these typed paths too.
     ListFiles(Vec<HomePath>),
     ApplyFiles(Changes),
 }
@@ -181,9 +181,9 @@ impl Worker {
                     Err(e) => Outcome::Failed(e),
                 }
             }
-            Job::ListFiles(extra) => {
+            Job::ListFiles(typed) => {
                 let ctx = self.ctx.as_ref().expect(OPEN_FIRST);
-                match list_files(ctx, &extra) {
+                match list_files(ctx, &typed) {
                     Ok(rows) => Outcome::Files(rows),
                     Err(e) => Outcome::Failed(e),
                 }

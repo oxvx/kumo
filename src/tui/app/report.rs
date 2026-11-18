@@ -222,15 +222,22 @@ pub(super) fn changes_notes(items: &[Item]) -> Vec<Note> {
                 "stop tracking"
             )));
         } else if item.adding() {
-            let plain = if item.plain { ", not encrypted" } else { "" };
+            let unencrypted = if item.unencrypted {
+                ", not encrypted"
+            } else {
+                ""
+            };
             notes.push(Note::Detail(format!(
-                "{:<CHANGE_LABEL_CELLS$}{path}{plain}",
+                "{:<CHANGE_LABEL_CELLS$}{path}{unencrypted}",
                 "add"
             )));
         }
     }
     let mut warned = false;
-    for item in items.iter().filter(|item| item.adding() && item.plain) {
+    for item in items
+        .iter()
+        .filter(|item| item.adding() && item.unencrypted)
+    {
         if let FileState::Addable { warning } = &item.row.state {
             for text in secrets(&item.row.path, warning) {
                 notes.push(Note::Warning(text));

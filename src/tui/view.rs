@@ -21,7 +21,7 @@ use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 pub(crate) use notes::print_notes;
 
 use crate::sync::RepoStatus;
-use crate::tui::app::{App, LIST_ROWS, Screen, VERSION};
+use crate::tui::app::{App, LIST_LINES, Screen, VERSION};
 use crate::tui::input::TextInput;
 use crate::tui::theme::Theme;
 use crate::tui::wording::count;
@@ -34,7 +34,7 @@ const PAGE_ROWS: u16 = 2;
 pub(crate) const LIVE_ROWS: u16 = 1 + 1 + (PAGE_ROWS + 1) + 1 + 1 + 1;
 
 /// Rows of the live area while it shows the Files list.
-pub(crate) const FILES_LIVE_ROWS: u16 = LIVE_ROWS - PAGE_ROWS + LIST_ROWS;
+pub(crate) const FILES_LIVE_ROWS: u16 = LIVE_ROWS - PAGE_ROWS + LIST_LINES;
 
 /// The rows of the live area for `screen`.
 pub(crate) fn live_rows(screen: &Screen) -> u16 {
@@ -88,7 +88,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme)
         Screen::NameMachine(input) => first_run::name_page(input, theme),
         Screen::Menu(item) => menu::page(*item, theme),
         Screen::Files(list) => {
-            let visible = usize::from(content.height.saturating_sub(1).min(LIST_ROWS));
+            let visible = usize::from(content.height.saturating_sub(1).min(LIST_LINES));
             files::page(
                 list,
                 app.working(),
