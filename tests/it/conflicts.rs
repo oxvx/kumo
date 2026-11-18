@@ -12,10 +12,17 @@ use crate::support::{
 
 const BACKUP: &str = ".zshrc.kumo-mine";
 
-/// `rel` resolved with `choice`, removed or copied to `backup`.
-fn kept(rel: &str, choice: Choice, removed: bool, backup: Option<&str>) -> Resolved {
+/// `rel`, a conflict of `kind`, resolved with `choice`, removed or copied to `backup`.
+fn kept(
+    rel: &str,
+    kind: ConflictKind,
+    choice: Choice,
+    removed: bool,
+    backup: Option<&str>,
+) -> Resolved {
     Resolved {
         path: home_path(rel),
+        kind,
         choice,
         removed,
         backup: backup.map(home_path),
@@ -49,7 +56,13 @@ fn keeping_the_remote_saves_this_machines_file_aside() {
     let plan = sync_plan(&w.b_ctx, resolving(".zshrc", Choice::Theirs));
     assert_eq!(
         plan.resolved,
-        [kept(".zshrc", Choice::Theirs, false, Some(BACKUP))]
+        [kept(
+            ".zshrc",
+            ConflictKind::Home,
+            Choice::Theirs,
+            false,
+            Some(BACKUP)
+        )]
     );
     assert_eq!(plan.receive, [home_path(".zshrc")]);
     assert_eq!(w.b.read_home(BACKUP).unwrap(), b"from b\n");
@@ -63,7 +76,16 @@ fn keeping_this_machines_file_sends_it_through_a_merge() {
     let w = both_edited();
     let plan = sync_plan(&w.b_ctx, resolving(".zshrc", Choice::Mine));
     assert_eq!(plan.send, [home_path(".zshrc")]);
-    assert_eq!(plan.resolved, [kept(".zshrc", Choice::Mine, false, None)]);
+    assert_eq!(
+        plan.resolved,
+        [kept(
+            ".zshrc",
+            ConflictKind::Home,
+            Choice::Mine,
+            false,
+            None
+        )]
+    );
     assert_eq!(w.b.last_subject(), "Merge origin/main");
     let parents = w.b.run_git(&["rev-list", "--parents", "-1", "HEAD"]);
     assert_eq!(parents.split_whitespace().count(), 3, "a merge commit");
@@ -216,14 +238,32 @@ fn a_home_file_edited_after_its_commit_is_kept_or_copied() {
         sync_confirming(&w.a_ctx);
         match choice {
             Choice::Theirs => {
-                assert_eq!(plan.resolved, [kept(".zshrc", choice, false, Some(BACKUP))]);
+                assert_eq!(
+                    plan.resolved,
+                    [kept(
+                        ".zshrc",
+                        ConflictKind::Repository,
+                        choice,
+                        false,
+                        Some(BACKUP)
+                    )]
+                );
                 assert_eq!(w.b.read_home(BACKUP).unwrap(), b"edited b\n");
                 assert_eq!(w.b.home_mode(BACKUP), 0o600);
                 agree(&w, b"from a\n");
             }
             Choice::Mine => {
                 assert_eq!(plan.send, [home_path(".zshrc")]);
-                assert_eq!(plan.resolved, [kept(".zshrc", choice, false, None)]);
+                assert_eq!(
+                    plan.resolved,
+                    [kept(
+                        ".zshrc",
+                        ConflictKind::Repository,
+                        choice,
+                        false,
+                        None
+                    )]
+                );
                 assert_eq!(w.b.read_home(BACKUP), None);
                 agree(&w, b"edited b\n");
             }
@@ -326,7 +366,13 @@ fn an_entry_removed_here_and_changed_there_can_come_back() {
     let plan = sync_plan(&w.b_ctx, answers);
     assert_eq!(
         plan.resolved,
-        [kept(".zshrc", Choice::Theirs, false, Some(BACKUP))]
+        [kept(
+            ".zshrc",
+            ConflictKind::Repository,
+            Choice::Theirs,
+            false,
+            Some(BACKUP)
+        )]
     );
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from a\n");
     assert_eq!(w.b.read_home(BACKUP).unwrap(), b"zsh 1\n");
@@ -339,7 +385,16 @@ fn an_entry_removed_here_and_changed_there_can_stay_removed() {
     let w = removed_here_changed_there();
     let plan = sync_plan(&w.b_ctx, resolving(".zshrc", Choice::Mine));
     assert_eq!(plan.forget, [home_path(".zshrc")]);
-    assert_eq!(plan.resolved, [kept(".zshrc", Choice::Mine, true, None)]);
+    assert_eq!(
+        plan.resolved,
+        [kept(
+            ".zshrc",
+            ConflictKind::Repository,
+            Choice::Mine,
+            true,
+            None
+        )]
+    );
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"zsh 1\n");
     assert!(w.b.state().recorded.is_empty());
     let plan = sync_plan(&w.a_ctx, [Answer::Confirm(true)]);
@@ -368,7 +423,16 @@ fn an_entry_changed_here_and_removed_there() {
         assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from b\n");
         assert_no_merge(&w.b);
         let removed = choice == Choice::Theirs;
-        assert_eq!(plan.resolved, [kept(".zshrc", choice, removed, None)]);
+        assert_eq!(
+            plan.resolved,
+            [kept(
+                ".zshrc",
+                ConflictKind::Repository,
+                choice,
+                removed,
+                None
+            )]
+        );
         match choice {
             Choice::Theirs => assert_eq!(plan.forget, [home_path(".zshrc")]),
             Choice::Mine => {
@@ -391,6 +455,7 @@ fn a_different_file_on_the_first_sync_is_asked_about() {
         b.write_home(".zshrc", b"from b\n", 0o600);
 
         let plan = sync_plan(&b_ctx, resolving(".zshrc", choice));
+        assert_eq!(plan.resolved[0].kind, ConflictKind::Home);
         match choice {
             Choice::Mine => {
                 assert_eq!(plan.send, [home_path(".zshrc")]);

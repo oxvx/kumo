@@ -107,10 +107,17 @@ pub(crate) fn path(p: &str) -> HomePath {
     p.parse().unwrap()
 }
 
-/// `rel` resolved with `choice`, removed or copied to `backup`.
-fn resolved(rel: &str, choice: Choice, removed: bool, backup: Option<&str>) -> Resolved {
+/// `rel`, a conflict of `kind`, resolved with `choice`, removed or copied to `backup`.
+fn resolved(
+    rel: &str,
+    kind: ConflictKind,
+    choice: Choice,
+    removed: bool,
+    backup: Option<&str>,
+) -> Resolved {
     Resolved {
         path: path(rel),
+        kind,
         choice,
         removed,
         backup: backup.map(path),
@@ -125,9 +132,15 @@ pub(crate) fn resolving_plan() -> SyncPlan {
         receive: vec![path("~/.b"), path("~/.c")],
         forget: vec![path("~/.d"), path("~/.e")],
         resolved: vec![
-            resolved("~/.a", Choice::Mine, false, None),
-            resolved("~/.b", Choice::Theirs, false, Some("~/.b.kumo-mine")),
-            resolved("~/.d", Choice::Theirs, true, None),
+            resolved("~/.a", ConflictKind::Repository, Choice::Mine, false, None),
+            resolved(
+                "~/.b",
+                ConflictKind::Home,
+                Choice::Theirs,
+                false,
+                Some("~/.b.kumo-mine"),
+            ),
+            resolved("~/.d", ConflictKind::Repository, Choice::Theirs, true, None),
         ],
         ..Default::default()
     }

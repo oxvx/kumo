@@ -420,7 +420,7 @@ impl<'a> Actions<'a> {
                 self.plan.forget.push(recorded.path.clone());
                 path = &recorded.path;
             }
-            self.push_resolved(path, choice, true, None);
+            self.push_resolved(path, ConflictKind::Repository, choice, true, None);
             return Ok(());
         };
         let content = kept.content(id);
@@ -441,7 +441,7 @@ impl<'a> Actions<'a> {
                 self.write(id, entry, content, local_hash, backup.clone());
             }
         }
-        self.push_resolved(&entry.path, choice, false, backup);
+        self.push_resolved(&entry.path, ConflictKind::Repository, choice, false, backup);
         Ok(())
     }
 
@@ -472,19 +472,21 @@ impl<'a> Actions<'a> {
                 self.write(id, entry, predicted.content(id), local_hash, backup.clone());
             }
         }
-        self.push_resolved(&entry.path, choice, false, backup);
+        self.push_resolved(&entry.path, ConflictKind::Home, choice, false, backup);
         Ok(())
     }
 
     fn push_resolved(
         &mut self,
         path: &HomePath,
+        kind: ConflictKind,
         choice: Choice,
         removed: bool,
         backup: Option<HomePath>,
     ) {
         self.plan.resolved.push(Resolved {
             path: path.clone(),
+            kind,
             choice,
             removed,
             backup,

@@ -118,6 +118,8 @@ impl fmt::Debug for Conflict {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Resolved {
     pub path: HomePath,
+    /// The kind of conflict the entry had.
+    pub kind: ConflictKind,
     pub choice: Choice,
     /// Whether the kept version removes the entry. The home file stays and is no longer synced.
     pub removed: bool,
