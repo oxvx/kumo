@@ -1,6 +1,6 @@
 //! Parsers for git's machine-readable output, and the cleanup applied to its error output.
 
-use crate::git::{CommitId, Divergence, ObjectId, TreeItem};
+use crate::git::{CommitId, Divergence, ItemKind, ObjectId, TreeItem};
 
 /// Lines of git's error output kept in an error.
 const MAX_STDERR_LINES: usize = 10;
@@ -31,7 +31,7 @@ pub(crate) fn left_right_counts(out: &[u8]) -> Option<Divergence> {
 }
 
 /// `ls-tree -z --full-tree <commit> -- <dir>/`: records of `<mode> <type> <id>\t<path>` ending in
-/// NUL, each path starting with `dir_prefix`.
+/// NUL, each path starting with `dir_prefix` and each type `blob`, `tree` or `commit`.
 pub(crate) fn tree_items(out: &[u8], dir_prefix: &str) -> Option<Vec<TreeItem>> {
     if out.is_empty() {
         return Some(Vec::new());
@@ -46,13 +46,19 @@ pub(crate) fn tree_items(out: &[u8], dir_prefix: &str) -> Option<Vec<TreeItem>> 
             if fields.next().is_some() {
                 return None;
             }
+            let kind = match kind {
+                "blob" => ItemKind::Blob,
+                "tree" => ItemKind::Tree,
+                "commit" => ItemKind::Submodule,
+                _ => return None,
+            };
             let name = path.strip_prefix(dir_prefix)?;
             if name.is_empty() || name.contains('/') {
                 return None;
             }
             Some(TreeItem {
                 name: name.to_owned(),
-                is_blob: kind == "blob",
+                kind,
                 object: object.parse().ok()?,
             })
         })
@@ -201,16 +207,21 @@ mod tests {
     fn reads_tree_items() {
         let (a, b) = (object('a'), object('b'));
         let out = format!(
-            "100644 blob {a}\tentries/x.toml\0040000 tree {b}\tentries/sub\0120000 blob {b}\tentries/l\0"
+            "100644 blob {a}\tentries/x.toml\0040000 tree {b}\tentries/sub\0120000 blob {b}\tentries/l\0160000 commit {a}\tentries/m\0"
         );
         let items = tree_items(out.as_bytes(), "entries/").unwrap();
-        let summary: Vec<(&str, bool, &ObjectId)> = items
+        let summary: Vec<(&str, ItemKind, &ObjectId)> = items
             .iter()
-            .map(|item| (item.name.as_str(), item.is_blob, &item.object))
+            .map(|item| (item.name.as_str(), item.kind, &item.object))
             .collect();
         assert_eq!(
             summary,
-            [("x.toml", true, &a), ("sub", false, &b), ("l", true, &b)]
+            [
+                ("x.toml", ItemKind::Blob, &a),
+                ("sub", ItemKind::Tree, &b),
+                ("l", ItemKind::Blob, &b),
+                ("m", ItemKind::Submodule, &a),
+            ]
         );
         assert_eq!(tree_items(b"", "entries/").unwrap(), []);
         for bad in [
@@ -220,6 +231,7 @@ mod tests {
             format!("100644 blob {a}\tentries/\0"),
             "100644 blob abc\tentries/x\0".to_owned(),
             format!("100644 blob {a} x\tentries/x\0"),
+            format!("100644 tag {a}\tentries/x\0"),
         ] {
             assert_eq!(tree_items(bad.as_bytes(), "entries/"), None, "{bad:?}");
         }

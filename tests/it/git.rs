@@ -2,7 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use kumo::Error;
 use kumo::data::KUMO_PATHS;
-use kumo::git::{CommitId, Divergence, Git, MAX_BLOB_BYTES, MergeOutcome, ObjectId};
+use kumo::git::{CommitId, Divergence, Git, ItemKind, MAX_BLOB_BYTES, MergeOutcome, ObjectId};
 
 use crate::support::{Machine, Remote, run_git};
 
@@ -550,11 +550,14 @@ fn list_dir_names_the_items_of_one_directory() {
     let id = git.commit("Files").unwrap().unwrap();
 
     let items = git.list_dir(&id, "entries").unwrap();
-    let summary: Vec<(&str, bool)> = items
+    let summary: Vec<(&str, ItemKind)> = items
         .iter()
-        .map(|item| (item.name.as_str(), item.is_blob))
+        .map(|item| (item.name.as_str(), item.kind))
         .collect();
-    assert_eq!(summary, [("a.toml", true), ("sub", false)]);
+    assert_eq!(
+        summary,
+        [("a.toml", ItemKind::Blob), ("sub", ItemKind::Tree)]
+    );
     assert_eq!(git.read_blobs(&[items[0].object.clone()]).unwrap(), [b"a"]);
     assert_eq!(git.list_dir(&id, "store").unwrap(), []);
     assert_eq!(git.list_dir(&id, "other").unwrap(), []);

@@ -151,13 +151,23 @@ impl fmt::Display for CommitId {
     }
 }
 
+/// What a tree item is, from the type field of `ls-tree`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ItemKind {
+    /// A file or a symlink.
+    Blob,
+    /// A directory.
+    Tree,
+    /// A submodule: its object is a commit in another repository.
+    Submodule,
+}
+
 /// One item directly inside a directory of a commit.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TreeItem {
     /// The file name, without the directory.
     pub name: String,
-    /// Whether the item is a file or a symlink rather than a directory or a submodule.
-    pub is_blob: bool,
+    pub kind: ItemKind,
     pub object: ObjectId,
 }
 

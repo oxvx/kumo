@@ -8,7 +8,7 @@ use crate::data::codec;
 use crate::data::entry::{Entry, EntryId, id_from_file_name};
 use crate::data::{ENTRIES_DIR, STORE_DIR};
 use crate::fs::home::{HomeFile, HomePath, read_home_file_if_present};
-use crate::git::{CommitId, Git, ObjectId};
+use crate::git::{CommitId, Git, ItemKind, ObjectId};
 use crate::state::State;
 use crate::sync::Choice;
 use crate::{Error, Result};
@@ -28,7 +28,7 @@ pub(crate) type EntryTree = BTreeMap<EntryId, EntryBlobs>;
 pub(crate) fn entry_tree(git: &Git, commit: &CommitId) -> Result<EntryTree> {
     let mut entry_blobs = BTreeMap::new();
     for item in git.list_dir(commit, ENTRIES_DIR)? {
-        if !item.is_blob {
+        if item.kind != ItemKind::Blob {
             return Err(Error::InvalidRepoLayout(
                 "an item in entries/ is a directory or a submodule",
             ));
@@ -37,7 +37,7 @@ pub(crate) fn entry_tree(git: &Git, commit: &CommitId) -> Result<EntryTree> {
     }
     let mut store_blobs = BTreeMap::new();
     for item in git.list_dir(commit, STORE_DIR)? {
-        if !item.is_blob {
+        if item.kind != ItemKind::Blob {
             return Err(Error::InvalidRepoLayout(
                 "an item in store/ is a directory or a submodule",
             ));
