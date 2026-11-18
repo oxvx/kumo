@@ -10,7 +10,7 @@ use crate::data::entry::{Entry, EntryId};
 use crate::fs::home::{HomeFile, HomePath, backup_path, check_backup_target, check_write_target};
 use crate::git::{CommitId, Git, MergeOutcome};
 use crate::state::State;
-use crate::sync::apply::{self, HomeWrite};
+use crate::sync::apply::{self, HashRecord, HomeActions, HomeWrite};
 use crate::sync::commit::{RepoWrite, commit_message, encode_store, merge_subject, update_subject};
 use crate::sync::detect::{self, Decision, EntryTree};
 use crate::sync::merge::MergeSession;
@@ -102,14 +102,7 @@ pub fn run_sync(
     if !merge_upstream(ctx, git, &sides, &actions.choices)? {
         return Ok(SyncOutcome::MergeConflict);
     }
-    let Actions {
-        plan,
-        to_write,
-        to_record,
-        to_forget,
-        ..
-    } = actions;
-    apply::apply_actions(ctx, &mut state, &to_forget, &to_record, &to_write)?;
+    apply::apply_actions(ctx, &mut state, &actions.home)?;
     let synced_head = git.head()?;
     state.base_commit.clone_from(&synced_head);
     state.save(&ctx.paths().state)?;
@@ -117,7 +110,7 @@ pub fn run_sync(
         git.push()?;
     }
     save_last_sync(ctx, &mut state)?;
-    Ok(SyncOutcome::Synced(plan))
+    Ok(SyncOutcome::Synced(actions.plan))
 }
 
 /// Asks which version to keep of every conflict, in the order of their paths, and records each
@@ -170,11 +163,12 @@ fn check_targets(
     detect::check_backup_paths(
         synced.iter().map(|(entry, _)| &entry.path),
         actions
-            .to_write
+            .home
+            .write
             .iter()
             .filter_map(|write| write.backup.as_ref()),
     )?;
-    for write in &actions.to_write {
+    for write in &actions.home.write {
         check_write_target(&write.path, home, data_repo)?;
         if let Some(backup) = &write.backup {
             check_backup_target(backup, home, data_repo)?;
@@ -364,11 +358,7 @@ struct HomeSend<'a> {
 struct Actions<'a> {
     plan: SyncPlan,
     to_send: Vec<HomeSend<'a>>,
-    to_write: Vec<HomeWrite>,
-    /// Entries whose home files already have the content they keep, with that content's hash.
-    to_record: Vec<(EntryId, HomePath, ContentHash)>,
-    /// Recorded entries the merge removes.
-    to_forget: Vec<EntryId>,
+    home: HomeActions,
     /// Predicted entries whose home file differs from the predicted content and is not known to be
     /// unchanged since the last sync.
     home_conflicts: Vec<EntryId>,
@@ -399,7 +389,7 @@ impl<'a> Actions<'a> {
         }
         for (id, recorded) in &state.recorded {
             if !predicted.entries.contains_key(id) && !sides.conflict_ids.contains(id) {
-                actions.to_forget.push(*id);
+                actions.home.forget.push(*id);
                 actions.plan.forget.push(recorded.path.clone());
             }
         }
@@ -423,7 +413,7 @@ impl<'a> Actions<'a> {
         let Some(entry) = kept.entries.get(&id) else {
             let mut path = &other.entries[&id].path;
             if let Some(recorded) = state.recorded.get(&id) {
-                self.to_forget.push(id);
+                self.home.forget.push(id);
                 self.plan.forget.push(recorded.path.clone());
                 path = &recorded.path;
             }
@@ -499,7 +489,11 @@ impl<'a> Actions<'a> {
     }
 
     fn record(&mut self, id: EntryId, entry: &Entry, hash: ContentHash) {
-        self.to_record.push((id, entry.path.clone(), hash));
+        self.home.record.push(HashRecord {
+            id,
+            path: entry.path.clone(),
+            hash,
+        });
     }
 
     fn write(
@@ -511,7 +505,7 @@ impl<'a> Actions<'a> {
         backup: Option<HomePath>,
     ) {
         self.plan.receive.push(entry.path.clone());
-        self.to_write.push(HomeWrite {
+        self.home.write.push(HomeWrite {
             id,
             path: entry.path.clone(),
             permissions: entry.permissions,
