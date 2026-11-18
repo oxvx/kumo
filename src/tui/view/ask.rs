@@ -3,7 +3,7 @@ use ratatui::text::{Line, Span};
 use crate::tui::app::Ask;
 use crate::tui::theme::Theme;
 use crate::tui::view::Page;
-use crate::tui::wording::{SYNC_QUESTION, masked};
+use crate::tui::wording::{MINE_LABEL, SYNC_QUESTION, THEIRS_LABEL, masked};
 
 pub(super) fn page(ask: &Ask, theme: &Theme) -> Page {
     let mut page = Page {
@@ -35,7 +35,7 @@ pub(super) fn page(ask: &Ask, theme: &Theme) -> Page {
             page.description(
                 "r copies this Mac's file to <file>.kumo-mine if it has unsynced edits.",
             );
-            page.keys = &[("m", "this Mac"), ("r", "the remote"), ("Esc", "cancel")];
+            page.keys = &[("m", MINE_LABEL), ("r", THEIRS_LABEL), ("Esc", "cancel")];
         }
     }
     page

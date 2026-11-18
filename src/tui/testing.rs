@@ -36,7 +36,7 @@ pub(crate) fn file_row(rel: &str, group: Group, state: FileState) -> FileRow {
     }
 }
 
-/// A file that can be added, assigning `names` that look secret.
+/// A file that can be added, with `names` that look like secrets.
 pub(crate) fn addable(names: &[&str]) -> FileState {
     FileState::Addable {
         warning: SecretWarning {

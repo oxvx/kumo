@@ -14,9 +14,15 @@ pub(crate) const APPLY_QUESTION: &str = "Apply these changes?";
 /// The label shown while a sync runs.
 pub(crate) const SYNCING: &str = "Syncing…";
 
-/// The side `choice` keeps: `this Mac` or `the remote`.
+/// The side [`Choice::Mine`] keeps.
+pub(crate) const MINE_LABEL: &str = "this Mac";
+
+/// The side [`Choice::Theirs`] keeps.
+pub(crate) const THEIRS_LABEL: &str = "the remote";
+
+/// The side `choice` keeps: [`MINE_LABEL`] or [`THEIRS_LABEL`].
 pub(crate) fn choice_label(choice: Choice) -> &'static str {
-    choice.pick("this Mac", "the remote")
+    choice.pick(MINE_LABEL, THEIRS_LABEL)
 }
 
 /// `1 file`, `2 files`.
