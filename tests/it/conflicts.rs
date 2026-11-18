@@ -515,7 +515,7 @@ fn two_entries_for_one_file_through_a_hard_link_stop() {
 }
 
 #[test]
-fn a_git_merge_conflict_is_aborted_and_keeps_the_local_commit() {
+fn a_conflict_outside_the_entries_is_aborted_and_keeps_the_local_commit() {
     let w = World::new();
     // Both sides add `README` with different contents: an add/add conflict.
     w.remote
@@ -531,7 +531,7 @@ fn a_git_merge_conflict_is_aborted_and_keeps_the_local_commit() {
 
     for _ in 0..2 {
         let outcome = try_sync(&w.b_ctx, pass_and_confirm()).unwrap();
-        assert_eq!(outcome, SyncOutcome::MergeConflict);
+        assert_eq!(outcome, SyncOutcome::NonEntryConflict);
         assert_eq!(w.b.last_subject(), "Update ~/.zshrc");
         assert_eq!(w.b.git().operation_in_progress().unwrap(), None);
         assert_no_merge(&w.b);

@@ -165,7 +165,7 @@ pub enum SyncOutcome {
     Cancelled,
     /// git could not merge files that are not entries. The merge was aborted; a local commit made
     /// by this sync stays and nothing was pushed.
-    MergeConflict,
+    NonEntryConflict,
 }
 
 /// Everything an operation needs that does not change during a run. Holding a `Ctx` means holding

@@ -87,7 +87,7 @@ impl Report {
                 report.details.extend(plan.resolved.iter().map(kept));
                 report
             }
-            SyncOutcome::MergeConflict => Self {
+            SyncOutcome::NonEntryConflict => Self {
                 message: "git could not merge the remote. The merge was undone and nothing was \
                           pushed."
                     .to_owned(),
@@ -442,7 +442,7 @@ mod tests {
                 "Forgot ~/.d, as on the remote",
             ]
         );
-        let merge = Report::from_sync(&SyncOutcome::MergeConflict);
+        let merge = Report::from_sync(&SyncOutcome::NonEntryConflict);
         assert_eq!(merge.hint, Some(MERGE_HINT));
     }
 

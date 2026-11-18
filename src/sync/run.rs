@@ -100,7 +100,7 @@ pub fn run_sync(
         drop(repo_write);
     }
     if !merge_upstream(ctx, git, &sides, &actions.choices)? {
-        return Ok(SyncOutcome::MergeConflict);
+        return Ok(SyncOutcome::NonEntryConflict);
     }
     apply::apply_actions(ctx, &mut state, &actions.home)?;
     let synced_head = git.head()?;
