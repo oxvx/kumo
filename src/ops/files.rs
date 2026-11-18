@@ -165,20 +165,20 @@ pub fn list_files(ctx: &Ctx, extra: &[HomePath]) -> Result<Vec<FileRow>> {
             },
         })
         .collect();
-    let mut seen: HashSet<String> = entries.values().map(|entry| folded(&entry.path)).collect();
+    let mut seen: HashSet<String> = entries.values().map(|entry| entry.path.folded()).collect();
     let catalog = CATALOG.iter().map(|(_, path)| {
         let path = path.parse::<HomePath>().expect("a catalog path is valid");
         (path, true)
     });
     for (path, offered) in catalog.chain(extra.iter().map(|path| (path.clone(), false))) {
-        if seen.contains(&folded(&path)) {
+        if seen.contains(&path.folded()) {
             continue;
         }
         let state = file_state(&path, home, data_repo, &tracked);
         if offered && state == FileState::Missing {
             continue;
         }
-        seen.insert(folded(&path));
+        seen.insert(path.folded());
         rows.push(FileRow {
             group: catalog_group(&path),
             path,
@@ -187,11 +187,6 @@ pub fn list_files(ctx: &Ctx, extra: &[HomePath]) -> Result<Vec<FileRow>> {
     }
     rows.sort_by(|a, b| (a.group, &a.path).cmp(&(b.group, &b.path)));
     Ok(rows)
-}
-
-/// `path` without ASCII case.
-fn folded(path: &HomePath) -> String {
-    path.as_str().to_ascii_lowercase()
 }
 
 /// What `path`, not tracked at that path, is now.
@@ -285,7 +280,7 @@ fn read_new_files(
         let path = &new_file.path;
         let file = read_home_file(path, home, data_repo)?;
         let same = |other: &HomePath, other_file: Option<FileId>| {
-            other.as_str().eq_ignore_ascii_case(path.as_str()) || other_file == Some(file.file_id)
+            other.folded() == path.folded() || other_file == Some(file.file_id)
         };
         if staying
             .iter()
@@ -435,7 +430,7 @@ mod tests {
         let mut seen = HashSet::new();
         for (_, path) in CATALOG {
             let path: HomePath = path.parse().unwrap();
-            assert!(seen.insert(folded(&path)), "{path} twice");
+            assert!(seen.insert(path.folded()), "{path} twice");
         }
     }
 }

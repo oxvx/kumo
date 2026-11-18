@@ -143,7 +143,7 @@ impl FileList {
     pub(crate) fn position(&self, path: &HomePath) -> Option<usize> {
         self.items
             .iter()
-            .position(|item| item.row.path.as_str().eq_ignore_ascii_case(path.as_str()))
+            .position(|item| item.row.path.folded() == path.folded())
     }
 
     /// Every line, with a heading above the first file of each group, and the custom path line

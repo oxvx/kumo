@@ -43,6 +43,12 @@ impl HomePath {
     pub fn expand(&self, home: &Path) -> PathBuf {
         home.join(self.relative_to_home())
     }
+
+    /// The path with ASCII letters lowercased, for comparing paths without ASCII case. Other
+    /// letters keep their case.
+    pub(crate) fn folded(&self) -> String {
+        self.0.to_ascii_lowercase()
+    }
 }
 
 impl FromStr for HomePath {
@@ -566,6 +572,14 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn folded_lowercases_only_ascii_letters() {
+        let folded = |p: &str| p.parse::<HomePath>().unwrap().folded();
+        assert_eq!(folded("~/.Config/Git/CONFIG"), "~/.config/git/config");
+        assert_eq!(folded("~/.config"), "~/.config");
+        assert_eq!(folded("~/Ä/É"), "~/Ä/É");
     }
 
     #[test]

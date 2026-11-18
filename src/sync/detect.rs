@@ -184,7 +184,7 @@ pub(crate) fn check_duplicates<'a>(
     let mut paths = HashSet::new();
     let mut files = Vec::new();
     for (entry, home_file) in entries {
-        let same_path = !paths.insert(entry.path.as_str().to_ascii_lowercase());
+        let same_path = !paths.insert(entry.path.folded());
         let file = home_file.map(|f| f.file_id);
         let same_file = file.is_some_and(|file| files.contains(&file));
         if same_path || same_file {
@@ -202,13 +202,10 @@ pub(crate) fn check_backup_paths<'a>(
     synced: impl IntoIterator<Item = &'a HomePath>,
     backups: impl IntoIterator<Item = &'a HomePath>,
 ) -> Result<()> {
-    let synced: HashSet<String> = synced
-        .into_iter()
-        .map(|path| path.as_str().to_ascii_lowercase())
-        .collect();
+    let synced: HashSet<String> = synced.into_iter().map(HomePath::folded).collect();
     match backups
         .into_iter()
-        .find(|backup| synced.contains(&backup.as_str().to_ascii_lowercase()))
+        .find(|backup| synced.contains(&backup.folded()))
     {
         Some(backup) => Err(Error::BackupTracked {
             path: backup.to_string(),
