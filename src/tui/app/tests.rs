@@ -196,7 +196,7 @@ fn marked_files_are_summed_up_warned_about_and_applied_in_one_job() {
     app.update(ch('e'));
     app.update(ch('j'));
     app.update(ch(' '));
-    assert!(!files_list(&app).items[2].marked, "a missing file");
+    assert!(!files_list(&app).items()[2].marked, "a missing file");
 
     assert!(app.update(key(KeyCode::Enter)).is_none());
     assert!(matches!(app.screen(), Screen::ConfirmFiles(_)));
@@ -218,7 +218,7 @@ fn marked_files_are_summed_up_warned_about_and_applied_in_one_job() {
     app.update(ch('n'));
     assert!(matches!(app.screen(), Screen::Files(_)));
     assert_eq!(app.take_notes(), [Note::entered(APPLY_QUESTION, "no")]);
-    assert!(files_list(&app).items[1].unencrypted, "the marks stay");
+    assert!(files_list(&app).items()[1].unencrypted, "the marks stay");
 
     app.update(key(KeyCode::Enter));
     assert_eq!(
@@ -260,7 +260,7 @@ fn a_cancelled_apply_goes_back_to_the_list() {
     app.update(ch('y'));
     app.take_notes();
     app.update(done(Outcome::Cancelled));
-    assert!(files_list(&app).items[0].marked);
+    assert!(files_list(&app).items()[0].marked);
     assert!(matches!(app.screen(), Screen::Files(_)));
     assert_eq!(app.take_notes(), [Note::Info(report::CANCELLED.to_owned())]);
 }
@@ -271,14 +271,14 @@ fn a_typed_path_is_looked_up_then_marked() {
     app.update(ch('G'));
     assert!(files_list(&app).on_add_path());
     app.update(key(KeyCode::Enter));
-    assert!(files_list(&app).path_field.is_some());
+    assert!(files_list(&app).path_field().is_some());
     typed(&mut app, ".kumo/x");
     assert!(app.update(key(KeyCode::Enter)).is_none());
     let notes = app.take_notes();
     assert_eq!(notes[0], Note::Heading("Files"));
     assert!(matches!(notes[1], Note::Failed(_)), "{notes:?}");
     assert!(
-        files_list(&app).path_field.is_some(),
+        files_list(&app).path_field().is_some(),
         "a refused path keeps asking"
     );
 
@@ -298,8 +298,8 @@ fn a_typed_path_is_looked_up_then_marked() {
     assert_eq!(app.working(), Some("Reading your files…"));
     app.update(done(Outcome::Files(rows)));
     let list = files_list(&app);
-    assert_eq!(list.cursor, 3);
-    assert!(list.items[3].adding());
+    assert_eq!(list.cursor(), 3);
+    assert!(list.items()[3].adding());
     assert_eq!(
         app.take_notes(),
         [
@@ -316,7 +316,7 @@ fn a_typed_path_is_looked_up_then_marked() {
     app.take_notes();
     typed(&mut app, ".zshrc");
     assert!(app.update(key(KeyCode::Enter)).is_none(), "already listed");
-    assert_eq!(files_list(&app).cursor, 0);
+    assert_eq!(files_list(&app).cursor(), 0);
     assert_eq!(
         app.take_notes()[1],
         Note::Info("~/.zshrc is already tracked.".to_owned())
@@ -333,7 +333,7 @@ fn a_typed_path_that_does_not_exist_is_not_kept() {
     let mut rows = file_rows();
     rows.push(file_row(".nope", Group::Other, FileState::Missing));
     app.update(done(Outcome::Files(rows)));
-    assert_eq!(files_list(&app).typed_paths, Vec::<HomePath>::new());
+    assert_eq!(files_list(&app).typed_paths(), Vec::<HomePath>::new());
     assert_eq!(
         app.take_notes().last(),
         Some(&Note::Failed("~/.nope does not exist.".to_owned()))
@@ -368,8 +368,8 @@ fn a_failed_lookup_keeps_the_list_and_drops_the_path() {
     ));
     app.update(done(Outcome::Failed(Error::NotADataRepo)));
     let list = files_list(&app);
-    assert_eq!(list.typed_paths, Vec::<HomePath>::new());
-    assert_eq!(list.items.len(), 3);
+    assert_eq!(list.typed_paths(), Vec::<HomePath>::new());
+    assert_eq!(list.items().len(), 3);
     assert!(matches!(app.take_notes().last(), Some(Note::Failed(_))));
 }
 
@@ -409,7 +409,7 @@ fn typed_paths_that_cannot_be_added_say_why() {
             app.take_notes().last(),
             Some(&Note::Failed(message.to_owned()))
         );
-        assert_eq!(files_list(&app).typed_paths, Vec::<HomePath>::new());
+        assert_eq!(files_list(&app).typed_paths(), Vec::<HomePath>::new());
     }
 }
 
@@ -419,7 +419,7 @@ fn esc_closes_the_path_field_then_leaves_the_list() {
     app.update(ch('G'));
     app.update(key(KeyCode::Enter));
     app.update(key(KeyCode::Esc));
-    assert!(files_list(&app).path_field.is_none());
+    assert!(files_list(&app).path_field().is_none());
     app.update(key(KeyCode::Esc));
     assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
     assert_eq!(app.take_notes(), []);
@@ -451,7 +451,7 @@ fn a_failed_apply_reads_the_list_again_and_keeps_the_marks() {
     assert!(matches!(app.take_notes()[0], Note::Failed(_)));
     assert_eq!(app.working(), Some("Reading your files…"));
     app.update(done(Outcome::Files(file_rows())));
-    assert!(files_list(&app).items[0].untracking());
+    assert!(files_list(&app).items()[0].untracking());
 }
 
 #[test]
@@ -481,7 +481,7 @@ fn cancelling_the_passphrase_while_applying_goes_back_to_the_list() {
         Some(Effect::Answer(Answer::Passphrase(None)))
     ));
     app.update(done(Outcome::Cancelled));
-    assert!(files_list(&app).items[1].adding());
+    assert!(files_list(&app).items()[1].adding());
 }
 
 #[test]

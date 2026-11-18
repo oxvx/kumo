@@ -49,7 +49,7 @@ pub(super) fn page(
     let lines = list.lines();
     let (first, cursor) = list.cursor_lines(&lines);
     let longest = list
-        .items
+        .items()
         .iter()
         .map(|item| Span::raw(item.row.path.as_str()).width())
         .max()
@@ -58,7 +58,7 @@ pub(super) fn page(
     for (at, line) in lines
         .iter()
         .enumerate()
-        .skip(window(list.top, first, cursor, visible))
+        .skip(window(list.top(), first, cursor, visible))
         .take(visible)
     {
         let pointer = if at == cursor { " › " } else { "   " };
@@ -66,9 +66,9 @@ pub(super) fn page(
             ListLine::Group(group) => {
                 page.row(Line::styled(format!("  {}", label(*group)), theme.title));
             }
-            ListLine::Item(at) => page.row(item_line(&list.items[*at], pointer, column, theme)),
+            ListLine::Item(at) => page.row(item_line(&list.items()[*at], pointer, column, theme)),
             ListLine::Gap => page.row(Line::default()),
-            ListLine::AddPath => match &list.path_field {
+            ListLine::AddPath => match list.path_field() {
                 Some(input) => page.text_field("Path", input, true, theme),
                 None => page.row(Line::from(vec![
                     Span::styled(pointer, theme.bullet),
@@ -85,10 +85,10 @@ pub(super) fn page(
 
 /// The keys that do something with the cursor where it is.
 fn keys(list: &FileList) -> &'static [Key] {
-    if list.path_field.is_some() {
+    if list.path_field().is_some() {
         return PATH_FIELD_KEYS;
     }
-    let Some(item) = list.items.get(list.cursor) else {
+    let Some(item) = list.items().get(list.cursor()) else {
         return ADD_PATH_KEYS;
     };
     match (item.markable(), item.adding(), list.any_marked()) {

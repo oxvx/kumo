@@ -54,17 +54,15 @@ pub(crate) enum ListLine {
 
 #[derive(Debug)]
 pub(crate) struct FileList {
-    pub(crate) items: Vec<Item>,
+    items: Vec<Item>,
     /// An index of `items`, or `items.len()` for the add-path line.
-    pub(crate) cursor: usize,
+    cursor: usize,
     /// The field a path is being typed in.
-    pub(crate) path_field: Option<TextInput>,
+    path_field: Option<TextInput>,
     /// Paths typed in that the list shows too.
-    pub(crate) typed_paths: Vec<HomePath>,
-    /// Whether the "Files" heading is noted.
-    pub(crate) started: bool,
+    typed_paths: Vec<HomePath>,
     /// The first line shown when [`LIST_LINES`] lines show.
-    pub(crate) top: usize,
+    top: usize,
 }
 
 impl FileList {
@@ -74,9 +72,60 @@ impl FileList {
             cursor: 0,
             path_field: None,
             typed_paths: Vec::new(),
-            started: false,
             top: 0,
         }
+    }
+
+    pub(crate) fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    /// An index of [`FileList::items`], or its length for the add-path line.
+    pub(crate) fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// The first line shown when [`LIST_LINES`] lines show.
+    pub(crate) fn top(&self) -> usize {
+        self.top
+    }
+
+    /// The field a path is being typed in.
+    pub(crate) fn path_field(&self) -> Option<&TextInput> {
+        self.path_field.as_ref()
+    }
+
+    /// Paths typed in that the list shows too.
+    pub(crate) fn typed_paths(&self) -> &[HomePath] {
+        &self.typed_paths
+    }
+
+    /// Opens the path field with `~/` typed in.
+    pub(crate) fn open_path_field(&mut self) {
+        self.path_field = Some(TextInput::new("~/"));
+    }
+
+    /// Closes the path field, returning it.
+    pub(crate) fn take_path_field(&mut self) -> Option<TextInput> {
+        self.path_field.take()
+    }
+
+    /// Opens the path field again with `field`.
+    pub(crate) fn restore_path_field(&mut self, field: TextInput) {
+        self.path_field = Some(field);
+    }
+
+    pub(crate) fn add_typed_path(&mut self, path: HomePath) {
+        self.typed_paths.push(path);
+    }
+
+    pub(crate) fn forget_typed_path(&mut self, path: &HomePath) {
+        self.typed_paths.retain(|typed| typed != path);
+    }
+
+    /// Marks the item at `at`.
+    pub(crate) fn mark_at(&mut self, at: usize) {
+        self.items[at].marked = true;
     }
 
     /// The index in `lines` of the first line to show with the cursor, and of the cursor's line.
@@ -103,7 +152,8 @@ impl FileList {
         self.top = window(self.top, first, at, usize::from(LIST_LINES));
     }
 
-    /// Puts the cursor on the item at `at`.
+    /// Puts the cursor on the item at `at`, or on the add-path line when `at` is the number of
+    /// items.
     pub(crate) fn point_at(&mut self, at: usize) {
         self.cursor = at;
         self.scroll();
@@ -149,7 +199,7 @@ impl FileList {
     /// Every line, with a heading above the first file of each group, and the add-path line after
     /// an empty line.
     pub(crate) fn lines(&self) -> Vec<ListLine> {
-        let mut lines = Vec::with_capacity(self.items.len() + 9);
+        let mut lines = Vec::new();
         let mut group = None;
         for (at, item) in self.items.iter().enumerate() {
             if group != Some(item.row.group) {
@@ -167,19 +217,23 @@ impl FileList {
         self.cursor == self.items.len()
     }
 
-    /// Moves the cursor `down` lines or up, stopping at the first file and the add-path line.
-    pub(crate) fn move_by(&mut self, down: bool) {
-        self.cursor = if down {
-            (self.cursor + 1).min(self.items.len())
-        } else {
-            self.cursor.saturating_sub(1)
-        };
-        self.scroll();
+    /// Moves the cursor up a line, stopping at the first file.
+    pub(crate) fn move_up(&mut self) {
+        self.point_at(self.cursor.saturating_sub(1));
     }
 
-    pub(crate) fn move_to_end(&mut self, end: bool) {
-        self.cursor = if end { self.items.len() } else { 0 };
-        self.scroll();
+    /// Moves the cursor down a line, stopping at the add-path line.
+    pub(crate) fn move_down(&mut self) {
+        self.point_at((self.cursor + 1).min(self.items.len()));
+    }
+
+    pub(crate) fn move_to_first(&mut self) {
+        self.point_at(0);
+    }
+
+    /// Moves the cursor to the add-path line.
+    pub(crate) fn move_to_last(&mut self) {
+        self.point_at(self.items.len());
     }
 
     /// Marks or unmarks the file under the cursor when it can be marked.
@@ -284,26 +338,26 @@ mod tests {
         list.toggle_encryption();
         assert!(list.items[0].untracking());
         assert!(!list.items[0].unencrypted);
-        list.move_by(true);
+        list.move_down();
         list.toggle_mark();
         list.toggle_encryption();
-        list.move_by(true);
+        list.move_down();
         list.toggle_mark();
         assert!(!list.items[2].marked);
         let changes = list.changes();
         assert_eq!(changes.untrack.len(), 1);
         assert_eq!(changes.add[0].encryption, Encryption::None);
-        list.move_by(true);
-        list.move_by(true);
+        list.move_down();
+        list.move_down();
         assert!(list.on_add_path());
-        list.move_to_end(false);
+        list.move_to_first();
         assert_eq!(list.cursor, 0);
     }
 
     #[test]
     fn refreshing_keeps_marks_and_the_cursor_by_path() {
         let mut list = list();
-        list.move_by(true);
+        list.move_down();
         list.toggle_mark();
         list.toggle_encryption();
         let rows = vec![
@@ -342,11 +396,11 @@ mod tests {
     #[test]
     fn the_list_scrolls_only_when_the_cursor_would_leave_it() {
         let mut list = many(20);
-        list.move_to_end(true);
+        list.move_to_last();
         assert_eq!(list.top, 11);
-        list.move_by(false);
+        list.move_up();
         assert_eq!(list.top, 11, "the cursor moves, not the list");
-        list.move_to_end(false);
+        list.move_to_first();
         assert_eq!(list.top, 0, "the group heading shows with the first file");
     }
 }

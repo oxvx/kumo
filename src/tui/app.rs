@@ -230,6 +230,8 @@ pub(crate) struct App {
     quitting: bool,
     machine_suggestion: String,
     notes: Vec<Note>,
+    /// The "Files" heading is noted since Files was last chosen in the menu.
+    files_heading_noted: bool,
 }
 
 impl App {
@@ -242,6 +244,7 @@ impl App {
             quitting: false,
             machine_suggestion,
             notes: vec![Note::Banner],
+            files_heading_noted: false,
         }
     }
 
@@ -451,7 +454,7 @@ impl App {
                     }
                     Outcome::Failed(e) => {
                         if let Some(path) = &typed {
-                            list.typed_paths.retain(|typed| typed != path);
+                            list.forget_typed_path(path);
                         }
                         self.note_report(Report::from_error(&e));
                     }
@@ -472,7 +475,7 @@ impl App {
                 if self.quitting {
                     return (Screen::Files(list), None);
                 }
-                let job = Job::ListFiles(list.typed_paths.clone());
+                let job = Job::ListFiles(list.typed_paths().to_vec());
                 let effect = self.run(Task::ReadFiles { typed: None }, job);
                 (Screen::Files(list), Some(effect))
             }
@@ -521,7 +524,10 @@ impl App {
                 self.note(Note::Heading("Sync"));
                 self.begin(Task::Sync, Job::Sync)
             }
-            MenuItem::Files => self.begin(Task::OpenFiles, Job::ListFiles(Vec::new())),
+            MenuItem::Files => {
+                self.files_heading_noted = false;
+                self.begin(Task::OpenFiles, Job::ListFiles(Vec::new()))
+            }
             MenuItem::Quit => (Screen::Menu(chosen), Some(Effect::Quit)),
         }
     }
@@ -533,47 +539,45 @@ impl App {
         if self.task.is_some() {
             return (Screen::Files(list), None);
         }
-        if let Some(mut field) = list.path_field.take() {
+        if let Some(mut field) = list.take_path_field() {
             if key.code == KeyCode::Esc {
                 return (Screen::Files(list), None);
             }
             if field.handle(key) != Edit::Submit {
-                list.path_field = Some(field);
+                list.restore_path_field(field);
                 return (Screen::Files(list), None);
             }
-            self.start_files(&mut list);
+            self.note_files_heading();
             match field.text().parse::<HomePath>() {
                 Ok(path) => {
                     self.note(Note::entered("Path", path.to_string()));
                     if list.position(&path).is_some() {
                         self.show_typed_path(&mut list, &path);
                     } else {
-                        list.typed_paths.push(path.clone());
-                        let job = Job::ListFiles(list.typed_paths.clone());
+                        list.add_typed_path(path.clone());
+                        let job = Job::ListFiles(list.typed_paths().to_vec());
                         let effect = self.run(Task::ReadFiles { typed: Some(path) }, job);
                         return (Screen::Files(list), Some(effect));
                     }
                 }
                 Err(e) => {
                     self.note_report(Report::from_error(&e));
-                    list.path_field = Some(field);
+                    list.restore_path_field(field);
                 }
             }
             return (Screen::Files(list), None);
         }
         match key.code {
-            KeyCode::Up | KeyCode::Char('k') => list.move_by(false),
-            KeyCode::Down | KeyCode::Char('j') => list.move_by(true),
-            KeyCode::Home | KeyCode::Char('g') => list.move_to_end(false),
-            KeyCode::End | KeyCode::Char('G') => list.move_to_end(true),
-            KeyCode::Char(' ') | KeyCode::Enter if list.on_add_path() => {
-                list.path_field = Some(TextInput::new("~/"));
-            }
+            KeyCode::Up | KeyCode::Char('k') => list.move_up(),
+            KeyCode::Down | KeyCode::Char('j') => list.move_down(),
+            KeyCode::Home | KeyCode::Char('g') => list.move_to_first(),
+            KeyCode::End | KeyCode::Char('G') => list.move_to_last(),
+            KeyCode::Char(' ') | KeyCode::Enter if list.on_add_path() => list.open_path_field(),
             KeyCode::Char(' ') => list.toggle_mark(),
             KeyCode::Char('e') => list.toggle_encryption(),
             KeyCode::Enter if list.any_marked() => {
-                self.start_files(&mut list);
-                self.note_all(report::changes_notes(&list.items));
+                self.note_files_heading();
+                self.note_all(report::changes_notes(list.items()));
                 return (Screen::ConfirmFiles(list), None);
             }
             KeyCode::Esc => return (Screen::Menu(MenuItem::Files), None),
@@ -601,11 +605,11 @@ impl App {
         }
     }
 
-    /// Notes the "Files" heading the first time `list` notes anything.
-    fn start_files(&mut self, list: &mut FileList) {
-        if !list.started {
+    /// Notes the "Files" heading unless it is noted since Files was last chosen in the menu.
+    fn note_files_heading(&mut self) {
+        if !self.files_heading_noted {
             self.note(Note::Heading("Files"));
-            list.started = true;
+            self.files_heading_noted = true;
         }
     }
 
@@ -616,13 +620,13 @@ impl App {
             return;
         };
         list.point_at(at);
-        let item = &mut list.items[at];
+        let item = &list.items()[at];
         let note = report::typed_path_note(&item.row.path, &item.row.state);
         match item.row.state {
-            FileState::Addable { .. } => item.marked = true,
+            FileState::Addable { .. } => list.mark_at(at),
             FileState::Tracked { .. } => {}
             FileState::Missing | FileState::SameFileAs(_) | FileState::Refused(_) => {
-                list.typed_paths.retain(|typed| typed != path);
+                list.forget_typed_path(path);
             }
         }
         self.note(note);
