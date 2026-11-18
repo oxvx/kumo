@@ -50,8 +50,8 @@ impl Config {
     }
 }
 
-/// The name of this machine, written into every commit as `Machine: <name>`. Not empty, at most
-/// `MAX_MACHINE_NAME_CHARS` characters, no control characters and no whitespace at either end.
+/// The name of this machine, written into every commit as `Machine: <name>`. Not empty, at most 64
+/// characters, no control characters and no whitespace at either end.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct MachineName(String);

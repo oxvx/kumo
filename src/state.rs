@@ -19,8 +19,7 @@ use crate::{Error, Result};
 pub struct State {
     /// What each entry's home file had when it was last written or read.
     pub recorded: BTreeMap<EntryId, Recorded>,
-    /// The commit the state was last brought up to date with. The first run sets it; a sync that
-    /// applies without error moves it to `HEAD`, and so does a commit made on it.
+    /// The commit the recorded hashes and home files were last brought up to date with.
     pub base_commit: Option<CommitId>,
     /// When the last sync finished, in seconds since the Unix epoch.
     pub last_sync: Option<u64>,

@@ -26,7 +26,8 @@ use crate::{Error, Result};
 /// anything changes; cancelling any question changes nothing. A copy of a home file whose path is
 /// the path of a synced entry is refused before anything changes. Nothing is asked when already
 /// up to date. Confirmation is asked when there is anything to send, receive, forget or resolve,
-/// when the commits differ, or when there is no upstream.
+/// when the commits differ, or when there is no upstream. When every home file is applied without
+/// error, [`State::base_commit`] moves to `HEAD`.
 pub fn run_sync(
     ctx: &Ctx,
     session: &mut Session,
