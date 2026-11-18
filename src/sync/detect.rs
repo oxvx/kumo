@@ -75,27 +75,28 @@ pub(crate) struct Prediction {
     pub conflict_ids: Vec<EntryId>,
 }
 
-/// The entries a merge of `ours` and `theirs` gives, worked out entry by entry against their merge
-/// base, with an entry's two files taken together.
+/// The entries a merge of `head` and `upstream` gives, worked out entry by entry against their
+/// merge base, with an entry's two files taken together.
 pub(crate) fn predict_merge(
     merge_base_tree: &EntryTree,
-    ours: &EntryTree,
-    theirs: &EntryTree,
+    head: &EntryTree,
+    upstream: &EntryTree,
 ) -> Prediction {
     let ids: BTreeSet<EntryId> = merge_base_tree
         .keys()
-        .chain(ours.keys())
-        .chain(theirs.keys())
+        .chain(head.keys())
+        .chain(upstream.keys())
         .copied()
         .collect();
     let mut tree = EntryTree::new();
     let mut conflict_ids = Vec::new();
     for id in ids {
-        let (base, our, their) = (merge_base_tree.get(&id), ours.get(&id), theirs.get(&id));
-        let result = if our == their || base == their {
-            our
-        } else if base == our {
-            their
+        let (merge_base, at_head, at_upstream) =
+            (merge_base_tree.get(&id), head.get(&id), upstream.get(&id));
+        let result = if at_head == at_upstream || merge_base == at_upstream {
+            at_head
+        } else if merge_base == at_head {
+            at_upstream
         } else {
             conflict_ids.push(id);
             continue;
@@ -109,15 +110,15 @@ pub(crate) fn predict_merge(
 
 /// `prediction.tree` with, for each of its conflicts, the entry of the side `choices` keeps; nothing
 /// for a side without the entry. `None` when a conflict has no choice.
-pub(crate) fn resolve(
+pub(crate) fn expected_tree(
     prediction: &Prediction,
-    ours: &EntryTree,
-    theirs: &EntryTree,
+    head: &EntryTree,
+    upstream: &EntryTree,
     choices: &BTreeMap<EntryId, Choice>,
 ) -> Option<EntryTree> {
     let mut tree = prediction.tree.clone();
     for id in &prediction.conflict_ids {
-        let side = choices.get(id)?.pick(ours, theirs);
+        let side = choices.get(id)?.pick(head, upstream);
         if let Some(blobs) = side.get(id) {
             tree.insert(*id, blobs.clone());
         }
@@ -351,10 +352,11 @@ mod tests {
                 .map(|(n, entry_blobs)| (id(*n), (*entry_blobs).clone()))
                 .collect()
         };
-        // 1 unchanged, 2 changed by us, 3 changed by them, 4 added by them, 5 removed by us,
-        // 6 changed the same on both sides, 7 changed differently, 8 removed by them and
-        // changed by us, 9 entry changed by us and store by them, 10 removed by us and changed by
-        // them, 11 added differently on both sides, 12 removed on both sides, 13 removed by them.
+        // 1 unchanged, 2 changed at head, 3 changed at upstream, 4 added at upstream, 5 removed
+        // at head, 6 changed the same on both sides, 7 changed differently, 8 removed at upstream
+        // and changed at head, 9 entry changed at head and store at upstream, 10 removed at head
+        // and changed at upstream, 11 added differently on both sides, 12 removed on both sides,
+        // 13 removed at upstream.
         let merge_base = make_tree(&[
             (1, &one),
             (2, &one),
@@ -368,7 +370,7 @@ mod tests {
             (12, &one),
             (13, &one),
         ]);
-        let ours = make_tree(&[
+        let head = make_tree(&[
             (1, &one),
             (2, &two),
             (3, &one),
@@ -379,7 +381,7 @@ mod tests {
             (11, &one),
             (13, &one),
         ]);
-        let theirs = make_tree(&[
+        let upstream = make_tree(&[
             (1, &one),
             (2, &one),
             (3, &two),
@@ -391,7 +393,7 @@ mod tests {
             (10, &two),
             (11, &two),
         ]);
-        let prediction = predict_merge(&merge_base, &ours, &theirs);
+        let prediction = predict_merge(&merge_base, &head, &upstream);
         assert_eq!(
             prediction.tree,
             make_tree(&[(1, &one), (2, &two), (3, &two), (4, &three), (6, &two)])
@@ -403,10 +405,10 @@ mod tests {
     }
 
     #[test]
-    fn resolving_takes_the_chosen_side_of_each_conflict() {
+    fn the_expected_tree_takes_the_chosen_side_of_each_conflict() {
         let (one, two) = (blobs('a', 'b'), blobs('a', 'c'));
-        let ours: EntryTree = [(id(1), one.clone()), (id(2), one.clone())].into();
-        let theirs: EntryTree = [(id(1), two.clone()), (id(3), two.clone())].into();
+        let head: EntryTree = [(id(1), one.clone()), (id(2), one.clone())].into();
+        let upstream: EntryTree = [(id(1), two.clone()), (id(3), two.clone())].into();
         let prediction = Prediction {
             tree: [(id(4), one.clone())].into(),
             conflict_ids: vec![id(1), id(2), id(3)],
@@ -417,12 +419,12 @@ mod tests {
             (id(3), Choice::Mine),
         ]);
         assert_eq!(
-            resolve(&prediction, &ours, &theirs, &choices),
+            expected_tree(&prediction, &head, &upstream, &choices),
             Some([(id(1), two.clone()), (id(4), one.clone())].into())
         );
         let choices = BTreeMap::from([(id(1), Choice::Mine), (id(2), Choice::Mine)]);
-        assert_eq!(resolve(&prediction, &ours, &theirs, &choices), None);
-        assert_eq!(subtree(&ours, &[id(2), id(3)]), [(id(2), one)].into());
+        assert_eq!(expected_tree(&prediction, &head, &upstream, &choices), None);
+        assert_eq!(subtree(&head, &[id(2), id(3)]), [(id(2), one)].into());
     }
 
     fn entry(path: &str) -> Entry {

@@ -40,19 +40,19 @@ pub fn run_sync(
 
     let home = &ctx.env().home;
     let data_repo = &ctx.paths().data_repo;
-    let mut clean = Part::read(git, sides.clean_tree.clone(), home, data_repo)?;
-    detect::check_duplicates(clean.pairs())?;
+    let mut predicted = Part::read(git, sides.predicted_tree.clone(), home, data_repo)?;
+    detect::check_duplicates(predicted.pairs())?;
     let conflicting = |tree| detect::subtree(tree, &sides.conflict_ids);
-    let mut ours = Part::read(git, conflicting(&sides.head_tree), home, data_repo)?;
-    let mut theirs = Part::read(git, conflicting(&sides.upstream_tree), home, data_repo)?;
+    let mut at_head = Part::read(git, conflicting(&sides.head_tree), home, data_repo)?;
+    let mut at_upstream = Part::read(git, conflicting(&sides.upstream_tree), home, data_repo)?;
     let mut state = State::load(&ctx.paths().state)?;
-    if is_up_to_date(&sides, &state, &clean) {
+    if is_up_to_date(&sides, &state, &predicted) {
         save_last_sync(ctx, &mut state)?;
         return Ok(SyncOutcome::UpToDate);
     }
 
     let keys = match &sides.sealed_key {
-        Some(sealed_key) if !clean.entries.is_empty() || !sides.conflict_ids.is_empty() => {
+        Some(sealed_key) if !predicted.entries.is_empty() || !sides.conflict_ids.is_empty() => {
             let Some(keys) = session.unlock(sealed_key, prompts)? else {
                 return Ok(SyncOutcome::Cancelled);
             };
@@ -61,31 +61,31 @@ pub fn run_sync(
         _ => None,
     };
     if let Some(keys) = keys {
-        for part in [&mut clean, &mut ours, &mut theirs] {
+        for part in [&mut predicted, &mut at_head, &mut at_upstream] {
             part.decode(git, keys)?;
         }
     }
-    let mut actions = Actions::collect(&sides, &clean, &state);
-    for (id, kind) in questions(&sides, &clean, &ours, &theirs, &actions) {
+    let mut actions = Actions::collect(&sides, &predicted, &state);
+    for (id, kind) in questions(&sides, &predicted, &at_head, &at_upstream, &actions) {
         let conflict = match kind {
-            ConflictKind::Repository => repository_conflict(id, &ours, &theirs),
-            ConflictKind::Home => home_conflict(id, &clean),
+            ConflictKind::Repository => repository_conflict(id, &at_head, &at_upstream),
+            ConflictKind::Home => home_conflict(id, &predicted),
         };
         let Some(choice) = prompts.resolve(&conflict) else {
             return Ok(SyncOutcome::Cancelled);
         };
         match kind {
             ConflictKind::Repository => {
-                actions.resolve_repository(id, choice, &ours, &theirs, &state)?;
+                actions.keep_repository(id, choice, &at_head, &at_upstream, &state)?;
             }
-            ConflictKind::Home => actions.resolve_home(id, choice, &sides, &clean)?,
+            ConflictKind::Home => actions.keep_home(id, choice, &sides, &predicted)?,
         }
     }
     let kept = sides.conflict_ids.iter().filter_map(|id| {
-        let part = actions.choices.get(id)?.pick(&ours, &theirs);
+        let part = actions.choices.get(id)?.pick(&at_head, &at_upstream);
         Some((part.entries.get(id)?, part.home_file(*id)))
     });
-    let synced: Vec<_> = clean.pairs().chain(kept).collect();
+    let synced: Vec<_> = predicted.pairs().chain(kept).collect();
     detect::check_duplicates(synced.iter().copied())?;
     detect::check_backup_paths(
         synced.iter().map(|(entry, _)| &entry.path),
@@ -123,10 +123,10 @@ pub fn run_sync(
         ..
     } = actions;
     apply::apply_actions(ctx, &mut state, &to_forget, &to_record, &to_write)?;
-    let head = git.head()?;
-    state.base_commit.clone_from(&head);
+    let synced_head = git.head()?;
+    state.base_commit.clone_from(&synced_head);
     state.save(&ctx.paths().state)?;
-    if sides.upstream != head {
+    if sides.upstream != synced_head {
         git.push()?;
     }
     save_last_sync(ctx, &mut state)?;
@@ -145,8 +145,8 @@ struct Sides {
     head_tree: EntryTree,
     /// The entries at the upstream. The head's when there is no upstream.
     upstream_tree: EntryTree,
-    /// The entries after the merge, without `conflict_ids`.
-    clean_tree: EntryTree,
+    /// The entries the merge gives, without `conflict_ids`.
+    predicted_tree: EntryTree,
     /// Entries both sides changed differently.
     conflict_ids: Vec<EntryId>,
 }
@@ -163,9 +163,9 @@ impl Sides {
                 let merge_base = git
                     .merge_base(&head, upstream)?
                     .ok_or(Error::UnrelatedHistories)?;
-                let base_key = sealed_key_at(git, &merge_base)?;
+                let merge_base_key = sealed_key_at(git, &merge_base)?;
                 (
-                    merge_sealed_keys(base_key.as_ref(), head_key, upstream_key)?,
+                    merge_sealed_keys(merge_base_key.as_ref(), head_key, upstream_key)?,
                     detect::entry_tree(git, &merge_base)?,
                     detect::entry_tree(git, upstream)?,
                 )
@@ -186,7 +186,7 @@ impl Sides {
             merge_base_tree,
             head_tree,
             upstream_tree,
-            clean_tree: prediction.tree,
+            predicted_tree: prediction.tree,
             conflict_ids: prediction.conflict_ids,
         })
     }
@@ -238,20 +238,23 @@ impl Part {
 /// The conflicts to ask about, in the order of their paths.
 fn questions(
     sides: &Sides,
-    clean: &Part,
-    ours: &Part,
-    theirs: &Part,
+    predicted: &Part,
+    at_head: &Part,
+    at_upstream: &Part,
     actions: &Actions<'_>,
 ) -> Vec<(EntryId, ConflictKind)> {
     let repository = sides.conflict_ids.iter().map(|id| {
-        let entry = ours.entries.get(id).or_else(|| theirs.entries.get(id));
+        let entry = at_head
+            .entries
+            .get(id)
+            .or_else(|| at_upstream.entries.get(id));
         let path = &entry.expect("a conflict has a side").path;
         (path, *id, ConflictKind::Repository)
     });
     let home = actions
         .home_conflicts
         .iter()
-        .map(|id| (&clean.entries[id].path, *id, ConflictKind::Home));
+        .map(|id| (&predicted.entries[id].path, *id, ConflictKind::Home));
     let mut questions: Vec<_> = repository.chain(home).collect();
     questions.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
     questions
@@ -261,17 +264,17 @@ fn questions(
 }
 
 /// This machine's version, the home file or else the committed content, and the remote's.
-fn repository_conflict(id: EntryId, ours: &Part, theirs: &Part) -> Conflict {
-    let mine = ours.entries.get(&id).map(|entry| Version {
+fn repository_conflict(id: EntryId, at_head: &Part, at_upstream: &Part) -> Conflict {
+    let mine = at_head.entries.get(&id).map(|entry| Version {
         entry: entry.clone(),
-        bytes: ours
+        bytes: at_head
             .home_file(id)
-            .map_or_else(|| ours.content(id), |file| &file.bytes)
+            .map_or_else(|| at_head.content(id), |file| &file.bytes)
             .to_vec(),
     });
-    let theirs = theirs.entries.get(&id).map(|entry| Version {
+    let theirs = at_upstream.entries.get(&id).map(|entry| Version {
         entry: entry.clone(),
-        bytes: theirs.content(id).to_vec(),
+        bytes: at_upstream.content(id).to_vec(),
     });
     Conflict {
         kind: ConflictKind::Repository,
@@ -281,9 +284,9 @@ fn repository_conflict(id: EntryId, ours: &Part, theirs: &Part) -> Conflict {
 }
 
 /// The home file against the predicted content, both under the predicted entry.
-fn home_conflict(id: EntryId, clean: &Part) -> Conflict {
-    let entry = &clean.entries[&id];
-    let file = clean
+fn home_conflict(id: EntryId, predicted: &Part) -> Conflict {
+    let entry = &predicted.entries[&id];
+    let file = predicted
         .home_file(id)
         .expect("a home conflict has a home file");
     let version = |bytes: &[u8]| Version {
@@ -293,7 +296,7 @@ fn home_conflict(id: EntryId, clean: &Part) -> Conflict {
     Conflict {
         kind: ConflictKind::Home,
         mine: Some(version(&file.bytes)),
-        theirs: Some(version(clean.content(id))),
+        theirs: Some(version(predicted.content(id))),
     }
 }
 
@@ -324,12 +327,12 @@ struct Actions<'a> {
 }
 
 impl<'a> Actions<'a> {
-    /// Judges every entry of the predicted merge, which `clean` holds decoded.
-    fn collect(sides: &Sides, clean: &'a Part, state: &State) -> Self {
+    /// Judges every entry of the predicted merge, which `predicted` holds decoded.
+    fn collect(sides: &Sides, predicted: &'a Part, state: &State) -> Self {
         let mut actions = Self::default();
-        for (id, entry) in &clean.entries {
-            let content = clean.content(*id);
-            let local = clean.home_file(*id);
+        for (id, entry) in &predicted.entries {
+            let content = predicted.content(*id);
+            let local = predicted.home_file(*id);
             let predicted_hash = ContentHash::of(content);
             let local_hash = local.map(|file| ContentHash::of(&file.bytes));
             let recorded_hash = detect::recorded_hash(state, *id, entry);
@@ -345,7 +348,7 @@ impl<'a> Actions<'a> {
             }
         }
         for (id, recorded) in &state.recorded {
-            if !clean.entries.contains_key(id) && !sides.conflict_ids.contains(id) {
+            if !predicted.entries.contains_key(id) && !sides.conflict_ids.contains(id) {
                 actions.to_forget.push(*id);
                 actions.plan.forget.push(recorded.path.clone());
             }
@@ -357,16 +360,16 @@ impl<'a> Actions<'a> {
     /// removed it, else makes the home file that side's content, or sends the home file when
     /// keeping this machine's version. The home file is backed up when the remote's content
     /// replaces something not committed on this machine.
-    fn resolve_repository(
+    fn keep_repository(
         &mut self,
         id: EntryId,
         choice: Choice,
-        ours: &'a Part,
-        theirs: &'a Part,
+        at_head: &'a Part,
+        at_upstream: &'a Part,
         state: &State,
     ) -> Result<()> {
         self.choices.insert(id, choice);
-        let (kept, other) = choice.pick((ours, theirs), (theirs, ours));
+        let (kept, other) = choice.pick((at_head, at_upstream), (at_upstream, at_head));
         let Some(entry) = kept.entries.get(&id) else {
             let mut path = &other.entries[&id].path;
             if let Some(recorded) = state.recorded.get(&id) {
@@ -374,7 +377,7 @@ impl<'a> Actions<'a> {
                 self.plan.forget.push(recorded.path.clone());
                 path = &recorded.path;
             }
-            self.resolved(path, choice, true, None);
+            self.push_resolved(path, choice, true, None);
             return Ok(());
         };
         let content = kept.content(id);
@@ -386,30 +389,30 @@ impl<'a> Actions<'a> {
             }
             Some(file) if choice == Choice::Mine => self.send(id, entry, &file.bytes, false),
             Some(file) => {
-                let committed_here =
-                    ours.entries.contains_key(&id) && ours.content(id) == file.bytes;
-                backup = (!committed_here)
+                let committed_at_head =
+                    at_head.entries.contains_key(&id) && at_head.content(id) == file.bytes;
+                backup = (!committed_at_head)
                     .then(|| backup_path(&entry.path))
                     .transpose()?;
                 let local_hash = Some(ContentHash::of(&file.bytes));
                 self.write(id, entry, content, local_hash, backup.clone());
             }
         }
-        self.resolved(&entry.path, choice, false, backup);
+        self.push_resolved(&entry.path, choice, false, backup);
         Ok(())
     }
 
     /// Keeps `choice` of a predicted entry whose home file conflicts: sends the home file, or
     /// writes the predicted content after backing the home file up.
-    fn resolve_home(
+    fn keep_home(
         &mut self,
         id: EntryId,
         choice: Choice,
         sides: &Sides,
-        clean: &'a Part,
+        predicted: &'a Part,
     ) -> Result<()> {
-        let entry = &clean.entries[&id];
-        let file = clean
+        let entry = &predicted.entries[&id];
+        let file = predicted
             .home_file(id)
             .expect("a home conflict has a home file");
         let mut backup = None;
@@ -417,20 +420,20 @@ impl<'a> Actions<'a> {
             Choice::Mine => {
                 self.choices.insert(id, choice);
                 let blob = |tree: &EntryTree| tree.get(&id).map(|blobs| blobs.entry_blob.clone());
-                let with_entry = blob(&sides.head_tree) != blob(&sides.clean_tree);
+                let with_entry = blob(&sides.head_tree) != blob(&sides.predicted_tree);
                 self.send(id, entry, &file.bytes, with_entry);
             }
             Choice::Theirs => {
                 let local_hash = Some(ContentHash::of(&file.bytes));
                 backup = Some(backup_path(&entry.path)?);
-                self.write(id, entry, clean.content(id), local_hash, backup.clone());
+                self.write(id, entry, predicted.content(id), local_hash, backup.clone());
             }
         }
-        self.resolved(&entry.path, choice, false, backup);
+        self.push_resolved(&entry.path, choice, false, backup);
         Ok(())
     }
 
-    fn resolved(
+    fn push_resolved(
         &mut self,
         path: &HomePath,
         choice: Choice,
@@ -515,10 +518,19 @@ fn merge_upstream(
     if git.is_ancestor(upstream, &head_before_merge)? {
         return Ok(true);
     }
-    let ours = detect::entry_tree(git, &head_before_merge)?;
-    let prediction = detect::predict_merge(&sides.merge_base_tree, &ours, &sides.upstream_tree);
-    let expected = detect::resolve(&prediction, &ours, &sides.upstream_tree, choices)
-        .ok_or(Error::UnexpectedMerge)?;
+    let tree_before_merge = detect::entry_tree(git, &head_before_merge)?;
+    let prediction = detect::predict_merge(
+        &sides.merge_base_tree,
+        &tree_before_merge,
+        &sides.upstream_tree,
+    );
+    let expected = detect::expected_tree(
+        &prediction,
+        &tree_before_merge,
+        &sides.upstream_tree,
+        choices,
+    )
+    .ok_or(Error::UnexpectedMerge)?;
     let message = commit_message(&merge_subject(&git.branch()?), ctx.machine_name());
     if git.is_ancestor(&head_before_merge, upstream)? {
         if git.merge(upstream, &message)? == MergeOutcome::Conflicted {
@@ -529,7 +541,7 @@ fn merge_upstream(
         let session = MergeSession::start(ctx, upstream)?;
         for id in &prediction.conflict_ids {
             let (tree, commit) = choices[id].pick(
-                (&ours, &head_before_merge),
+                (&tree_before_merge, &head_before_merge),
                 (&sides.upstream_tree, upstream),
             );
             session.take(*id, tree.contains_key(id).then_some(commit))?;
@@ -562,31 +574,32 @@ fn save_last_sync(ctx: &Ctx, state: &mut State) -> Result<()> {
     state.save(&ctx.paths().state)
 }
 
-/// The sealed key a merge gives, from the keys at the merge base, here and at the upstream.
+/// The sealed key a merge gives, from the keys at the merge base, at `HEAD` and at the upstream.
 /// [`Error::SealedKeyConflict`] when both sides changed it differently.
 fn merge_sealed_keys(
-    base: Option<&SealedKey>,
-    ours: Option<SealedKey>,
-    theirs: Option<SealedKey>,
+    merge_base: Option<&SealedKey>,
+    head: Option<SealedKey>,
+    upstream: Option<SealedKey>,
 ) -> Result<Option<SealedKey>> {
-    if ours == theirs || base == theirs.as_ref() {
-        Ok(ours)
-    } else if base == ours.as_ref() {
-        Ok(theirs)
+    if head == upstream || merge_base == upstream.as_ref() {
+        Ok(head)
+    } else if merge_base == head.as_ref() {
+        Ok(upstream)
     } else {
         Err(Error::SealedKeyConflict)
     }
 }
 
 /// Whether `HEAD`, the upstream and the state's base are the same commit, and the state records,
-/// for exactly the entries of `clean`, the paths they have and the content their home files have.
-fn is_up_to_date(sides: &Sides, state: &State, clean: &Part) -> bool {
+/// for exactly the entries of `predicted`, the paths they have and the content their home files
+/// have.
+fn is_up_to_date(sides: &Sides, state: &State, predicted: &Part) -> bool {
     let head = Some(&sides.head_at_start);
     sides.upstream.as_ref() == head
         && state.base_commit.as_ref() == head
-        && state.recorded.keys().eq(clean.entries.keys())
-        && clean.entries.iter().all(|(id, entry)| {
-            let local = clean.home_file(*id).map(|f| ContentHash::of(&f.bytes));
+        && state.recorded.keys().eq(predicted.entries.keys())
+        && predicted.entries.iter().all(|(id, entry)| {
+            let local = predicted.home_file(*id).map(|f| ContentHash::of(&f.bytes));
             local.is_some() && local == detect::recorded_hash(state, *id, entry)
         })
 }
@@ -618,7 +631,7 @@ mod tests {
     #[test]
     fn sealed_keys_merge_three_ways() {
         let (a, b) = (Some(key()), Some(key()));
-        for (base, ours, theirs, expected) in [
+        for (merge_base, head, upstream, expected) in [
             (None, None, None, None),
             (None, a.clone(), None, a.clone()),
             (None, None, a.clone(), a.clone()),
@@ -629,13 +642,15 @@ mod tests {
             (a.clone(), b.clone(), a.clone(), b.clone()),
         ] {
             assert_eq!(
-                merge_sealed_keys(base.as_ref(), ours, theirs).unwrap(),
+                merge_sealed_keys(merge_base.as_ref(), head, upstream).unwrap(),
                 expected
             );
         }
-        for (base, ours, theirs) in [(None, a.clone(), b.clone()), (a.clone(), b.clone(), None)] {
+        for (merge_base, head, upstream) in
+            [(None, a.clone(), b.clone()), (a.clone(), b.clone(), None)]
+        {
             assert!(matches!(
-                merge_sealed_keys(base.as_ref(), ours, theirs),
+                merge_sealed_keys(merge_base.as_ref(), head, upstream),
                 Err(Error::SealedKeyConflict)
             ));
         }
