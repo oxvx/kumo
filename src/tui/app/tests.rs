@@ -295,7 +295,7 @@ fn a_typed_path_is_looked_up_then_marked() {
     assert!(app.update(ch('j')).is_none(), "keys wait for the lookup");
     let mut rows = file_rows();
     rows.push(file_row(".a", Group::Other, addable(&[])));
-    assert_eq!(app.working(), Some("Reading your files…"));
+    assert_eq!(app.running_label(), Some("Reading your files…"));
     app.update(done(Outcome::Files(rows)));
     let list = files_list(&app);
     assert_eq!(list.cursor(), 3);
@@ -449,7 +449,7 @@ fn a_failed_apply_reads_the_list_again_and_keeps_the_marks() {
     ));
     assert!(matches!(app.screen(), Screen::Files(_)));
     assert!(matches!(app.take_notes()[0], Note::Failed(_)));
-    assert_eq!(app.working(), Some("Reading your files…"));
+    assert_eq!(app.running_label(), Some("Reading your files…"));
     app.update(done(Outcome::Files(file_rows())));
     assert!(files_list(&app).items()[0].untracking());
 }
@@ -465,7 +465,7 @@ fn ctrl_c_while_applying_quits_when_the_apply_fails() {
         app.update(done(Outcome::Failed(Error::NotTracked))),
         Some(Effect::Quit)
     ));
-    assert_eq!(app.working(), None, "nothing is listed again");
+    assert_eq!(app.running_label(), None, "nothing is listed again");
 }
 
 #[test]

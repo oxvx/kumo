@@ -257,7 +257,7 @@ impl App {
     }
 
     /// The label of the worker's job while one runs.
-    pub(crate) fn working(&self) -> Option<&'static str> {
+    pub(crate) fn running_label(&self) -> Option<&'static str> {
         self.task.as_ref().map(Task::label)
     }
 

@@ -13,6 +13,9 @@ use crate::tui::wording::{APPLY_QUESTION, refusal_label};
 /// Cells before a path: the pointer and the mark.
 const LEAD: usize = 7;
 
+/// The path column takes at most one of this many equal parts of the cells after [`LEAD`].
+const PATH_COLUMN_PARTS: usize = 2;
+
 const PATH_FIELD_KEYS: &[Key] = &[("Enter", "add"), ("Esc", "cancel")];
 const ADD_PATH_KEYS: &[Key] = &[("↑/↓", "move"), ("Enter", "type a path"), ("Esc", "back")];
 const ADDING_KEYS: &[Key] = &[
@@ -33,17 +36,17 @@ const APPLY_KEYS: &[Key] = &[("↑/↓", "move"), ("Enter", "apply"), ("Esc", "b
 const MOVE_KEYS: &[Key] = &[("↑/↓", "move"), ("Esc", "back")];
 
 /// The lines of `list` around the cursor, `visible` rows of them, filled with empty rows, in
-/// `width` cells. `working` replaces the keys while a job runs.
+/// `width` cells. `running` replaces the keys while a job runs.
 pub(super) fn page(
     list: &FileList,
-    working: Option<&'static str>,
+    running: Option<&'static str>,
     visible: usize,
     width: usize,
     theme: &Theme,
 ) -> Page {
     let mut page = Page {
         keys: keys(list),
-        progress: working,
+        progress: running,
         ..Page::default()
     };
     let lines = list.lines();
@@ -54,7 +57,9 @@ pub(super) fn page(
         .map(|item| Span::raw(item.row.path.as_str()).width())
         .max()
         .unwrap_or(0);
-    let column = longest.min(width.saturating_sub(LEAD) / 2).max(1);
+    let column = longest
+        .min(width.saturating_sub(LEAD) / PATH_COLUMN_PARTS)
+        .max(1);
     for (at, line) in lines
         .iter()
         .enumerate()

@@ -8,7 +8,7 @@ pub(super) fn page(label: &'static str) -> Page {
     page
 }
 
-pub(super) fn stopped() -> Page {
+pub(super) fn stopped_page() -> Page {
     Page {
         keys: &[("r", "try again"), ("q", "quit")],
         ..Page::default()

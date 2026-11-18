@@ -91,14 +91,14 @@ pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme)
             let visible = usize::from(content.height.saturating_sub(1).min(LIST_LINES));
             files::page(
                 list,
-                app.working(),
+                app.running_label(),
                 visible,
                 usize::from(content.width),
                 theme,
             )
         }
         Screen::ConfirmFiles(_) => files::confirm_page(theme),
-        Screen::Stopped => busy::stopped(),
+        Screen::Stopped => busy::stopped_page(),
     };
     debug_assert!(
         page.rows.len() + usize::from(page.description.is_some()) <= page_rows(app.screen()),
