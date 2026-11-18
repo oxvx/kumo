@@ -2,13 +2,26 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::data::entry::{Encryption, EntryId};
+use crate::data::entry::{Encryption, Entry, EntryId};
+use crate::fs::home::HomePath;
 use crate::ops::files::{FileRow, FileState, Group};
-use crate::sync::RepoStatus;
 use crate::sync::safety::SecretWarning;
+use crate::sync::{Choice, Conflict, ConflictKind, RepoStatus, Resolved, SyncPlan, Version};
 use crate::tui::Event;
 use crate::tui::app::{App, Note};
 use crate::tui::worker::{Done, FromWorker, Outcome};
+
+pub(crate) fn key(code: KeyCode) -> Event {
+    Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+pub(crate) fn ch(c: char) -> Event {
+    key(KeyCode::Char(c))
+}
+
+pub(crate) fn ctrl(c: char) -> Event {
+    Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+}
 
 /// The id of the tracked `~/.zshrc` of [`file_rows`].
 pub(crate) fn tracked_id() -> EntryId {
@@ -67,11 +80,55 @@ pub(crate) fn on_menu(status: Option<RepoStatus>) -> App {
 /// An app on the Files list of `rows`, with no notes left.
 pub(crate) fn listing(rows: Vec<FileRow>) -> App {
     let mut app = on_menu(None);
-    app.update(Event::Key(KeyEvent::new(
-        KeyCode::Char('f'),
-        KeyModifiers::NONE,
-    )));
+    app.update(ch('f'));
     app.update(done(Outcome::Files(rows), None));
     assert_eq!(app.take_notes(), [Note::Banner]);
     app
+}
+
+/// A conflict at `~/.zshrc` whose versions hold `mine` and `theirs`; `None` is a removed side.
+pub(crate) fn conflict(kind: ConflictKind, mine: Option<&[u8]>, theirs: Option<&[u8]>) -> Conflict {
+    let version = |bytes: &[u8]| Version {
+        entry: Entry {
+            path: "~/.zshrc".parse().unwrap(),
+            permissions: "0600".parse().unwrap(),
+            encryption: Encryption::File,
+        },
+        bytes: bytes.to_vec(),
+    };
+    Conflict {
+        kind,
+        mine: mine.map(version),
+        theirs: theirs.map(version),
+    }
+}
+
+pub(crate) fn path(p: &str) -> HomePath {
+    p.parse().unwrap()
+}
+
+/// `rel` resolved with `choice`, removed or copied to `backup`.
+fn resolved(rel: &str, choice: Choice, removed: bool, backup: Option<&str>) -> Resolved {
+    Resolved {
+        path: path(rel),
+        choice,
+        removed,
+        backup: backup.map(path),
+    }
+}
+
+/// Resolves `~/.a` with this Mac's version, `~/.b` with the remote's after copying this Mac's
+/// file, and `~/.d` with the remote's, which removed it.
+pub(crate) fn resolving_plan() -> SyncPlan {
+    SyncPlan {
+        send: vec![path("~/.a")],
+        receive: vec![path("~/.b"), path("~/.c")],
+        forget: vec![path("~/.d"), path("~/.e")],
+        resolved: vec![
+            resolved("~/.a", Choice::Mine, false, None),
+            resolved("~/.b", Choice::Theirs, false, Some("~/.b.kumo-mine")),
+            resolved("~/.d", Choice::Theirs, true, None),
+        ],
+        ..Default::default()
+    }
 }

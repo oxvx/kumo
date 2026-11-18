@@ -279,6 +279,8 @@ mod tests {
 
     use super::*;
     use crate::env::Clock;
+    use crate::sync::ConflictKind;
+    use crate::tui::testing;
 
     /// Prompts on another thread, and this thread's ends of their channels.
     fn prompts() -> (ChannelPrompts, Receiver<Event>, Sender<Answer>) {
@@ -389,18 +391,7 @@ mod tests {
         drop(answers);
         assert!(prompts.passphrase(false).is_none());
         assert!(!prompts.confirm(&SyncPlan::default()));
-        let conflict = Conflict {
-            kind: crate::sync::ConflictKind::Home,
-            mine: None,
-            theirs: Some(crate::sync::Version {
-                entry: crate::data::entry::Entry {
-                    path: "~/.zshrc".parse().unwrap(),
-                    permissions: "0600".parse().unwrap(),
-                    encryption: crate::data::entry::Encryption::File,
-                },
-                bytes: b"secret".to_vec(),
-            }),
-        };
+        let conflict = testing::conflict(ConflictKind::Home, None, Some(b"secret"));
         assert!(prompts.resolve(&conflict).is_none());
         assert!(!format!("{conflict:?}").contains("secret"));
     }

@@ -1,23 +1,10 @@
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use secrecy::ExposeSecret;
 
 use super::*;
 use crate::data::entry::Encryption;
 use crate::ops::files::Group;
 use crate::sync::{ConflictKind, SyncOutcome};
-use crate::tui::testing::{self, addable, file_row, file_rows, listing, tracked_id};
-
-fn key(code: KeyCode) -> Event {
-    Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
-fn ch(c: char) -> Event {
-    key(KeyCode::Char(c))
-}
-
-fn ctrl(c: char) -> Event {
-    Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
-}
+use crate::tui::testing::{self, addable, ch, ctrl, file_row, file_rows, key, listing, tracked_id};
 
 fn typed(app: &mut App, text: &str) {
     for c in text.chars() {
@@ -623,7 +610,7 @@ fn a_plan_notes_its_resolved_entries_apart() {
             ahead: 0,
             behind: 0,
         }),
-        ..super::report::tests::resolving_plan()
+        ..testing::resolving_plan()
     };
     let mut app = asking(Question::Confirm(plan));
     assert_eq!(
@@ -765,19 +752,7 @@ fn a_second_ctrl_c_while_busy_quits_at_once() {
 
 /// A conflict at `~/.zshrc` whose versions are `mine` and `theirs`.
 fn conflict(kind: ConflictKind, mine: &[u8], theirs: &[u8]) -> Question {
-    let version = |bytes: &[u8]| crate::sync::Version {
-        entry: crate::data::entry::Entry {
-            path: "~/.zshrc".parse().unwrap(),
-            permissions: "0600".parse().unwrap(),
-            encryption: crate::data::entry::Encryption::File,
-        },
-        bytes: bytes.to_vec(),
-    };
-    Question::Resolve(crate::sync::Conflict {
-        kind,
-        mine: Some(version(mine)),
-        theirs: Some(version(theirs)),
-    })
+    Question::Resolve(testing::conflict(kind, Some(mine), Some(theirs)))
 }
 
 #[test]
@@ -811,22 +786,13 @@ fn a_conflict_is_noted_with_its_diff_then_asked() {
         Screen::Ask(Ask::Resolve { path }) if path.as_str() == "~/.zshrc"
     ));
 
-    let Question::Resolve(both) = conflict(ConflictKind::Repository, b"a\n", b"b\n") else {
-        unreachable!()
-    };
     let cases = [
         (
-            crate::sync::Conflict {
-                mine: None,
-                ..both.clone()
-            },
+            testing::conflict(ConflictKind::Repository, None, Some(b"b\n")),
             "~/.zshrc changed on the remote but is no longer synced on this Mac.",
         ),
         (
-            crate::sync::Conflict {
-                theirs: None,
-                ..both
-            },
+            testing::conflict(ConflictKind::Repository, Some(b"a\n"), None),
             "~/.zshrc changed on this Mac but is no longer synced on the remote.",
         ),
     ];

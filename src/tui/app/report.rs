@@ -225,9 +225,9 @@ pub(super) fn printable(text: &str) -> String {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use crate::sync::Choice;
+    use crate::tui::testing::{path, resolving_plan};
 
     fn git(command: &'static str, stderr: &str) -> Error {
         Error::Git {
@@ -283,41 +283,6 @@ pub(crate) mod tests {
         let report = Report::from_sync(&SyncOutcome::Synced(plan));
         assert_eq!(report.details, ["Sent ~/.a", "Received ~/.b"]);
         assert!(!report.failed);
-    }
-
-    fn path(p: &str) -> HomePath {
-        p.parse().unwrap()
-    }
-
-    /// `rel` resolved with `choice`, removed or copied to `backup`.
-    pub(crate) fn resolved(
-        rel: &str,
-        choice: Choice,
-        removed: bool,
-        backup: Option<&str>,
-    ) -> Resolved {
-        Resolved {
-            path: path(rel),
-            choice,
-            removed,
-            backup: backup.map(path),
-        }
-    }
-
-    /// Resolves `~/.a` with this Mac's version, `~/.b` with the remote's after copying this
-    /// Mac's file, and `~/.d` with the remote's, which removed it.
-    pub(crate) fn resolving_plan() -> SyncPlan {
-        SyncPlan {
-            send: vec![path("~/.a")],
-            receive: vec![path("~/.b"), path("~/.c")],
-            forget: vec![path("~/.d"), path("~/.e")],
-            resolved: vec![
-                resolved("~/.a", Choice::Mine, false, None),
-                resolved("~/.b", Choice::Theirs, false, Some("~/.b.kumo-mine")),
-                resolved("~/.d", Choice::Theirs, true, None),
-            ],
-            ..Default::default()
-        }
     }
 
     #[test]

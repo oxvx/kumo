@@ -2,15 +2,16 @@ use std::time::Duration;
 
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::KeyCode;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::*;
 use crate::data::entry::Encryption;
 use crate::ops::files::{FileState, Group, Refusal};
+use crate::sync::ConflictKind;
 use crate::tui::Event;
 use crate::tui::app::{DiffKind, DiffLine, MenuItem, Note};
-use crate::tui::testing::{addable, done, file_row, file_rows, listing, on_menu};
+use crate::tui::testing::{self, addable, done, file_row, file_rows, listing, on_menu};
 use crate::tui::theme;
 use crate::tui::worker::{FromWorker, Outcome, Question};
 
@@ -26,9 +27,9 @@ fn now() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(NOW)
 }
 
-/// `app`'s live area drawn on a test terminal of exactly its size.
-fn drawn(app: &App) -> Terminal<TestBackend> {
-    let mut terminal = Terminal::new(TestBackend::new(WIDTH, LIVE_ROWS)).unwrap();
+/// `app`'s live area drawn on a test terminal `rows` high.
+fn drawn_rows(app: &App, rows: u16) -> Terminal<TestBackend> {
+    let mut terminal = Terminal::new(TestBackend::new(WIDTH, rows)).unwrap();
     terminal
         .draw(|frame| draw(frame, app, now(), THEME))
         .unwrap();
@@ -61,7 +62,7 @@ fn text(buffer: &Buffer) -> Vec<String> {
 }
 
 fn rendered(app: &App) -> Vec<String> {
-    text(drawn(app).backend().buffer())
+    text(drawn_rows(app, LIVE_ROWS).backend().buffer())
 }
 
 fn shows(lines: &[String], text: &str) -> bool {
@@ -78,15 +79,15 @@ fn status(last_sync: Option<u64>, unpushed: Option<u32>) -> RepoStatus {
 }
 
 fn press(app: &mut App, code: KeyCode) {
-    app.update(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    app.update(testing::key(code));
 }
 
-/// The column where `part` starts in `line`.
-fn column(line: &str, part: &str) -> u16 {
+/// The cell where `part` starts in `line`, a row of [`text`].
+fn cell_x(line: &str, part: &str) -> u16 {
     let at = line
         .find(part)
         .unwrap_or_else(|| panic!("{part} in {line}"));
-    u16::try_from(line[..at].chars().count()).unwrap()
+    u16::try_from(Span::raw(&line[..at]).width()).unwrap()
 }
 
 #[test]
@@ -114,10 +115,10 @@ fn the_menu_shows_the_selected_description_and_the_status_line() {
 
 #[test]
 fn the_menu_keys_and_status_line_are_colored() {
-    let terminal = drawn(&on_menu(Some(status(Some(NOW - 300), Some(2)))));
+    let terminal = drawn_rows(&on_menu(Some(status(Some(NOW - 300), Some(2)))), LIVE_ROWS);
     let buffer = terminal.backend().buffer();
     let lines = text(buffer);
-    let style = |line: usize, part| buffer[(column(&lines[line], part), cells(line))].style();
+    let style = |line: usize, part| buffer[(cell_x(&lines[line], part), cells(line))].style();
     assert_eq!(style(2, "Sync").bg, THEME.selected.bg);
     assert_ne!(style(2, "Files").bg, THEME.selected.bg);
     assert_eq!(style(5, "Enter").fg, THEME.key.fg);
@@ -158,7 +159,7 @@ fn a_long_input_is_shifted_to_keep_the_cursor_visible() {
         press(&mut app, KeyCode::Char('x'));
     }
     press(&mut app, KeyCode::Char('y'));
-    let mut terminal = drawn(&app);
+    let mut terminal = drawn_rows(&app, LIVE_ROWS);
     terminal
         .backend_mut()
         .assert_cursor_position((WIDTH - 1, 2));
@@ -176,7 +177,7 @@ fn a_wide_character_cut_by_the_shift_is_shifted_out_whole() {
     for _ in 0..40 {
         press(&mut app, KeyCode::Char('가'));
     }
-    let mut terminal = drawn(&app);
+    let mut terminal = drawn_rows(&app, LIVE_ROWS);
     terminal
         .backend_mut()
         .assert_cursor_position((WIDTH - 2, 2));
@@ -192,7 +193,7 @@ fn the_second_passphrase_is_typed_on_the_second_row() {
     for code in [KeyCode::Char('a'), KeyCode::Enter, KeyCode::Char('b')] {
         press(&mut app, code);
     }
-    let mut terminal = drawn(&app);
+    let mut terminal = drawn_rows(&app, LIVE_ROWS);
     terminal.backend_mut().assert_cursor_position((9, 3));
     let lines = text(terminal.backend().buffer());
     assert_eq!(lines[2..4], ["New passphrase › •", "Again › •"]);
@@ -297,22 +298,9 @@ fn a_diff_note_numbers_and_colors_whole_rows() {
 fn a_conflict_question_fits_the_live_area() {
     let mut app = on_menu(None);
     press(&mut app, KeyCode::Char('s'));
-    let entry = crate::data::entry::Entry {
-        path: "~/.zshrc".parse().unwrap(),
-        permissions: "0600".parse().unwrap(),
-        encryption: crate::data::entry::Encryption::File,
-    };
-    let version = crate::sync::Version {
-        entry,
-        bytes: b"a\n".to_vec(),
-    };
-    let conflict = crate::sync::Conflict {
-        kind: crate::sync::ConflictKind::Home,
-        mine: Some(version.clone()),
-        theirs: Some(version),
-    };
+    let conflict = testing::conflict(ConflictKind::Home, Some(b"a\n"), Some(b"a\n"));
     app.update(Event::Worker(FromWorker::Ask(Question::Resolve(conflict))));
-    let terminal = drawn(&app);
+    let terminal = drawn_rows(&app, LIVE_ROWS);
     let buffer = terminal.backend().buffer();
     let lines = text(buffer);
     assert_eq!(lines[2], "Keep which version of ~/.zshrc?");
@@ -321,7 +309,7 @@ fn a_conflict_question_fits_the_live_area() {
         "r copies this Mac's file to <file>.kumo-mine if it has unsynced edits."
     );
     assert_eq!(lines[5], "m this Mac · r the remote · Esc cancel");
-    let path = column(&lines[2], "~/.zshrc");
+    let path = cell_x(&lines[2], "~/.zshrc");
     assert_eq!(buffer[(path, 2)].style().fg, THEME.value.fg);
 }
 
@@ -353,7 +341,7 @@ fn notes_print_above_the_live_area() {
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(0, 1)].style().fg, THEME.bullet.fg);
     assert_eq!(
-        buffer[(column(&lines[2], "•"), 2)].style().fg,
+        buffer[(cell_x(&lines[2], "•"), 2)].style().fg,
         THEME.value.fg
     );
 }
@@ -405,28 +393,11 @@ fn ago_uses_the_largest_whole_unit() {
     assert_eq!(ago(Some(NOW + 10)), "just now");
 }
 
-/// The cell where `part` starts in `line`.
-fn cell_column(line: &str, part: &str) -> usize {
-    let at = line
-        .find(part)
-        .unwrap_or_else(|| panic!("{part} in {line}"));
-    Span::raw(&line[..at]).width()
-}
-
 fn tracked(id: &str, encryption: Encryption) -> FileState {
     FileState::Tracked {
         id: id.parse().unwrap(),
         encryption,
     }
-}
-
-/// `app`'s live area drawn on a test terminal `rows` high.
-fn drawn_rows(app: &App, rows: u16) -> Terminal<TestBackend> {
-    let mut terminal = Terminal::new(TestBackend::new(WIDTH, rows)).unwrap();
-    terminal
-        .draw(|frame| draw(frame, app, now(), THEME))
-        .unwrap();
-    terminal
 }
 
 #[test]
@@ -462,7 +433,7 @@ fn the_files_list_shows_groups_marks_and_what_applying_does() {
         "↑/↓ move · Space mark · e encryption · Enter apply · Esc back"
     );
 
-    let style = |line: usize, part| buffer[(column(&lines[line], part), cells(line))].style();
+    let style = |line: usize, part| buffer[(cell_x(&lines[line], part), cells(line))].style();
     assert_eq!(style(3, "− stop").fg, THEME.error.fg);
     assert_eq!(style(5, "+ add").fg, THEME.done.fg);
     assert_eq!(style(5, "not encrypted").fg, THEME.pending.fg);
@@ -582,8 +553,8 @@ fn a_long_path_is_cut_at_its_start_and_keeps_the_status_column() {
     let lines = text(drawn_rows(&list, FILES_LIVE_ROWS).backend().buffer());
     let row = lines.iter().find(|l| l.contains("name.conf")).unwrap();
     assert!(row.starts_with("   [ ] …"), "{row}");
-    assert_eq!(cell_column(row, "tracked"), 45);
-    assert_eq!(cell_column(&lines[3], "tracked"), 45);
+    assert_eq!(cell_x(row, "tracked"), 45);
+    assert_eq!(cell_x(&lines[3], "tracked"), 45);
 
     let rows = vec![
         file_row(
@@ -602,10 +573,7 @@ fn a_long_path_is_cut_at_its_start_and_keeps_the_status_column() {
             .backend()
             .buffer(),
     );
-    assert_eq!(
-        cell_column(&lines[3], "tracked"),
-        cell_column(&lines[5], "tracked")
-    );
+    assert_eq!(cell_x(&lines[3], "tracked"), cell_x(&lines[5], "tracked"));
     assert!(lines[5].ends_with("tracked  not encrypted"), "{lines:#?}");
 }
 
@@ -645,7 +613,7 @@ fn files_that_cannot_be_marked_are_dimmed_with_why() {
         lines[7].ends_with("can't be added: in ~/.kumo"),
         "{lines:#?}"
     );
-    let fg = |line: usize, part| buffer[(column(&lines[line], part), cells(line))].style().fg;
+    let fg = |line: usize, part| buffer[(cell_x(&lines[line], part), cells(line))].style().fg;
     assert_eq!(fg(5, "~/.a"), THEME.rule.fg);
     assert_eq!(fg(6, "too large"), THEME.rule.fg);
     assert_ne!(fg(3, "~/.zshrc"), THEME.rule.fg);
