@@ -1,4 +1,5 @@
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -8,15 +9,22 @@ use kumo::tui::Appearance;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq, Debug)]
 enum Cli {
     Version,
     Run,
 }
 
 /// An argument kumo does not accept.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq, Debug)]
 struct UnknownArg(String);
+
+/// Writes the argument escaped with `str::escape_debug`.
+impl fmt::Display for UnknownArg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unknown argument '{}'", self.0.escape_debug())
+    }
+}
 
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Cli, UnknownArg> {
     let unknown = |arg: OsString| UnknownArg(arg.to_string_lossy().into_owned());
@@ -72,8 +80,8 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Err(UnknownArg(arg)) => {
-            eprintln!("kumo: unknown argument '{arg}'");
+        Err(unknown) => {
+            eprintln!("kumo: {unknown}");
             ExitCode::from(2)
         }
     }
@@ -106,6 +114,14 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
         let arg = OsString::from_vec(vec![b'-', 0xff]);
         assert_eq!(parse([arg].into_iter()), unknown("-\u{fffd}"));
+    }
+
+    #[test]
+    fn unknown_arguments_are_shown_with_control_characters_escaped() {
+        assert_eq!(
+            UnknownArg("\u{1b}[2J".to_owned()).to_string(),
+            "unknown argument '\\u{1b}[2J'"
+        );
     }
 
     #[test]
