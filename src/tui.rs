@@ -8,6 +8,7 @@ mod input;
 mod testing;
 mod theme;
 mod view;
+mod wording;
 mod worker;
 
 use std::io::{self, IsTerminal};

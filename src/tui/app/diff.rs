@@ -4,7 +4,7 @@ use similar::{ChangeTag, TextDiff};
 
 use crate::sync::Choice;
 use crate::tui::app::report::printable;
-use crate::tui::app::{count, side};
+use crate::tui::wording::{choice_label, count};
 
 /// Unchanged lines shown around each change.
 const CONTEXT_LINES: usize = 3;
@@ -104,7 +104,7 @@ impl<'a> Shown<'a> {
 
 /// `1 byte`, `2 bytes`.
 fn bytes(len: usize) -> String {
-    count(u64::try_from(len).unwrap_or(u64::MAX), "byte")
+    count(len, "byte")
 }
 
 /// How `mine`, this machine's version, differs from `theirs`, the remote's; `None` is a version
@@ -112,7 +112,7 @@ fn bytes(len: usize) -> String {
 /// are text or forgotten, after a line naming the sides; otherwise one line for each version.
 pub(crate) fn lines(mine: Option<&[u8]>, theirs: Option<&[u8]>) -> Vec<DiffLine> {
     let (old, new) = (Shown::of(mine), Shown::of(theirs));
-    let (ours, remote) = (side(Choice::Mine), side(Choice::Theirs));
+    let (ours, remote) = (choice_label(Choice::Mine), choice_label(Choice::Theirs));
     let (Some(old_text), Some(new_text)) = (old.text(), new.text()) else {
         return vec![remark(old.describe(ours)), remark(new.describe(remote))];
     };

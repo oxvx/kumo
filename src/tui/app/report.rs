@@ -7,7 +7,7 @@ use crate::fs::home::HomePath;
 use crate::ops::files::Applied;
 use crate::sync::safety::SecretWarning;
 use crate::sync::{Resolved, SyncOutcome, SyncPlan};
-use crate::tui::app::{count, side};
+use crate::tui::wording::{choice_label, count};
 
 /// Stderr lines of ssh that mean it would have had to ask on the terminal.
 const SSH_REFUSALS: [&str; 2] = [
@@ -95,7 +95,7 @@ impl Report {
         let untracked: Vec<&HomePath> = applied.untracked.iter().collect();
         let named = |paths: &[&HomePath]| match paths {
             [path] => path.to_string(),
-            _ => count(u64::try_from(paths.len()).unwrap_or(u64::MAX), "file"),
+            _ => count(paths.len(), "file"),
         };
         let message = match (added.is_empty(), untracked.is_empty()) {
             (false, true) => format!("Added {}.", named(&added)),
@@ -168,7 +168,7 @@ pub(super) fn unresolved(plan: &SyncPlan) -> [Vec<&HomePath>; 3] {
 /// The confirmation's line for `resolved`, padded like the other lines of the plan.
 pub(super) fn planned(resolved: &Resolved) -> String {
     let Resolved { path, choice, .. } = resolved;
-    let side = side(*choice);
+    let side = choice_label(*choice);
     match resolved {
         Resolved { removed: true, .. } => format!("{:<8}{path}, as on {side}", "forget"),
         Resolved {
@@ -185,7 +185,7 @@ pub(super) fn planned(resolved: &Resolved) -> String {
 /// The report's line for `resolved`.
 fn kept(resolved: &Resolved) -> String {
     let Resolved { path, choice, .. } = resolved;
-    let side = side(*choice);
+    let side = choice_label(*choice);
     match resolved {
         Resolved { removed: true, .. } => format!("Forgot {path}, as on {side}"),
         Resolved {

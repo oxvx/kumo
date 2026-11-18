@@ -2,7 +2,7 @@ use secrecy::ExposeSecret;
 
 use super::*;
 use crate::data::entry::Encryption;
-use crate::ops::files::Group;
+use crate::ops::files::{Group, Refusal};
 use crate::sync::{ConflictKind, SyncOutcome};
 use crate::tui::testing::{self, addable, ch, ctrl, file_row, file_rows, key, listing, tracked_id};
 
@@ -544,10 +544,7 @@ fn esc_cancels_a_question() {
             app.update(key(code)),
             Some(Effect::Answer(Answer::Confirm(false)))
         ));
-        assert_eq!(
-            app.take_notes(),
-            [Note::entered("Sync these changes?", "no")]
-        );
+        assert_eq!(app.take_notes(), [Note::entered(SYNC_QUESTION, "no")]);
     }
 }
 
@@ -653,10 +650,7 @@ fn a_plan_is_noted_before_the_confirmation() {
         app.update(ch('y')),
         Some(Effect::Answer(Answer::Confirm(true)))
     ));
-    assert_eq!(
-        app.take_notes(),
-        [Note::entered("Sync these changes?", "yes")]
-    );
+    assert_eq!(app.take_notes(), [Note::entered(SYNC_QUESTION, "yes")]);
 }
 
 #[test]

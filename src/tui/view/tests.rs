@@ -606,11 +606,11 @@ fn files_that_cannot_be_marked_are_dimmed_with_why() {
     let lines = text(buffer);
     assert!(lines[5].ends_with("same file as ~/.zshrc"), "{lines:#?}");
     assert!(
-        lines[6].ends_with("can't be added: too large"),
+        lines[6].ends_with("cannot be added: too large"),
         "{lines:#?}"
     );
     assert!(
-        lines[7].ends_with("can't be added: in ~/.kumo"),
+        lines[7].ends_with("cannot be added: in ~/.kumo"),
         "{lines:#?}"
     );
     let fg = |line: usize, part| buffer[(cell_x(&lines[line], part), cells(line))].style().fg;

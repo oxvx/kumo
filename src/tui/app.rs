@@ -16,16 +16,16 @@ use crate::Error;
 use crate::config::MachineName;
 use crate::fs::home::HomePath;
 use crate::git::parse::redact_urls;
-use crate::ops::files::{FileState, Refusal};
+use crate::ops::files::FileState;
 use crate::sync::{Choice, RepoStatus, SyncOutcome, SyncPlan};
 use crate::tui::Event;
 use crate::tui::input::{Edit, SecretInput, TextInput};
+use crate::tui::wording::{
+    APPLY_QUESTION, SYNC_QUESTION, SYNCING, choice_label, count, masked, refusal_sentence,
+};
 use crate::tui::worker::{Answer, Done, FromWorker, Job, Outcome, Question};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// The question asked before applying the marked files.
-pub(crate) const APPLY_QUESTION: &str = "Apply these changes?";
 
 /// What the event loop does after an event.
 #[derive(Debug)]
@@ -93,7 +93,7 @@ impl Task {
             Self::Open => "Opening the data repository…",
             Self::FirstRun(_) => "Cloning the remote…",
             Self::NameMachine => "Saving the machine name…",
-            Self::Sync => "Syncing…",
+            Self::Sync => SYNCING,
             Self::ListFiles { .. } => "Reading your files…",
             Self::ApplyFiles(_) => "Applying the changes…",
         }
@@ -688,16 +688,7 @@ impl App {
             FileState::SameFileAs(other) => {
                 format!("{shown} is the same file as {other}, which is already tracked.")
             }
-            FileState::Unreadable(Refusal::NotAFile) => format!("{shown} is not a regular file."),
-            FileState::Unreadable(Refusal::TooLarge { limit }) => {
-                format!("{shown} is larger than {} MiB.", limit / (1024 * 1024))
-            }
-            FileState::Unreadable(Refusal::InDataRepository) => {
-                format!("{shown} points into ~/.kumo.")
-            }
-            FileState::Unreadable(Refusal::Other(message)) => {
-                format!("{shown} cannot be read: {message}.")
-            }
+            FileState::Unreadable(refusal) => refusal_sentence(&shown, refusal),
         };
         self.note(Note::Failed(refused));
         list.extra.retain(|extra| extra != path);
@@ -806,7 +797,7 @@ impl App {
         let declined = matches!(ask, Ask::Confirm) && key.code == KeyCode::Char('n');
         if key.code == KeyCode::Esc || declined {
             if matches!(ask, Ask::Confirm) {
-                self.note(Note::entered("Sync these changes?", "no"));
+                self.note(Note::entered(SYNC_QUESTION, "no"));
             }
             let answer = ask.cancel();
             return (Screen::Busy("Cancelling…"), Some(Effect::Answer(answer)));
@@ -858,9 +849,9 @@ impl App {
             }
             Ask::Confirm => match key.code {
                 KeyCode::Char('y') | KeyCode::Enter => {
-                    self.note(Note::entered("Sync these changes?", "yes"));
+                    self.note(Note::entered(SYNC_QUESTION, "yes"));
                     (
-                        Screen::Busy("Syncing…"),
+                        Screen::Busy(SYNCING),
                         Some(Effect::Answer(Answer::Confirm(true))),
                     )
                 }
@@ -872,34 +863,14 @@ impl App {
                     KeyCode::Char('r') => Choice::Theirs,
                     _ => return (Screen::Ask(Ask::Resolve { path }), None),
                 };
-                self.note(Note::entered("Keep", side(choice)));
+                self.note(Note::entered("Keep", choice_label(choice)));
                 (
-                    Screen::Busy("Syncing…"),
+                    Screen::Busy(SYNCING),
                     Some(Effect::Answer(Answer::Resolve(Some(choice)))),
                 )
             }
         }
     }
-}
-
-/// The side `choice` keeps: `this Mac` or `the remote`.
-pub(crate) fn side(choice: Choice) -> &'static str {
-    match choice {
-        Choice::Mine => "this Mac",
-        Choice::Theirs => "the remote",
-    }
-}
-
-/// `1 file`, `2 files`.
-pub(crate) fn count(n: impl Into<u64>, noun: &str) -> String {
-    match n.into() {
-        1 => format!("1 {noun}"),
-        n => format!("{n} {noun}s"),
-    }
-}
-
-pub(crate) fn masked(input: &SecretInput) -> String {
-    "•".repeat(input.chars())
 }
 
 /// `hostname` without a trailing `.local`, or an empty string when that is not a valid machine

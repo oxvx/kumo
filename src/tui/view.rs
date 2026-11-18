@@ -21,9 +21,10 @@ use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 pub(crate) use notes::print_notes;
 
 use crate::sync::RepoStatus;
-use crate::tui::app::{App, LIST_ROWS, Screen, VERSION, count};
+use crate::tui::app::{App, LIST_ROWS, Screen, VERSION};
 use crate::tui::input::TextInput;
 use crate::tui::theme::Theme;
+use crate::tui::wording::count;
 
 /// Rows a [`Page`] can show besides its rule: its rows and its description together.
 const PAGE_ROWS: u16 = 2;
@@ -253,10 +254,9 @@ fn status_line(status: Option<&RepoStatus>, now: SystemTime, theme: &Theme) -> L
     match status {
         None => parts.push(Span::styled("not set up", theme.text)),
         Some(status) => {
-            let tracked = u64::try_from(status.tracked).unwrap_or(u64::MAX);
             parts.extend([
                 Span::styled(status.machine_name.to_string(), theme.value),
-                Span::styled(count(tracked, "file"), theme.count),
+                Span::styled(count(status.tracked, "file"), theme.count),
                 Span::styled(
                     format!("last sync {}", ago(now, status.last_sync)),
                     theme.text,

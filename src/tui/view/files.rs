@@ -4,10 +4,11 @@ use ratatui::style::Style;
 use ratatui::text::{Line as TextLine, Span};
 
 use crate::data::entry::Encryption;
-use crate::ops::files::{FileState, Group, Refusal};
-use crate::tui::app::{APPLY_QUESTION, FileList, Item, Line, window};
+use crate::ops::files::{FileState, Group};
+use crate::tui::app::{FileList, Item, Line, window};
 use crate::tui::theme::Theme;
 use crate::tui::view::{Key, Page};
+use crate::tui::wording::{APPLY_QUESTION, refusal_label};
 
 /// Cells before a path: the pointer and the mark.
 const LEAD: usize = 7;
@@ -161,15 +162,10 @@ fn item_line(
         (FileState::Addable { .. }, false) => {}
         (FileState::Missing, _) => spans.push(Span::raw("not found")),
         (FileState::SameFileAs(other), _) => spans.push(Span::raw(format!("same file as {other}"))),
-        (FileState::Unreadable(refusal), _) => {
-            let why = match refusal {
-                Refusal::NotAFile => "not a file",
-                Refusal::TooLarge { .. } => "too large",
-                Refusal::InDataRepository => "in ~/.kumo",
-                Refusal::Other(_) => "unreadable",
-            };
-            spans.push(Span::raw(format!("can't be added: {why}")));
-        }
+        (FileState::Unreadable(refusal), _) => spans.push(Span::raw(format!(
+            "cannot be added: {}",
+            refusal_label(refusal)
+        ))),
     }
     let style = if item.markable() {
         Style::new()

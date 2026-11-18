@@ -1,8 +1,9 @@
 use ratatui::text::{Line, Span};
 
-use crate::tui::app::{Ask, masked};
+use crate::tui::app::Ask;
 use crate::tui::theme::Theme;
 use crate::tui::view::Page;
+use crate::tui::wording::{SYNC_QUESTION, masked};
 
 pub(super) fn page(ask: &Ask, theme: &Theme) -> Page {
     let mut page = Page {
@@ -22,7 +23,7 @@ pub(super) fn page(ask: &Ask, theme: &Theme) -> Page {
             }
         }
         Ask::Confirm => {
-            page.row(Line::styled("Sync these changes? (y/n)", theme.title));
+            page.row(Line::styled(format!("{SYNC_QUESTION} (y/n)"), theme.title));
             page.keys = &[("y/Enter", "sync"), ("n/Esc", "cancel")];
         }
         Ask::Resolve { path } => {
