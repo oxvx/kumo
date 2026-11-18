@@ -66,40 +66,27 @@ pub fn run_sync(
         }
     }
     let mut actions = Actions::collect(&sides, &predicted, &state);
-    for (id, kind) in questions(&sides, &predicted, &at_head, &at_upstream, &actions) {
-        let conflict = match kind {
-            ConflictKind::Repository => repository_conflict(id, &at_head, &at_upstream),
-            ConflictKind::Home => home_conflict(id, &predicted),
-        };
-        let Some(choice) = prompts.choose(&conflict) else {
-            return Ok(SyncOutcome::Cancelled);
-        };
-        match kind {
-            ConflictKind::Repository => {
-                actions.keep_repository(id, choice, &at_head, &at_upstream, &state)?;
-            }
-            ConflictKind::Home => actions.keep_home(id, choice, &sides, &predicted)?,
-        }
-    }
-    let kept = sides.conflict_ids.iter().filter_map(|id| {
-        let part = actions.choices.get(id)?.pick(&at_head, &at_upstream);
-        Some((part.entries.get(id)?, part.home_file(*id)))
-    });
-    let synced: Vec<_> = predicted.pairs().chain(kept).collect();
-    detect::check_duplicates(synced.iter().copied())?;
-    detect::check_backup_paths(
-        synced.iter().map(|(entry, _)| &entry.path),
-        actions
-            .to_write
-            .iter()
-            .filter_map(|write| write.backup.as_ref()),
+    let answered = ask_conflicts(
+        &mut actions,
+        prompts,
+        &sides,
+        &predicted,
+        &at_head,
+        &at_upstream,
+        &state,
     )?;
-    for write in &actions.to_write {
-        check_write_target(&write.path, home, data_repo)?;
-        if let Some(backup) = &write.backup {
-            check_backup_target(backup, home, data_repo)?;
-        }
+    if !answered {
+        return Ok(SyncOutcome::Cancelled);
     }
+    check_targets(
+        &actions,
+        &sides,
+        &predicted,
+        &at_head,
+        &at_upstream,
+        home,
+        data_repo,
+    )?;
     if let Some(upstream) = &sides.upstream {
         actions.plan.divergence = Some(git.divergence(upstream)?);
     }
@@ -131,6 +118,69 @@ pub fn run_sync(
     }
     save_last_sync(ctx, &mut state)?;
     Ok(SyncOutcome::Synced(plan))
+}
+
+/// Asks which version to keep of every conflict, in the order of their paths, and records each
+/// choice in `actions`; false when a question is cancelled. Every entry of the parts must be
+/// decoded.
+fn ask_conflicts<'a>(
+    actions: &mut Actions<'a>,
+    prompts: &mut dyn Prompts,
+    sides: &Sides,
+    predicted: &'a Part,
+    at_head: &'a Part,
+    at_upstream: &'a Part,
+    state: &State,
+) -> Result<bool> {
+    for (id, kind) in questions(sides, predicted, at_head, at_upstream, actions) {
+        let conflict = match kind {
+            ConflictKind::Repository => repository_conflict(id, at_head, at_upstream),
+            ConflictKind::Home => home_conflict(id, predicted),
+        };
+        let Some(choice) = prompts.choose(&conflict) else {
+            return Ok(false);
+        };
+        match kind {
+            ConflictKind::Repository => {
+                actions.keep_repository(id, choice, at_head, at_upstream, state)?;
+            }
+            ConflictKind::Home => actions.keep_home(id, choice, sides, predicted)?,
+        }
+    }
+    Ok(true)
+}
+
+/// Refuses duplicate synced entries, backups at synced paths, and write or backup targets that
+/// may not be written. Every repository conflict must already have its choice in `actions`.
+fn check_targets(
+    actions: &Actions<'_>,
+    sides: &Sides,
+    predicted: &Part,
+    at_head: &Part,
+    at_upstream: &Part,
+    home: &Path,
+    data_repo: &Path,
+) -> Result<()> {
+    let kept = sides.conflict_ids.iter().filter_map(|id| {
+        let part = actions.choices.get(id)?.pick(at_head, at_upstream);
+        Some((part.entries.get(id)?, part.home_file(*id)))
+    });
+    let synced: Vec<_> = predicted.pairs().chain(kept).collect();
+    detect::check_duplicates(synced.iter().copied())?;
+    detect::check_backup_paths(
+        synced.iter().map(|(entry, _)| &entry.path),
+        actions
+            .to_write
+            .iter()
+            .filter_map(|write| write.backup.as_ref()),
+    )?;
+    for write in &actions.to_write {
+        check_write_target(&write.path, home, data_repo)?;
+        if let Some(backup) = &write.backup {
+            check_backup_target(backup, home, data_repo)?;
+        }
+    }
+    Ok(())
 }
 
 /// The data repository and its upstream after fetching, and the merge predicted from them.
