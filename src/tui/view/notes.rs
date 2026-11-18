@@ -147,7 +147,7 @@ pub(super) fn lines(note: &Note, theme: &Theme) -> Vec<Line<'static>> {
         Note::Failed(text) => indented(text, "  ✗ ", "    ", theme.error),
         Note::Detail(text) => indented(text, "    ", "    ", Style::new()),
         Note::Hint(text) => indented(text, "  ", "  ", theme.hint),
-        Note::Warning(text) => indented(text, "  ! ", "    ", theme.hint),
+        Note::Warning(text) => indented(text, "  ! ", "    ", theme.warning),
         Note::Info(text) => indented(text, "  ", "  ", Style::new()),
         Note::Diff(lines) => diff_lines(lines, theme),
     }

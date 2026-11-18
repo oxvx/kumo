@@ -29,8 +29,10 @@ pub(crate) struct Theme {
     pub(crate) key: Style,
     /// Ordinary text.
     pub(crate) text: Style,
-    /// Rules, separators and lines of the Files list that cannot be marked.
+    /// Rules and separators.
     pub(crate) rule: Style,
+    /// Lines of the Files list that cannot be marked.
+    pub(crate) dimmed: Style,
     /// Values the user gave or chose: paths, the machine name, typed answers.
     pub(crate) value: Style,
     /// The number of tracked files in the status line.
@@ -41,16 +43,20 @@ pub(crate) struct Theme {
     pub(crate) added: Style,
     /// The background of a removed line of a diff.
     pub(crate) removed: Style,
-    /// The line number and `+` of an added line.
+    /// The mark of an addition: the line number and `+` of an added line of a diff, and what
+    /// applying will do to a file marked to add.
     pub(crate) added_mark: Style,
-    /// The line number and `-` of a removed line.
+    /// The mark of a removal: the line number and `-` of a removed line of a diff, and what
+    /// applying will do to a file marked to stop tracking.
     pub(crate) removed_mark: Style,
-    /// Notes of finished work, and a file marked to add.
+    /// Notes of finished work.
     pub(crate) done: Style,
-    /// Notes of failures, and a file marked to stop tracking.
+    /// Notes of failures.
     pub(crate) error: Style,
-    /// Hints and warnings.
+    /// Hints.
     pub(crate) hint: Style,
+    /// Warnings.
+    pub(crate) warning: Style,
 }
 
 /// amber-300.
@@ -86,6 +92,7 @@ pub(crate) const DARK: Theme = Theme {
     key: Style::new().fg(ORANGE),
     text: Style::new().fg(GRAY),
     rule: Style::new().fg(DIM),
+    dimmed: Style::new().fg(DIM),
     value: Style::new().fg(LAVENDER),
     count: Style::new().fg(GOLD),
     pending: Style::new().fg(PINK),
@@ -96,6 +103,7 @@ pub(crate) const DARK: Theme = Theme {
     done: Style::new().fg(GREEN),
     error: Style::new().fg(RED),
     hint: Style::new().fg(GOLD),
+    warning: Style::new().fg(GOLD),
 };
 
 /// orange-500.
@@ -131,6 +139,7 @@ pub(crate) const LIGHT: Theme = Theme {
     key: Style::new().fg(LIGHT_ORANGE),
     text: Style::new().fg(LIGHT_GRAY),
     rule: Style::new().fg(LIGHT_DIM),
+    dimmed: Style::new().fg(LIGHT_DIM),
     value: Style::new().fg(LIGHT_LAVENDER),
     count: Style::new().fg(LIGHT_GOLD),
     pending: Style::new().fg(LIGHT_PINK),
@@ -141,6 +150,7 @@ pub(crate) const LIGHT: Theme = Theme {
     done: Style::new().fg(LIGHT_GREEN),
     error: Style::new().fg(LIGHT_RED),
     hint: Style::new().fg(LIGHT_GOLD),
+    warning: Style::new().fg(LIGHT_GOLD),
 };
 
 #[cfg(test)]

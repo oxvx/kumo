@@ -434,12 +434,12 @@ fn the_files_list_shows_groups_marks_and_what_applying_does() {
     );
 
     let style = |line: usize, part| buffer[(cell_x(&lines[line], part), cells(line))].style();
-    assert_eq!(style(3, "− stop").fg, THEME.error.fg);
-    assert_eq!(style(5, "+ add").fg, THEME.done.fg);
+    assert_eq!(style(3, "− stop").fg, THEME.removed_mark.fg);
+    assert_eq!(style(5, "+ add").fg, THEME.added_mark.fg);
     assert_eq!(style(5, "not encrypted").fg, THEME.pending.fg);
-    assert_eq!(style(5, "! secrets").fg, THEME.hint.fg);
+    assert_eq!(style(5, "! secrets").fg, THEME.warning.fg);
     assert_eq!(lines[6], "  Other");
-    assert_eq!(style(7, "~/.nope").fg, THEME.rule.fg);
+    assert_eq!(style(7, "~/.nope").fg, THEME.dimmed.fg);
     assert_eq!(style(2, "Shell").add_modifier, THEME.title.add_modifier);
 }
 
@@ -614,9 +614,9 @@ fn files_that_cannot_be_marked_are_dimmed_with_why() {
         "{lines:#?}"
     );
     let fg = |line: usize, part| buffer[(cell_x(&lines[line], part), cells(line))].style().fg;
-    assert_eq!(fg(5, "~/.a"), THEME.rule.fg);
-    assert_eq!(fg(6, "too large"), THEME.rule.fg);
-    assert_ne!(fg(3, "~/.zshrc"), THEME.rule.fg);
+    assert_eq!(fg(5, "~/.a"), THEME.dimmed.fg);
+    assert_eq!(fg(6, "too large"), THEME.dimmed.fg);
+    assert_ne!(fg(3, "~/.zshrc"), THEME.dimmed.fg);
 }
 
 #[test]
@@ -697,11 +697,11 @@ fn a_taller_live_area_scrolls_the_notes_up_and_a_shorter_one_keeps_its_top() {
 }
 
 #[test]
-fn a_warning_is_marked_in_the_hint_color() {
+fn a_warning_is_marked_in_the_warning_color() {
     let mut terminal = inline_terminal(WIDTH, 2);
     print_notes(&mut terminal, &[Note::Warning("careful".to_owned())], THEME).unwrap();
     let buffer = terminal.backend().buffer();
     let lines = text(buffer);
     assert_eq!(lines[0], "  ! careful");
-    assert_eq!(buffer[(2, 0)].style().fg, THEME.hint.fg);
+    assert_eq!(buffer[(2, 0)].style().fg, THEME.warning.fg);
 }

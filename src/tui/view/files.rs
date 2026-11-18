@@ -138,14 +138,14 @@ fn item_line(item: &Item, pointer: &'static str, column: usize, theme: &Theme) -
     ];
     match (&item.row.state, item.marked) {
         (FileState::Tracked { .. }, true) => {
-            spans.push(Span::styled("− stop tracking", theme.error));
+            spans.push(Span::styled("− stop tracking", theme.removed_mark));
         }
         (FileState::Addable { warning }, true) => {
-            spans.push(Span::styled("+ add", theme.done));
+            spans.push(Span::styled("+ add", theme.added_mark));
             if item.unencrypted {
                 spans.push(Span::styled("  not encrypted", theme.pending));
                 if !warning.is_empty() {
-                    spans.push(Span::styled("  ! secrets", theme.hint));
+                    spans.push(Span::styled("  ! secrets", theme.warning));
                 }
             }
         }
@@ -166,7 +166,7 @@ fn item_line(item: &Item, pointer: &'static str, column: usize, theme: &Theme) -
     let style = if item.markable() {
         Style::new()
     } else {
-        theme.rule
+        theme.dimmed
     };
     Line::from(spans).style(style)
 }
