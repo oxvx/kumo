@@ -235,10 +235,10 @@ fn marked_files_are_summed_up_warned_about_and_applied_in_one_job() {
 
     let applied = crate::ops::files::Applied {
         untracked: vec!["~/.zshrc".parse().unwrap()],
-        added: vec![(
-            "000000000002".parse().unwrap(),
-            "~/.gitconfig".parse().unwrap(),
-        )],
+        added: vec![crate::ops::files::AddedFile {
+            id: "000000000002".parse().unwrap(),
+            path: "~/.gitconfig".parse().unwrap(),
+        }],
     };
     app.update(done(Outcome::FilesApplied(applied)));
     assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));

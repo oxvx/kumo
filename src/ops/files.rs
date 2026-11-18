@@ -132,7 +132,14 @@ pub struct NewFile {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Applied {
     pub untracked: Vec<HomePath>,
-    pub added: Vec<(EntryId, HomePath)>,
+    pub added: Vec<AddedFile>,
+}
+
+/// A file that [`apply`] added: the id of its new entry and its path.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct AddedFile {
+    pub id: EntryId,
+    pub path: HomePath,
 }
 
 /// The group of the catalog file `path`, or [`Group::Other`].
@@ -246,13 +253,13 @@ pub fn apply(
     for id in &changes.untrack {
         untrack::remove(&mut repo_write, &mut state, *id)?;
     }
-    for ((id, entry, file), stored) in new.iter().zip(&stores) {
+    for (NewEntry { id, entry, file }, stored) in new.iter().zip(&stores) {
         repo_write.write_store_file(*id, stored)?;
         repo_write.write_entry_file(*id, entry)?;
         state.record(*id, &entry.path, ContentHash::of(&file.bytes));
     }
     let untracked_paths: Vec<&HomePath> = untracked.iter().collect();
-    let added_paths: Vec<&HomePath> = new.iter().map(|(_, entry, _)| &entry.path).collect();
+    let added_paths: Vec<&HomePath> = new.iter().map(|new_entry| &new_entry.entry.path).collect();
     repo_write.commit(&files_subject(&untracked_paths, &added_paths), &mut state)?;
     if let Some((key_id, keys)) = new_keys {
         session.remember_store_keys(key_id, keys);
@@ -261,7 +268,10 @@ pub fn apply(
         untracked,
         added: new
             .into_iter()
-            .map(|(id, entry, _)| (id, entry.path))
+            .map(|NewEntry { id, entry, .. }| AddedFile {
+                id,
+                path: entry.path,
+            })
             .collect(),
     }))
 }
@@ -305,7 +315,11 @@ fn read_new_files(
 }
 
 /// An entry to add: its new id, the entry and its home file.
-type NewEntry<'f> = (EntryId, Entry, &'f HomeFile);
+struct NewEntry<'f> {
+    id: EntryId,
+    entry: Entry,
+    file: &'f HomeFile,
+}
 
 /// The stores of the entries to add, and the data key made for them, which is kept in the
 /// session only once the commit is saved.
@@ -331,7 +345,7 @@ fn new_entries<'f>(
             permissions: file.permissions,
             encryption: new_file.encryption.clone(),
         };
-        new.push((id, entry, file));
+        new.push(NewEntry { id, entry, file });
     }
     Ok(new)
 }
@@ -383,7 +397,7 @@ fn encode_new(
 /// The stores of `new`, encoded with `keys`.
 fn encode_all(new: &[NewEntry<'_>], keys: &StoreKeys) -> Result<Vec<Vec<u8>>> {
     new.iter()
-        .map(|(id, entry, file)| encode_store(*id, entry, keys, &file.bytes))
+        .map(|NewEntry { id, entry, file }| encode_store(*id, entry, keys, &file.bytes))
         .collect()
 }
 

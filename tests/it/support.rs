@@ -315,7 +315,7 @@ pub fn add(
         }],
     };
     let applied = apply(ctx, session, prompts, &changes)?;
-    Ok(applied.map(|applied| applied.added[0].0))
+    Ok(applied.map(|applied| applied.added[0].id))
 }
 
 /// [`try_sync`] that must end with [`SyncOutcome::Synced`]; returns the plan.

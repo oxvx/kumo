@@ -100,7 +100,7 @@ impl Report {
 
     /// What applying the files did: one path is named, more are counted and listed.
     pub(crate) fn applied(applied: &Applied) -> Self {
-        let added: Vec<&HomePath> = applied.added.iter().map(|(_, path)| path).collect();
+        let added: Vec<&HomePath> = applied.added.iter().map(|added| &added.path).collect();
         let untracked: Vec<&HomePath> = applied.untracked.iter().collect();
         let named = |paths: &[&HomePath]| match paths {
             [path] => path.to_string(),
@@ -371,6 +371,7 @@ pub(super) fn printable(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ops::files::AddedFile;
     use crate::tui::testing::{path, resolving_plan};
 
     fn git(command: &'static str, stderr: &str) -> Error {
@@ -452,7 +453,10 @@ mod tests {
         let applied = |added: &[&str], untracked: &[&str]| {
             Report::applied(&Applied {
                 untracked: untracked.iter().map(|p| path(p)).collect(),
-                added: added.iter().map(|p| (id, path(p))).collect(),
+                added: added
+                    .iter()
+                    .map(|p| AddedFile { id, path: path(p) })
+                    .collect(),
             })
         };
         let one = applied(&["~/.a"], &[]);

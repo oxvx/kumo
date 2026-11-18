@@ -3,7 +3,7 @@ use std::os::unix::fs::symlink;
 use kumo::Error;
 use kumo::data::entry::{Encryption, EntryId};
 use kumo::ops::files::{
-    Applied, Changes, FileRow, FileState, Group, NewFile, Refusal, apply, list_files,
+    AddedFile, Applied, Changes, FileRow, FileState, Group, NewFile, Refusal, apply, list_files,
 };
 use kumo::state::State;
 use kumo::sync::{Ctx, Session, tracked_entries};
@@ -155,7 +155,7 @@ fn stopping_tracking_and_adding_make_one_commit() {
 
     let applied = apply_files(&w.a_ctx, &changes, [pass()]).unwrap().unwrap();
     assert_eq!(applied.untracked, [home_path(".zshrc")]);
-    let added: Vec<_> = applied.added.iter().map(|(_, path)| path.clone()).collect();
+    let added: Vec<_> = applied.added.iter().map(|file| file.path.clone()).collect();
     assert_eq!(added, [home_path(".a"), home_path(".b")]);
     assert_eq!(w.a.last_subject(), "Stop tracking ~/.zshrc, add 2 files");
     let head = w.a.git().head().unwrap().unwrap();
@@ -166,7 +166,7 @@ fn stopping_tracking_and_adding_make_one_commit() {
     );
     let mut committed = w.a.changed_paths(&before, &head);
     committed.sort();
-    let (a, b) = (applied.added[0].0, applied.added[1].0);
+    let (a, b) = (applied.added[0].id, applied.added[1].id);
     let mut expected = Vec::new();
     for id in [w.zshrc, a, b] {
         expected.push(format!("entries/{id}.toml"));
@@ -306,7 +306,7 @@ fn a_file_chosen_twice_is_refused_and_an_untracked_one_can_come_back() {
         add: vec![adding(".zshrc", Encryption::None)],
     };
     let applied = apply_files(&w.a_ctx, &again, [pass()]).unwrap().unwrap();
-    let (id, path) = &applied.added[0];
+    let AddedFile { id, path } = &applied.added[0];
     assert_ne!(*id, w.zshrc);
     assert_eq!(*path, home_path(".zshrc"));
     assert_eq!(w.a.last_subject(), "Stop tracking ~/.zshrc, add ~/.zshrc");
