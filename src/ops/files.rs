@@ -1,6 +1,6 @@
 //! The files kumo offers and tracks, and applying the user's choice of them in one commit.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 use crate::crypto::{ContentHash, KeyId, StoreKeys};
@@ -10,7 +10,6 @@ use crate::data::{ENTRIES_DIR, MANIFEST_FILE, entry_file, store_file};
 use crate::fs;
 use crate::fs::home::{FileId, HomeFile, HomePath, file_id_of, read_home_file};
 use crate::git::Git;
-use crate::ops::untrack;
 use crate::state::State;
 use crate::sync::commit::{RepoWrite, encode_store, files_subject};
 use crate::sync::safety::{self, SecretWarning};
@@ -235,7 +234,7 @@ pub fn apply(
     let data_repo = &ctx.paths().data_repo;
     let home = &ctx.env().home;
     let entries = load_entries(&data_repo.join(ENTRIES_DIR))?;
-    let untracked = untrack::paths(&entries, &changes.untrack)?;
+    let untracked = untracked_paths(&entries, &changes.untrack)?;
     let staying: Vec<&Entry> = entries
         .iter()
         .filter(|(id, _)| !changes.untrack.contains(id))
@@ -251,16 +250,17 @@ pub fn apply(
     };
 
     for id in &changes.untrack {
-        untrack::remove(&mut repo_write, &mut state, *id)?;
+        repo_write.remove_entry(*id)?;
+        state.recorded.remove(id);
     }
     for (NewEntry { id, entry, file }, stored) in new.iter().zip(&stores) {
         repo_write.write_store_file(*id, stored)?;
         repo_write.write_entry_file(*id, entry)?;
         state.record(*id, &entry.path, ContentHash::of(&file.bytes));
     }
-    let untracked_paths: Vec<&HomePath> = untracked.iter().collect();
-    let added_paths: Vec<&HomePath> = new.iter().map(|new_entry| &new_entry.entry.path).collect();
-    repo_write.commit(&files_subject(&untracked_paths, &added_paths), &mut state)?;
+    let untracked_refs: Vec<&HomePath> = untracked.iter().collect();
+    let added_refs: Vec<&HomePath> = new.iter().map(|new_entry| &new_entry.entry.path).collect();
+    repo_write.commit(&files_subject(&untracked_refs, &added_refs), &mut state)?;
     if let Some((key_id, keys)) = new_keys {
         session.remember_store_keys(key_id, keys);
     }
@@ -274,6 +274,26 @@ pub fn apply(
             })
             .collect(),
     }))
+}
+
+/// The paths of `ids` in `entries`, in the same order. [`Error::NotTracked`] when one is missing
+/// and [`Error::SelectedTwice`] when one is given twice.
+fn untracked_paths(entries: &BTreeMap<EntryId, Entry>, ids: &[EntryId]) -> Result<Vec<HomePath>> {
+    let mut seen = BTreeSet::new();
+    ids.iter()
+        .map(|id| {
+            let path = entries
+                .get(id)
+                .map(|entry| entry.path.clone())
+                .ok_or(Error::NotTracked)?;
+            if !seen.insert(*id) {
+                return Err(Error::SelectedTwice {
+                    path: path.to_string(),
+                });
+            }
+            Ok(path)
+        })
+        .collect()
 }
 
 /// Reads the home files of `add`. [`Error::AlreadyTracked`] for one that an entry in `staying`
