@@ -162,7 +162,7 @@ fn item_line(
         (FileState::Addable { .. }, false) => {}
         (FileState::Missing, _) => spans.push(Span::raw("not found")),
         (FileState::SameFileAs(other), _) => spans.push(Span::raw(format!("same file as {other}"))),
-        (FileState::Unreadable(refusal), _) => spans.push(Span::raw(format!(
+        (FileState::Refused(refusal), _) => spans.push(Span::raw(format!(
             "cannot be added: {}",
             refusal_label(refusal)
         ))),

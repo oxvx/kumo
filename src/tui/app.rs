@@ -605,7 +605,7 @@ impl App {
         match item.row.state {
             FileState::Addable { .. } => item.marked = true,
             FileState::Tracked { .. } => {}
-            FileState::Missing | FileState::SameFileAs(_) | FileState::Unreadable(_) => {
+            FileState::Missing | FileState::SameFileAs(_) | FileState::Refused(_) => {
                 list.extra.retain(|extra| extra != path);
             }
         }

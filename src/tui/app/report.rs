@@ -275,7 +275,7 @@ pub(super) fn typed_path_note(shown: &HomePath, state: &FileState) -> Note {
         FileState::SameFileAs(other) => Note::Failed(format!(
             "{shown} is the same file as {other}, which is already tracked."
         )),
-        FileState::Unreadable(refusal) => Note::Failed(refusal_sentence(shown, refusal)),
+        FileState::Refused(refusal) => Note::Failed(refusal_sentence(shown, refusal)),
     }
 }
 

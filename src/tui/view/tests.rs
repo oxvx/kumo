@@ -593,12 +593,12 @@ fn files_that_cannot_be_marked_are_dimmed_with_why() {
         file_row(
             ".b",
             Group::Other,
-            FileState::Unreadable(Refusal::TooLarge { limit: 1 }),
+            FileState::Refused(Refusal::TooLarge { limit: 1 }),
         ),
         file_row(
             ".c",
             Group::Other,
-            FileState::Unreadable(Refusal::InDataRepository),
+            FileState::Refused(Refusal::InDataRepository),
         ),
     ];
     let terminal = drawn_rows(&listing(rows), FILES_LIVE_ROWS);

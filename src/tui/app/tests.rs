@@ -381,21 +381,21 @@ fn typed_paths_that_cannot_be_added_say_why() {
             "~/.x is the same file as ~/.zshrc, which is already tracked.",
         ),
         (
-            FileState::Unreadable(Refusal::NotAFile),
+            FileState::Refused(Refusal::NotAFile),
             "~/.x is not a regular file.",
         ),
         (
-            FileState::Unreadable(Refusal::TooLarge {
+            FileState::Refused(Refusal::TooLarge {
                 limit: 10 * 1024 * 1024,
             }),
             "~/.x is larger than 10 MiB.",
         ),
         (
-            FileState::Unreadable(Refusal::InDataRepository),
+            FileState::Refused(Refusal::InDataRepository),
             "~/.x points into ~/.kumo.",
         ),
         (
-            FileState::Unreadable(Refusal::Other("denied".to_owned())),
+            FileState::Refused(Refusal::Other("denied".to_owned())),
             "~/.x cannot be read: denied.",
         ),
     ];

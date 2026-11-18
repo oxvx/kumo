@@ -71,21 +71,19 @@ pub struct FileRow {
     pub state: FileState,
 }
 
+/// The state of a file of the list.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum FileState {
-    Tracked {
-        id: EntryId,
-        encryption: Encryption,
-    },
+    /// Tracked by the entry `id`.
+    Tracked { id: EntryId, encryption: Encryption },
     /// Can be added. `warning` applies when it is added without encryption.
-    Addable {
-        warning: SecretWarning,
-    },
+    Addable { warning: SecretWarning },
     /// The same file is tracked at another path.
     SameFileAs(HomePath),
+    /// No file is found at the path.
     Missing,
-    /// Exists but cannot be added.
-    Unreadable(Refusal),
+    /// Exists but cannot be added; the [`Refusal`] says why.
+    Refused(Refusal),
 }
 
 /// Why a home file that exists cannot be added.
@@ -210,7 +208,7 @@ fn file_state(
             },
         },
         Err(Error::HomeFileMissing { .. }) => FileState::Missing,
-        Err(e) => FileState::Unreadable(Refusal::of(e)),
+        Err(e) => FileState::Refused(Refusal::of(e)),
     }
 }
 

@@ -79,7 +79,7 @@ fn only_existing_catalog_files_and_the_tracked_files_are_listed_by_group() {
             encryption: Encryption::File
         }
     );
-    assert_eq!(*rows[1].2, FileState::Unreadable(Refusal::NotAFile));
+    assert_eq!(*rows[1].2, FileState::Refused(Refusal::NotAFile));
     let FileState::Addable { warning } = rows[2].2 else {
         panic!("{:?}", rows[2]);
     };
@@ -127,12 +127,12 @@ fn a_file_tracked_at_another_path_and_extra_paths_are_shown() {
     assert_eq!(state(".TESTRC"), None, "the same path in another case");
     assert_eq!(
         state(".link"),
-        Some(&FileState::Unreadable(Refusal::InDataRepository))
+        Some(&FileState::Refused(Refusal::InDataRepository))
     );
     assert!(
         matches!(
             state(".big"),
-            Some(FileState::Unreadable(Refusal::TooLarge { .. }))
+            Some(FileState::Refused(Refusal::TooLarge { .. }))
         ),
         "{:?}",
         state(".big")
