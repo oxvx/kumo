@@ -76,9 +76,12 @@ enum Task {
     FirstRun(FirstRunForm),
     NameMachine,
     Sync,
-    /// Lists the files; `focus` is a path typed in, to point the cursor at.
-    ListFiles {
-        focus: Option<HomePath>,
+    /// Lists the files for the Files list, opened from the menu.
+    OpenFiles,
+    /// Lists the files again while the Files list is on the screen; `typed` is a path typed in, to
+    /// point the cursor at.
+    ReadFiles {
+        typed: Option<HomePath>,
     },
     /// Applies the marked files of the list, which comes back when the user cancels or the apply
     /// fails.
@@ -92,7 +95,7 @@ impl Task {
             Self::FirstRun(_) => "Cloning the remote…",
             Self::NameMachine => "Saving the machine name…",
             Self::Sync => SYNCING,
-            Self::ListFiles { .. } => "Reading your files…",
+            Self::OpenFiles | Self::ReadFiles { .. } => "Reading your files…",
             Self::ApplyFiles(_) => "Applying the changes…",
         }
     }
@@ -262,8 +265,7 @@ impl App {
 
     pub(crate) fn start(&mut self) -> Effect {
         self.screen = Screen::Busy(Task::Open.label());
-        self.task = Some(Task::Open);
-        Effect::Run(Job::Open)
+        self.run(Task::Open, Job::Open)
     }
 
     pub(crate) fn update(&mut self, event: Event) -> Option<Effect> {
@@ -287,10 +289,21 @@ impl App {
         self.note_all(report.into_notes());
     }
 
+    /// Starts `job` on the worker, with `task` waiting for its end.
+    fn run(&mut self, task: Task, job: Job) -> Effect {
+        self.task = Some(task);
+        Effect::Run(job)
+    }
+
+    /// Starts `job` with the busy screen of `task`.
     fn begin(&mut self, task: Task, job: Job) -> (Screen, Option<Effect>) {
         let label = task.label();
-        self.task = Some(task);
-        (Screen::Busy(label), Some(Effect::Run(job)))
+        (Screen::Busy(label), Some(self.run(task, job)))
+    }
+
+    /// The current screen, leaving an empty busy screen until the caller sets the next one.
+    fn take_screen(&mut self) -> Screen {
+        std::mem::replace(&mut self.screen, Screen::Busy(""))
     }
 
     fn quit(&mut self) -> Option<Effect> {
@@ -341,8 +354,23 @@ impl App {
             self.status = done.status;
         }
         let task = self.task.take()?;
-        let mut next = None;
-        self.screen = match (task, done.outcome) {
+        let (screen, effect) = match task {
+            Task::OpenFiles | Task::ReadFiles { .. } | Task::ApplyFiles(_) => {
+                self.on_files_done(task, done.outcome)
+            }
+            task => (self.on_repo_done(task, done.outcome), None),
+        };
+        self.screen = screen;
+        if self.quitting {
+            Some(Effect::Quit)
+        } else {
+            effect
+        }
+    }
+
+    /// The screen after opening, setting up or syncing the data repository.
+    fn on_repo_done(&mut self, task: Task, outcome: Outcome) -> Screen {
+        match (task, outcome) {
             (Task::Open | Task::NameMachine, Outcome::NoDataRepo) => {
                 self.note(Note::Heading("Set up kumo on this Mac"));
                 self.note(Note::Info(
@@ -394,51 +422,42 @@ impl App {
                 self.note_report(Report::from_error(&e));
                 Screen::Menu(MenuItem::Sync)
             }
-            (task @ (Task::ListFiles { .. } | Task::ApplyFiles(_)), outcome) => {
-                let (screen, job) = self.on_files_done(task, outcome);
-                next = job;
-                screen
-            }
             (task, outcome) => unreachable!("{task:?} cannot end with {outcome:?}"),
-        };
-        if self.quitting {
-            Some(Effect::Quit)
-        } else {
-            next.map(Effect::Run)
         }
     }
 
-    /// The screen after listing or applying the files, and the job to run next: a failed apply
-    /// lists the files again, unless kumo is quitting.
-    fn on_files_done(&mut self, task: Task, outcome: Outcome) -> (Screen, Option<Job>) {
+    /// The screen after listing or applying the files, and what to do next: a failed apply lists
+    /// the files again, unless kumo is quitting.
+    fn on_files_done(&mut self, task: Task, outcome: Outcome) -> (Screen, Option<Effect>) {
         match (task, outcome) {
-            (Task::ListFiles { focus }, Outcome::Files(rows)) => {
-                let mut list = match std::mem::replace(&mut self.screen, Screen::Busy("")) {
-                    Screen::Files(mut list) => {
-                        list.refresh(rows);
-                        list
-                    }
-                    _ => Box::new(FileList::new(rows)),
+            (Task::OpenFiles, Outcome::Files(rows)) => {
+                (Screen::Files(Box::new(FileList::new(rows))), None)
+            }
+            (Task::OpenFiles, Outcome::Failed(e)) => {
+                self.note(Note::Heading("Files"));
+                self.note_report(Report::from_error(&e));
+                (Screen::Menu(MenuItem::Files), None)
+            }
+            (Task::ReadFiles { typed }, outcome) => {
+                let Screen::Files(mut list) = self.take_screen() else {
+                    unreachable!("the files are read again only under the Files list")
                 };
-                if let Some(path) = focus {
-                    self.focus(&mut list, &path);
+                match outcome {
+                    Outcome::Files(rows) => {
+                        list.refresh(rows);
+                        if let Some(path) = typed {
+                            self.focus(&mut list, &path);
+                        }
+                    }
+                    Outcome::Failed(e) => {
+                        if let Some(path) = &typed {
+                            list.extra.retain(|extra| extra != path);
+                        }
+                        self.note_report(Report::from_error(&e));
+                    }
+                    outcome => unreachable!("reading the files cannot end with {outcome:?}"),
                 }
                 (Screen::Files(list), None)
-            }
-            (Task::ListFiles { focus }, Outcome::Failed(e)) => {
-                let screen = if let Screen::Files(mut list) =
-                    std::mem::replace(&mut self.screen, Screen::Busy(""))
-                {
-                    if let Some(path) = &focus {
-                        list.extra.retain(|extra| extra != path);
-                    }
-                    Screen::Files(list)
-                } else {
-                    self.note(Note::Heading("Files"));
-                    Screen::Menu(MenuItem::Files)
-                };
-                self.note_report(Report::from_error(&e));
-                (screen, None)
             }
             (Task::ApplyFiles(list), Outcome::Cancelled) => {
                 self.note(Note::Info(report::CANCELLED.to_owned()));
@@ -454,8 +473,8 @@ impl App {
                     return (Screen::Files(list), None);
                 }
                 let job = Job::ListFiles(list.extra.clone());
-                self.task = Some(Task::ListFiles { focus: None });
-                (Screen::Files(list), Some(job))
+                let effect = self.run(Task::ReadFiles { typed: None }, job);
+                (Screen::Files(list), Some(effect))
             }
             (task, outcome) => unreachable!("{task:?} cannot end with {outcome:?}"),
         }
@@ -465,8 +484,7 @@ impl App {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.quit();
         }
-        let screen = std::mem::replace(&mut self.screen, Screen::Busy(""));
-        let (screen, effect) = match screen {
+        let (screen, effect) = match self.take_screen() {
             Screen::Busy(label) => (Screen::Busy(label), None),
             Screen::Ask(ask) => self.on_ask_key(ask, key),
             Screen::FirstRun(form) => self.on_first_run_key(form, key),
@@ -503,9 +521,7 @@ impl App {
                 self.note(Note::Heading("Sync"));
                 self.begin(Task::Sync, Job::Sync)
             }
-            MenuItem::Files => {
-                self.begin(Task::ListFiles { focus: None }, Job::ListFiles(Vec::new()))
-            }
+            MenuItem::Files => self.begin(Task::OpenFiles, Job::ListFiles(Vec::new())),
             MenuItem::Quit => (Screen::Menu(chosen), Some(Effect::Quit)),
         }
     }
@@ -534,8 +550,8 @@ impl App {
                     } else {
                         list.extra.push(path.clone());
                         let job = Job::ListFiles(list.extra.clone());
-                        self.task = Some(Task::ListFiles { focus: Some(path) });
-                        return (Screen::Files(list), Some(Effect::Run(job)));
+                        let effect = self.run(Task::ReadFiles { typed: Some(path) }, job);
+                        return (Screen::Files(list), Some(effect));
                     }
                 }
                 Err(e) => {
