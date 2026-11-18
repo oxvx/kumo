@@ -202,11 +202,12 @@ pub(crate) enum Screen {
     FirstRun(FirstRunForm),
     NameMachine(TextInput),
     Menu(MenuItem),
-    /// The files to mark. Keys are ignored while a typed path is being looked up.
+    /// The files to mark. Keys other than Ctrl-C are ignored while the files are read again.
     Files(Box<FileList>),
     /// Asks whether to apply the marked files.
     ConfirmFiles(Box<FileList>),
-    /// Opening the data repository failed. `r` tries again.
+    /// Opening the data repository or saving the machine name failed. `r` opens it again; `q` or
+    /// Esc quits.
     Stopped,
 }
 

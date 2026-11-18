@@ -17,24 +17,39 @@ pub(crate) fn of(appearance: Appearance) -> &'static Theme {
 pub(crate) struct Theme {
     /// The filled cells of the cloud.
     pub(crate) cloud: Style,
+    /// The name kumo in the banner.
     pub(crate) name: Style,
+    /// Headings, field labels and questions.
     pub(crate) title: Style,
+    /// The bullet of a heading and the pointer at the current line of a list.
     pub(crate) bullet: Style,
+    /// The current item of the menu.
     pub(crate) selected: Style,
+    /// Keys in the key help, and the line that opens the path field.
     pub(crate) key: Style,
+    /// Ordinary text.
     pub(crate) text: Style,
+    /// Rules, separators and lines of the Files list that cannot be marked.
     pub(crate) rule: Style,
+    /// Values the user gave or chose: paths, the machine name, typed answers.
     pub(crate) value: Style,
+    /// The number of tracked files in the status line.
     pub(crate) count: Style,
+    /// What is not yet done or not protected: commits not pushed, an addition without encryption.
     pub(crate) pending: Style,
+    /// The background of an added line of a diff.
     pub(crate) added: Style,
+    /// The background of a removed line of a diff.
     pub(crate) removed: Style,
     /// The line number and `+` of an added line.
     pub(crate) added_mark: Style,
     /// The line number and `-` of a removed line.
     pub(crate) removed_mark: Style,
+    /// Notes of finished work, and a file marked to add.
     pub(crate) done: Style,
+    /// Notes of failures, and a file marked to stop tracking.
     pub(crate) error: Style,
+    /// Hints and warnings.
     pub(crate) hint: Style,
 }
 

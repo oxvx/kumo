@@ -24,7 +24,7 @@ const NETWORK_HINT: &str = "Check the remote URL and your network, then try agai
 const MERGE_HINT: &str = "kumo merges only the files it tracks. Merge the remote with git in a \
                           terminal in ~/.kumo, then sync again.";
 
-/// What a cancelled sync or add tells the user.
+/// What a cancelled sync or apply of the files tells the user.
 pub(crate) const CANCELLED: &str = "Cancelled. Nothing was changed.";
 
 /// A message with optional detail lines and a hint on what to do next.

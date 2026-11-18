@@ -86,7 +86,8 @@ impl TextInput {
 }
 
 /// A passphrase being typed. Only characters are appended or removed at the end; the text is
-/// wiped when cleared or dropped.
+/// wiped when cleared or dropped. A character that would not fit in the capacity reserved at the
+/// start is refused, so the text is never moved to a new allocation.
 #[derive(Debug)]
 pub(crate) struct SecretInput {
     text: Zeroizing<String>,
