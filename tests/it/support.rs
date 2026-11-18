@@ -10,11 +10,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumo::crypto::kdf::KdfParams;
 use kumo::crypto::{ContentHash, SecretString};
-use kumo::data::entry::EntryId;
+use kumo::data::entry::{Encryption, EntryId};
 use kumo::env::{Clock, Env};
 use kumo::fs::home::HomePath;
 use kumo::git::{CommitId, Git};
-use kumo::ops::add::add;
+use kumo::ops::files::{Changes, NewFile, apply};
 use kumo::ops::init::{first_run, name_machine};
 use kumo::state::State;
 use kumo::sync::{Choice, Conflict, Ctx, Prompts, Session, SyncOutcome, SyncPlan, run_sync};
@@ -297,6 +297,25 @@ pub fn try_sync(ctx: &Ctx, answers: impl IntoIterator<Item = Answer>) -> kumo::R
         &mut Session::default(),
         &mut ScriptedPrompts::new(answers),
     )
+}
+
+/// Encrypts the whole home file `path` into the data repository and commits it locally, as
+/// [`apply`] does. `None` when the user cancels.
+pub fn add(
+    ctx: &Ctx,
+    session: &mut Session,
+    prompts: &mut dyn Prompts,
+    path: &HomePath,
+) -> kumo::Result<Option<EntryId>> {
+    let changes = Changes {
+        untrack: Vec::new(),
+        add: vec![NewFile {
+            path: path.clone(),
+            encryption: Encryption::File,
+        }],
+    };
+    let applied = apply(ctx, session, prompts, &changes)?;
+    Ok(applied.map(|applied| applied.added[0].0))
 }
 
 /// [`try_sync`] that must end with [`SyncOutcome::Synced`]; returns the plan.

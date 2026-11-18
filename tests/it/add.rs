@@ -7,12 +7,11 @@ use kumo::data::entry::{Entry, EntryId};
 use kumo::data::manifest::Manifest;
 use kumo::fs::home::MAX_FILE_BYTES;
 use kumo::git::CommitId;
-use kumo::ops::add::add;
 use kumo::state::State;
 use kumo::sync::{Ctx, Session, SyncOutcome};
 
 use crate::support::{
-    Answer, Machine, PASSPHRASE, ScriptedPrompts, home_path, new_pass, pass, started,
+    Answer, Machine, PASSPHRASE, ScriptedPrompts, add, home_path, new_pass, pass, started,
     sync_confirming, try_sync,
 };
 
