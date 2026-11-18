@@ -200,7 +200,7 @@ fn file_state(
         Ok(file) => match tracked.iter().find(|(_, id)| *id == Some(file.file_id)) {
             Some((entry, _)) => FileState::SameFileAs(entry.path.clone()),
             None => FileState::Addable {
-                warning: safety::check(&file.bytes),
+                warning: safety::scan(&file.bytes),
             },
         },
         Err(Error::HomeFileMissing { .. }) => FileState::Missing,

@@ -1,5 +1,5 @@
-//! Signs that a file holds secrets, to warn before it is added without encryption. Never decides
-//! the encryption and never returns a value.
+//! Signs that a file holds secrets, to warn before it is added without encryption. A warning names
+//! variables but never holds their values, and never decides the encryption.
 
 use std::collections::BTreeSet;
 
@@ -20,9 +20,9 @@ const ANYWHERE: [&str; 8] = [
 /// Words that mark a secret only as a whole `_`-separated part of a name.
 const WHOLE: [&str; 3] = ["pass", "key", "dsn"];
 
-/// Stores whose address, joined to one of [`STORE_ADDRESSES`] directly or with `_`, marks a
+/// Services whose address, joined to one of [`SERVICE_ADDRESSES`] directly or with `_`, marks a
 /// secret.
-const STORES: [&str; 10] = [
+const SERVICES: [&str; 10] = [
     "database",
     "db",
     "postgres",
@@ -35,7 +35,7 @@ const STORES: [&str; 10] = [
     "rabbitmq",
 ];
 
-const STORE_ADDRESSES: [&str; 3] = ["url", "uri", "dsn"];
+const SERVICE_ADDRESSES: [&str; 3] = ["url", "uri", "dsn"];
 
 /// Connection strings: one of these joined to one of [`CONNECTION_FORMS`] directly or with `_`.
 const CONNECTIONS: [&str; 2] = ["conn", "connection"];
@@ -60,7 +60,7 @@ impl SecretWarning {
 /// The secret-looking names assigned in `NAME=value` or `name = value` lines of `bytes`, and
 /// whether a line opens a PEM private key. Lines from `-----BEGIN ` to the next `-----END `, both
 /// included, are never names. Bytes that are not UTF-8 are read as replacement characters.
-pub fn check(bytes: &[u8]) -> SecretWarning {
+pub fn scan(bytes: &[u8]) -> SecretWarning {
     let text = String::from_utf8_lossy(bytes);
     let mut names = BTreeSet::new();
     let mut in_block = false;
@@ -93,7 +93,7 @@ fn is_secret_name(name: &str) -> bool {
     ANYWHERE.iter().any(|word| name.contains(word))
         || parts.iter().any(|part| WHOLE.contains(part))
         || parts.iter().skip(1).any(|part| *part == "pw")
-        || joined(&name, &STORES, &STORE_ADDRESSES)
+        || joined(&name, &SERVICES, &SERVICE_ADDRESSES)
         || joined(&name, &CONNECTIONS, &CONNECTION_FORMS)
 }
 
@@ -171,36 +171,35 @@ mod tests {
     #[test]
     fn assignments_and_private_keys_are_found_without_values() {
         let text = "export API_KEY=abc123\nPATH=/bin\n\ttoken = gho_x\r\nDB_PASS=1\nAPI_KEY=2\n";
-        let warning = check(text.as_bytes());
+        let warning = scan(text.as_bytes());
         assert_eq!(warning.names, ["API_KEY", "DB_PASS", "token"]);
         assert!(!warning.private_key);
         assert!(!format!("{warning:?}").contains("abc123"));
 
-        let key = check(
-            b"-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n-----END OPENSSH PRIVATE KEY-----\n",
-        );
+        let key =
+            scan(b"-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n-----END OPENSSH PRIVATE KEY-----\n");
         assert!(key.private_key);
         assert!(!key.is_empty());
         for public in [
             "-----BEGIN PUBLIC KEY-----\n",
             "-----BEGIN CERTIFICATE-----\n",
         ] {
-            assert!(check(public.as_bytes()).is_empty(), "{public}");
+            assert!(scan(public.as_bytes()).is_empty(), "{public}");
         }
-        assert!(check(&[0xff, b'\n']).is_empty());
+        assert!(scan(&[0xff, b'\n']).is_empty());
     }
 
     #[test]
     fn an_npm_registry_token_line_is_not_a_name() {
-        assert!(check(b"//registry.npmjs.org/:_authToken=abc\n").is_empty());
-        assert_eq!(check(b"_authToken=abc\n").names, ["_authToken"]);
+        assert!(scan(b"//registry.npmjs.org/:_authToken=abc\n").is_empty());
+        assert_eq!(scan(b"_authToken=abc\n").names, ["_authToken"]);
     }
 
     #[test]
     fn lines_inside_a_pem_block_are_not_names() {
         let body = "QUFBQUFBtokenQUFBQUFBQUFB==";
         assert_eq!(
-            check(body.as_bytes()).names,
+            scan(body.as_bytes()).names,
             ["QUFBQUFBtokenQUFBQUFBQUFB"],
             "base64 can look like NAME="
         );
@@ -208,10 +207,10 @@ mod tests {
             "-----BEGIN OPENSSH PRIVATE KEY-----\n{body}\n-----END OPENSSH PRIVATE KEY-----\n\
              API_KEY=1\n"
         );
-        let warning = check(key.as_bytes());
+        let warning = scan(key.as_bytes());
         assert_eq!(warning.names, ["API_KEY"]);
         assert!(warning.private_key);
         let cert = format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
-        assert!(check(cert.as_bytes()).is_empty());
+        assert!(scan(cert.as_bytes()).is_empty());
     }
 }
