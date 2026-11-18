@@ -26,7 +26,7 @@ pub(super) fn page(ask: &Ask, theme: &Theme) -> Page {
             page.row(Line::styled(format!("{SYNC_QUESTION} (y/n)"), theme.title));
             page.keys = &[("y/Enter", "sync"), ("n/Esc", "cancel")];
         }
-        Ask::Resolve { path } => {
+        Ask::Choose { path } => {
             page.row(Line::from(vec![
                 Span::styled("Keep which version of ", theme.title),
                 Span::styled(path.to_string(), theme.value),

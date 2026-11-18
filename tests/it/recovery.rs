@@ -199,7 +199,7 @@ fn a_home_file_changed_while_confirming_is_not_overwritten() {
     let state = w.b.state();
     assert_eq!(state.base_commit, before.base_commit);
     assert_eq!(state.recorded, before.recorded);
-    let cancel = Answer::Resolve(".zshrc", None);
+    let cancel = Answer::Choose(".zshrc", None);
     assert_eq!(
         try_sync(&w.b_ctx, [pass(), cancel]).unwrap(),
         SyncOutcome::Cancelled

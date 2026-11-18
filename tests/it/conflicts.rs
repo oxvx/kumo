@@ -96,7 +96,7 @@ fn cancelling_after_choosing_changes_nothing() {
     let check = expect_unchanged(&w.b, &w.remote);
     let answers = [
         pass(),
-        Answer::Resolve(".zshrc", Some(Choice::Mine)),
+        Answer::Choose(".zshrc", Some(Choice::Mine)),
         Answer::Confirm(false),
     ];
     assert_eq!(try_sync(&w.b_ctx, answers).unwrap(), SyncOutcome::Cancelled);
@@ -109,7 +109,7 @@ fn an_existing_copy_stops_before_anything_changes() {
     let w = both_edited();
     w.b.write_home(BACKUP, b"older\n", 0o600);
     let check = expect_unchanged(&w.b, &w.remote);
-    let answers = [pass(), Answer::Resolve(".zshrc", Some(Choice::Theirs))];
+    let answers = [pass(), Answer::Choose(".zshrc", Some(Choice::Theirs))];
     let err = try_sync(&w.b_ctx, answers).unwrap_err();
     assert!(
         matches!(&err, Error::BackupExists { path } if path == "~/.zshrc.kumo-mine"),
@@ -127,7 +127,7 @@ fn a_copy_made_while_confirming_stops_the_write() {
     let during = Box::new(move || std::fs::write(home.join(BACKUP), b"new\n").unwrap());
     let answers = [
         pass(),
-        Answer::Resolve(".zshrc", Some(Choice::Theirs)),
+        Answer::Choose(".zshrc", Some(Choice::Theirs)),
         Answer::ConfirmAfter(during, true),
     ];
     assert!(matches!(
@@ -282,7 +282,7 @@ fn a_copy_at_the_path_of_a_synced_entry_stops_before_anything_changes() {
         }
 
         let check = expect_unchanged(&w.b, &w.remote);
-        let answers = [pass(), Answer::Resolve(".zshrc", Some(Choice::Theirs))];
+        let answers = [pass(), Answer::Choose(".zshrc", Some(Choice::Theirs))];
         let err = try_sync(&w.b_ctx, answers).unwrap_err();
         assert!(
             matches!(&err, Error::BackupTracked { path } if path == "~/.zshrc.kumo-mine"),

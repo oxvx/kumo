@@ -43,7 +43,7 @@ pub trait Prompts {
     /// Whether to go ahead with `plan`.
     fn confirm(&mut self, plan: &SyncPlan) -> bool;
     /// Which version of `conflict` to keep.
-    fn resolve(&mut self, conflict: &Conflict) -> Option<Choice>;
+    fn choose(&mut self, conflict: &Conflict) -> Option<Choice>;
 }
 
 /// The version of a conflicting entry to keep.

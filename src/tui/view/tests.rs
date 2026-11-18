@@ -299,7 +299,7 @@ fn a_conflict_question_fits_the_live_area() {
     let mut app = on_menu(None);
     press(&mut app, KeyCode::Char('s'));
     let conflict = testing::conflict(ConflictKind::Home, Some(b"a\n"), Some(b"a\n"));
-    app.update(Event::Worker(FromWorker::Ask(Question::Resolve(conflict))));
+    app.update(Event::Worker(FromWorker::Ask(Question::Choose(conflict))));
     let terminal = drawn_rows(&app, LIVE_ROWS);
     let buffer = terminal.backend().buffer();
     let lines = text(buffer);

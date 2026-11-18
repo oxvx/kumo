@@ -746,7 +746,7 @@ fn a_second_ctrl_c_while_busy_quits_at_once() {
 
 /// A conflict at `~/.zshrc` whose versions are `mine` and `theirs`.
 fn conflict(kind: ConflictKind, mine: &[u8], theirs: &[u8]) -> Question {
-    Question::Resolve(testing::conflict(kind, Some(mine), Some(theirs)))
+    Question::Choose(testing::conflict(kind, Some(mine), Some(theirs)))
 }
 
 #[test]
@@ -777,7 +777,7 @@ fn a_conflict_is_noted_with_its_diff_then_asked() {
     );
     assert!(matches!(
         app.screen(),
-        Screen::Ask(Ask::Resolve { path }) if path.as_str() == "~/.zshrc"
+        Screen::Ask(Ask::Choose { path }) if path.as_str() == "~/.zshrc"
     ));
 
     let cases = [
@@ -791,7 +791,7 @@ fn a_conflict_is_noted_with_its_diff_then_asked() {
         ),
     ];
     for (one_removed, info) in cases {
-        let mut app = asking(Question::Resolve(one_removed));
+        let mut app = asking(Question::Choose(one_removed));
         assert_eq!(app.take_notes()[1], Note::Info(info.to_owned()));
     }
 }
@@ -806,7 +806,7 @@ fn m_keeps_this_mac_and_r_keeps_the_remote() {
         app.take_notes();
         assert!(app.update(key(KeyCode::Enter)).is_none());
         match app.update(ch(letter)) {
-            Some(Effect::Answer(Answer::Resolve(Some(answer)))) => assert_eq!(answer, choice),
+            Some(Effect::Answer(Answer::Choose(Some(answer)))) => assert_eq!(answer, choice),
             other => panic!("{other:?}"),
         }
         assert_eq!(app.take_notes(), [Note::entered("Keep", kept)]);
@@ -819,18 +819,18 @@ fn esc_or_ctrl_c_cancels_a_conflict_question() {
     app.take_notes();
     assert!(matches!(
         app.update(key(KeyCode::Esc)),
-        Some(Effect::Answer(Answer::Resolve(None)))
+        Some(Effect::Answer(Answer::Choose(None)))
     ));
     assert_eq!(app.take_notes(), []);
 
     let mut app = asking(conflict(ConflictKind::Home, b"a\n", b"b\n"));
     assert!(matches!(
         app.update(ctrl('c')),
-        Some(Effect::Answer(Answer::Resolve(None)))
+        Some(Effect::Answer(Answer::Choose(None)))
     ));
     assert!(matches!(
         app.update(asked(conflict(ConflictKind::Home, b"a\n", b"b\n"))),
-        Some(Effect::Answer(Answer::Resolve(None)))
+        Some(Effect::Answer(Answer::Choose(None)))
     ));
 }
 

@@ -41,7 +41,7 @@ pub(crate) enum Question {
     Passphrase { retry: bool },
     NewPassphrase,
     Confirm(SyncPlan),
-    Resolve(Conflict),
+    Choose(Conflict),
 }
 
 /// The reply to a [`Question`]. `None` or `false` cancels.
@@ -50,7 +50,7 @@ pub(crate) enum Answer {
     Passphrase(Option<SecretString>),
     NewPassphrase(Option<SecretString>),
     Confirm(bool),
-    Resolve(Option<Choice>),
+    Choose(Option<Choice>),
 }
 
 /// What the worker tells the drawing thread.
@@ -263,9 +263,9 @@ impl Prompts for ChannelPrompts {
         )
     }
 
-    fn resolve(&mut self, conflict: &Conflict) -> Option<Choice> {
-        match self.ask(Question::Resolve(conflict.clone())) {
-            Some(Answer::Resolve(choice)) => choice,
+    fn choose(&mut self, conflict: &Conflict) -> Option<Choice> {
+        match self.ask(Question::Choose(conflict.clone())) {
+            Some(Answer::Choose(choice)) => choice,
             _ => None,
         }
     }
@@ -392,7 +392,7 @@ mod tests {
         assert!(prompts.passphrase(false).is_none());
         assert!(!prompts.confirm(&SyncPlan::default()));
         let conflict = testing::conflict(ConflictKind::Home, None, Some(b"secret"));
-        assert!(prompts.resolve(&conflict).is_none());
+        assert!(prompts.choose(&conflict).is_none());
         assert!(!format!("{conflict:?}").contains("secret"));
     }
 }

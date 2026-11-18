@@ -166,7 +166,7 @@ pub(crate) enum Ask {
     },
     Confirm,
     /// Which version of the conflicting entry at `path` to keep.
-    Resolve {
+    Choose {
         path: HomePath,
     },
 }
@@ -184,7 +184,7 @@ impl Ask {
                 confirming: false,
             },
             Question::Confirm(_) => Self::Confirm,
-            Question::Resolve(conflict) => Self::Resolve {
+            Question::Choose(conflict) => Self::Choose {
                 path: conflict.path().clone(),
             },
         }
@@ -195,7 +195,7 @@ impl Ask {
             Self::Passphrase { .. } => Answer::Passphrase(None),
             Self::NewPassphrase { .. } => Answer::NewPassphrase(None),
             Self::Confirm => Answer::Confirm(false),
-            Self::Resolve { .. } => Answer::Resolve(None),
+            Self::Choose { .. } => Answer::Choose(None),
         }
     }
 }
@@ -330,7 +330,7 @@ impl App {
                     .to_owned(),
             )),
             Question::Confirm(plan) => self.note_all(report::plan_notes(plan)),
-            Question::Resolve(conflict) => self.note_all(report::conflict_notes(conflict)),
+            Question::Choose(conflict) => self.note_all(report::conflict_notes(conflict)),
         }
         self.screen = Screen::Ask(ask);
         None
@@ -735,16 +735,16 @@ impl App {
                 }
                 _ => (Screen::Ask(Ask::Confirm), None),
             },
-            Ask::Resolve { path } => {
+            Ask::Choose { path } => {
                 let choice = match key.code {
                     KeyCode::Char('m') => Choice::Mine,
                     KeyCode::Char('r') => Choice::Theirs,
-                    _ => return (Screen::Ask(Ask::Resolve { path }), None),
+                    _ => return (Screen::Ask(Ask::Choose { path }), None),
                 };
                 self.note(Note::entered("Keep", choice_label(choice)));
                 (
                     Screen::Busy(SYNCING),
-                    Some(Effect::Answer(Answer::Resolve(Some(choice)))),
+                    Some(Effect::Answer(Answer::Choose(Some(choice)))),
                 )
             }
         }

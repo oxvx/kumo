@@ -36,7 +36,7 @@ pub enum Answer {
     /// Runs the closure while the confirmation is asked, then answers.
     ConfirmAfter(Box<dyn FnOnce()>, bool),
     /// Expects a conflict at `~/<rel>`.
-    Resolve(&'static str, Option<Choice>),
+    Choose(&'static str, Option<Choice>),
     /// Passes the conflict to the closure, then answers.
     Inspect(Box<dyn FnOnce(&Conflict)>, Option<Choice>),
 }
@@ -93,9 +93,9 @@ impl Prompts for ScriptedPrompts {
         }
     }
 
-    fn resolve(&mut self, conflict: &Conflict) -> Option<Choice> {
-        match self.next(&format!("resolve {}", conflict.path())) {
-            Answer::Resolve(rel, choice) => {
+    fn choose(&mut self, conflict: &Conflict) -> Option<Choice> {
+        match self.next(&format!("choose {}", conflict.path())) {
+            Answer::Choose(rel, choice) => {
                 assert_eq!(*conflict.path(), home_path(rel), "conflicting path");
                 choice
             }
@@ -103,7 +103,7 @@ impl Prompts for ScriptedPrompts {
                 inspect(conflict);
                 choice
             }
-            _ => panic!("asked to resolve {}", conflict.path()),
+            _ => panic!("asked to choose {}", conflict.path()),
         }
     }
 }
@@ -339,7 +339,7 @@ pub fn pass_and_confirm() -> [Answer; 2] {
 pub fn resolving(rel: &'static str, choice: Choice) -> [Answer; 3] {
     [
         pass(),
-        Answer::Resolve(rel, Some(choice)),
+        Answer::Choose(rel, Some(choice)),
         Answer::Confirm(true),
     ]
 }

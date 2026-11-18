@@ -71,7 +71,7 @@ pub fn run_sync(
             ConflictKind::Repository => repository_conflict(id, &at_head, &at_upstream),
             ConflictKind::Home => home_conflict(id, &predicted),
         };
-        let Some(choice) = prompts.resolve(&conflict) else {
+        let Some(choice) = prompts.choose(&conflict) else {
             return Ok(SyncOutcome::Cancelled);
         };
         match kind {
