@@ -17,12 +17,10 @@ use crate::config::MachineName;
 use crate::fs::home::HomePath;
 use crate::git::parse::redact_urls;
 use crate::ops::files::FileState;
-use crate::sync::{Choice, RepoStatus, SyncOutcome, SyncPlan};
+use crate::sync::{Choice, RepoStatus, SyncOutcome};
 use crate::tui::Event;
 use crate::tui::input::{Edit, SecretInput, TextInput};
-use crate::tui::wording::{
-    APPLY_QUESTION, SYNC_QUESTION, SYNCING, choice_label, count, masked, refusal_sentence,
-};
+use crate::tui::wording::{APPLY_QUESTION, SYNC_QUESTION, SYNCING, choice_label, masked};
 use crate::tui::worker::{Answer, Done, FromWorker, Job, Outcome, Question};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -174,6 +172,24 @@ pub(crate) enum Ask {
 }
 
 impl Ask {
+    /// `question` with nothing entered yet.
+    fn of(question: &Question) -> Self {
+        match question {
+            Question::Passphrase { .. } => Self::Passphrase {
+                input: SecretInput::default(),
+            },
+            Question::NewPassphrase => Self::NewPassphrase {
+                first: SecretInput::default(),
+                second: SecretInput::default(),
+                confirming: false,
+            },
+            Question::Confirm(_) => Self::Confirm,
+            Question::Resolve(conflict) => Self::Resolve {
+                path: conflict.path().clone(),
+            },
+        }
+    }
+
     fn cancel(&self) -> Answer {
         match self {
             Self::Passphrase { .. } => Answer::Passphrase(None),
@@ -181,15 +197,6 @@ impl Ask {
             Self::Confirm => Answer::Confirm(false),
             Self::Resolve { .. } => Answer::Resolve(None),
         }
-    }
-}
-
-fn cancel(question: &Question) -> Answer {
-    match question {
-        Question::Passphrase { .. } => Answer::Passphrase(None),
-        Question::NewPassphrase => Answer::NewPassphrase(None),
-        Question::Confirm(_) => Answer::Confirm(false),
-        Question::Resolve(_) => Answer::Resolve(None),
     }
 }
 
@@ -262,7 +269,7 @@ impl App {
     pub(crate) fn update(&mut self, event: Event) -> Option<Effect> {
         match event {
             Event::Key(key) => self.on_key(key),
-            Event::Worker(FromWorker::Ask(question)) => self.on_question(question),
+            Event::Worker(FromWorker::Ask(question)) => self.on_question(&question),
             Event::Worker(FromWorker::Done(done)) => self.on_done(done),
             Event::Resize => None,
         }
@@ -272,18 +279,12 @@ impl App {
         self.notes.push(note);
     }
 
-    /// The report's message, then its details and hint.
+    fn note_all(&mut self, notes: impl IntoIterator<Item = Note>) {
+        self.notes.extend(notes);
+    }
+
     fn note_report(&mut self, report: Report) {
-        self.note(if report.failed {
-            Note::Failed(report.message)
-        } else {
-            Note::Done(report.message)
-        });
-        self.notes
-            .extend(report.details.into_iter().map(Note::Detail));
-        if let Some(hint) = report.hint {
-            self.note(Note::Hint(hint));
-        }
+        self.note_all(report.into_notes());
     }
 
     fn begin(&mut self, task: Task, job: Job) -> (Screen, Option<Effect>) {
@@ -313,100 +314,26 @@ impl App {
         }
     }
 
-    fn on_question(&mut self, question: Question) -> Option<Effect> {
+    fn on_question(&mut self, question: &Question) -> Option<Effect> {
+        let ask = Ask::of(question);
         if self.quitting {
-            return Some(Effect::Answer(cancel(&question)));
+            return Some(Effect::Answer(ask.cancel()));
         }
-        let ask = match question {
-            Question::Passphrase { retry } => {
-                if retry {
-                    self.note(Note::Failed("Wrong passphrase. Try again.".to_owned()));
-                }
-                Ask::Passphrase {
-                    input: SecretInput::default(),
-                }
+        match question {
+            Question::Passphrase { retry: false } => {}
+            Question::Passphrase { retry: true } => {
+                self.note(Note::Failed("Wrong passphrase. Try again.".to_owned()));
             }
-            Question::NewPassphrase => {
-                self.note(Note::Info(
-                    "The first file needs a new passphrase. Every Mac asks for it, and it cannot \
-                     be recovered."
-                        .to_owned(),
-                ));
-                Ask::NewPassphrase {
-                    first: SecretInput::default(),
-                    second: SecretInput::default(),
-                    confirming: false,
-                }
-            }
-            Question::Confirm(plan) => {
-                self.note_plan(&plan);
-                Ask::Confirm
-            }
-            Question::Resolve(conflict) => {
-                let path = conflict.path().clone();
-                self.note(Note::Info(match (&conflict.mine, &conflict.theirs) {
-                    (None, _) => {
-                        format!("{path} changed on the remote but is no longer synced on this Mac.")
-                    }
-                    (_, None) => {
-                        format!("{path} changed on this Mac but is no longer synced on the remote.")
-                    }
-                    _ => {
-                        format!("{path} changed on this Mac and on the remote since the last sync.")
-                    }
-                }));
-                self.note(Note::Diff(diff::lines(
-                    conflict.mine.as_ref().map(|v| v.bytes.as_slice()),
-                    conflict.theirs.as_ref().map(|v| v.bytes.as_slice()),
-                )));
-                Ask::Resolve { path }
-            }
-        };
+            Question::NewPassphrase => self.note(Note::Info(
+                "The first file needs a new passphrase. Every Mac asks for it, and it cannot be \
+                 recovered."
+                    .to_owned(),
+            )),
+            Question::Confirm(plan) => self.note_all(report::plan_notes(plan)),
+            Question::Resolve(conflict) => self.note_all(report::conflict_notes(conflict)),
+        }
         self.screen = Screen::Ask(ask);
         None
-    }
-
-    /// The counts and paths of `plan` when it moves or resolves any file, the resolved entries
-    /// last, then its commits when the two sides differ, or that the remote has none.
-    fn note_plan(&mut self, plan: &SyncPlan) {
-        let [send, receive, forget] = report::unresolved(plan);
-        let forgotten = plan.resolved.iter().filter(|r| r.removed).count();
-        let kept = plan.resolved.len() - forgotten;
-        let any_forget = !forget.is_empty() || forgotten > 0;
-        let moves = !(send.is_empty() && receive.is_empty() && forget.is_empty());
-        if moves || !plan.resolved.is_empty() {
-            let mut counts = vec![
-                format!("{} send", send.len()),
-                format!("{} receive", receive.len()),
-                format!("{} forget", forget.len() + forgotten),
-            ];
-            if kept > 0 {
-                counts.push(format!("{kept} keep"));
-            }
-            self.note(Note::Info(counts.join(" · ")));
-            for (kind, paths) in [("send", send), ("receive", receive), ("forget", forget)] {
-                for path in paths {
-                    self.note(Note::Detail(format!("{kind:<8}{path}")));
-                }
-            }
-            for resolved in &plan.resolved {
-                self.note(Note::Detail(report::planned(resolved)));
-            }
-        }
-        match plan.divergence {
-            Some(divergence) if divergence.ahead == 0 && divergence.behind == 0 => {}
-            Some(divergence) => self.note(Note::Info(format!(
-                "{} to push · {} to pull",
-                count(divergence.ahead, "commit"),
-                count(divergence.behind, "commit")
-            ))),
-            None => self.note(Note::Info("The remote has no commits yet.".to_owned())),
-        }
-        if any_forget {
-            self.note(Note::Hint(
-                "Forgotten entries are no longer synced; their files stay.",
-            ));
-        }
     }
 
     fn on_done(&mut self, done: Done) -> Option<Effect> {
@@ -629,7 +556,8 @@ impl App {
             KeyCode::Char(' ') => list.toggle_mark(),
             KeyCode::Char('e') => list.toggle_plain(),
             KeyCode::Enter if list.any_marked() => {
-                self.note_changes(&mut list);
+                self.start_files(&mut list);
+                self.note_all(report::changes_notes(&list.items));
                 return (Screen::ConfirmFiles(list), None);
             }
             KeyCode::Esc => return (Screen::Menu(MenuItem::Files), None),
@@ -673,65 +601,15 @@ impl App {
         };
         list.point_at(at);
         let item = &mut list.items[at];
-        let shown = item.row.path.clone();
-        let refused = match &item.row.state {
-            FileState::Addable { .. } => {
-                item.marked = true;
-                self.note(Note::Info(format!("Marked {shown} to add.")));
-                return;
-            }
-            FileState::Tracked { .. } => {
-                self.note(Note::Info(format!("{shown} is already tracked.")));
-                return;
-            }
-            FileState::Missing => format!("{shown} does not exist."),
-            FileState::SameFileAs(other) => {
-                format!("{shown} is the same file as {other}, which is already tracked.")
-            }
-            FileState::Unreadable(refusal) => refusal_sentence(&shown, refusal),
-        };
-        self.note(Note::Failed(refused));
-        list.extra.retain(|extra| extra != path);
-    }
-
-    /// The counts of the marked files, a line for each, a warning for each file added without
-    /// encryption that looks like it holds secrets, and hints.
-    fn note_changes(&mut self, list: &mut FileList) {
-        self.start_files(list);
-        let adding = list.items.iter().filter(|item| item.adding()).count();
-        let untracking = list.items.iter().filter(|item| item.untracking()).count();
-        let counts: Vec<String> = [(adding, "add"), (untracking, "stop tracking")]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, kind)| format!("{n} {kind}"))
-            .collect();
-        self.note(Note::Info(counts.join(" · ")));
-        for item in &list.items {
-            let path = &item.row.path;
-            if item.untracking() {
-                self.note(Note::Detail(format!("{:<14}{path}", "stop tracking")));
-            } else if item.adding() {
-                let plain = if item.plain { ", not encrypted" } else { "" };
-                self.note(Note::Detail(format!("{:<14}{path}{plain}", "add")));
+        let note = report::typed_path_note(&item.row.path, &item.row.state);
+        match item.row.state {
+            FileState::Addable { .. } => item.marked = true,
+            FileState::Tracked { .. } => {}
+            FileState::Missing | FileState::SameFileAs(_) | FileState::Unreadable(_) => {
+                list.extra.retain(|extra| extra != path);
             }
         }
-        let mut warned = false;
-        for item in list.items.iter().filter(|item| item.adding() && item.plain) {
-            if let FileState::Addable { warning } = &item.row.state {
-                for text in report::secrets(&item.row.path, warning) {
-                    self.note(Note::Warning(text));
-                    warned = true;
-                }
-            }
-        }
-        if untracking > 0 {
-            self.note(Note::Hint(
-                "Files you stop tracking stay in your home directory.",
-            ));
-        }
-        if warned {
-            self.note(Note::Hint("To encrypt a file, answer n and press e on it."));
-        }
+        self.note(note);
     }
 
     fn on_first_run_key(

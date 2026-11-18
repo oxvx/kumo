@@ -1,13 +1,22 @@
-//! What the notes tell the user about an error or the result of a job.
+//! What the notes tell the user about an error, the result of a job, a plan, the marked files and
+//! a conflict.
 
 use std::error::Error as _;
 
+use super::files::Item;
+use super::{Note, diff};
 use crate::Error;
 use crate::fs::home::HomePath;
-use crate::ops::files::Applied;
+use crate::ops::files::{Applied, FileState};
 use crate::sync::safety::SecretWarning;
-use crate::sync::{Resolved, SyncOutcome, SyncPlan};
-use crate::tui::wording::{choice_label, count};
+use crate::sync::{Conflict, Resolved, SyncOutcome, SyncPlan};
+use crate::tui::wording::{choice_label, count, refusal_sentence};
+
+/// The cells the kind of each line of a plan takes, so the paths after it line up.
+const PLAN_LABEL_CELLS: usize = 8;
+
+/// The cells the kind of each line of the marked files takes, so the paths after it line up.
+const CHANGE_LABEL_CELLS: usize = 14;
 
 /// Stderr lines of ssh that mean it would have had to ask on the terminal.
 const SSH_REFUSALS: [&str; 2] = [
@@ -135,11 +144,144 @@ impl Report {
         });
         report
     }
+
+    /// The message, then the details and the hint.
+    pub(super) fn into_notes(self) -> Vec<Note> {
+        let mut notes = vec![if self.failed {
+            Note::Failed(self.message)
+        } else {
+            Note::Done(self.message)
+        }];
+        notes.extend(self.details.into_iter().map(Note::Detail));
+        notes.extend(self.hint.map(Note::Hint));
+        notes
+    }
+}
+
+/// The counts and paths of `plan` when it moves or resolves any file, the resolved entries last,
+/// then its commits when the two sides differ, or that the remote has none.
+pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
+    let mut notes = Vec::new();
+    let [send, receive, forget] = unresolved(plan);
+    let forgotten = plan.resolved.iter().filter(|r| r.removed).count();
+    let kept = plan.resolved.len() - forgotten;
+    let any_forget = !forget.is_empty() || forgotten > 0;
+    let moves = !(send.is_empty() && receive.is_empty() && forget.is_empty());
+    if moves || !plan.resolved.is_empty() {
+        let mut counts = vec![
+            format!("{} send", send.len()),
+            format!("{} receive", receive.len()),
+            format!("{} forget", forget.len() + forgotten),
+        ];
+        if kept > 0 {
+            counts.push(format!("{kept} keep"));
+        }
+        notes.push(Note::Info(counts.join(" · ")));
+        for (kind, paths) in [("send", send), ("receive", receive), ("forget", forget)] {
+            for path in paths {
+                notes.push(Note::Detail(format!("{kind:<PLAN_LABEL_CELLS$}{path}")));
+            }
+        }
+        for resolved in &plan.resolved {
+            notes.push(Note::Detail(planned(resolved)));
+        }
+    }
+    match plan.divergence {
+        Some(divergence) if divergence.ahead == 0 && divergence.behind == 0 => {}
+        Some(divergence) => notes.push(Note::Info(format!(
+            "{} to push · {} to pull",
+            count(divergence.ahead, "commit"),
+            count(divergence.behind, "commit")
+        ))),
+        None => notes.push(Note::Info("The remote has no commits yet.".to_owned())),
+    }
+    if any_forget {
+        notes.push(Note::Hint(
+            "Forgotten entries are no longer synced; their files stay.",
+        ));
+    }
+    notes
+}
+
+/// The counts of the marked `items`, a line for each, a warning for each file added without
+/// encryption that looks like it holds secrets, and hints.
+pub(super) fn changes_notes(items: &[Item]) -> Vec<Note> {
+    let adding = items.iter().filter(|item| item.adding()).count();
+    let untracking = items.iter().filter(|item| item.untracking()).count();
+    let counts: Vec<String> = [(adding, "add"), (untracking, "stop tracking")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, kind)| format!("{n} {kind}"))
+        .collect();
+    let mut notes = vec![Note::Info(counts.join(" · "))];
+    for item in items {
+        let path = &item.row.path;
+        if item.untracking() {
+            notes.push(Note::Detail(format!(
+                "{:<CHANGE_LABEL_CELLS$}{path}",
+                "stop tracking"
+            )));
+        } else if item.adding() {
+            let plain = if item.plain { ", not encrypted" } else { "" };
+            notes.push(Note::Detail(format!(
+                "{:<CHANGE_LABEL_CELLS$}{path}{plain}",
+                "add"
+            )));
+        }
+    }
+    let mut warned = false;
+    for item in items.iter().filter(|item| item.adding() && item.plain) {
+        if let FileState::Addable { warning } = &item.row.state {
+            for text in secrets(&item.row.path, warning) {
+                notes.push(Note::Warning(text));
+                warned = true;
+            }
+        }
+    }
+    if untracking > 0 {
+        notes.push(Note::Hint(
+            "Files you stop tracking stay in your home directory.",
+        ));
+    }
+    if warned {
+        notes.push(Note::Hint("To encrypt a file, answer n and press e on it."));
+    }
+    notes
+}
+
+/// Which side changed `conflict`, then how the two versions differ.
+pub(super) fn conflict_notes(conflict: &Conflict) -> Vec<Note> {
+    let path = conflict.path();
+    let info = match (&conflict.mine, &conflict.theirs) {
+        (None, _) => format!("{path} changed on the remote but is no longer synced on this Mac."),
+        (_, None) => format!("{path} changed on this Mac but is no longer synced on the remote."),
+        _ => format!("{path} changed on this Mac and on the remote since the last sync."),
+    };
+    vec![
+        Note::Info(info),
+        Note::Diff(diff::lines(
+            conflict.mine.as_ref().map(|v| v.bytes.as_slice()),
+            conflict.theirs.as_ref().map(|v| v.bytes.as_slice()),
+        )),
+    ]
+}
+
+/// What was found at a typed path `shown` in `state`: a failure when it cannot be added.
+pub(super) fn typed_path_note(shown: &HomePath, state: &FileState) -> Note {
+    match state {
+        FileState::Addable { .. } => Note::Info(format!("Marked {shown} to add.")),
+        FileState::Tracked { .. } => Note::Info(format!("{shown} is already tracked.")),
+        FileState::Missing => Note::Failed(format!("{shown} does not exist.")),
+        FileState::SameFileAs(other) => Note::Failed(format!(
+            "{shown} is the same file as {other}, which is already tracked."
+        )),
+        FileState::Unreadable(refusal) => Note::Failed(refusal_sentence(shown, refusal)),
+    }
 }
 
 /// The warnings for `path` added without encryption: a private key, and names that look like
 /// secrets, at most three of them named.
-pub(super) fn secrets(path: &HomePath, warning: &SecretWarning) -> Vec<String> {
+fn secrets(path: &HomePath, warning: &SecretWarning) -> Vec<String> {
     const NAMED: usize = 3;
     let mut warnings = Vec::new();
     if warning.private_key {
@@ -160,25 +302,27 @@ pub(super) fn secrets(path: &HomePath, warning: &SecretWarning) -> Vec<String> {
 }
 
 /// The paths `plan` sends, receives and forgets, in that order, without its resolved entries.
-pub(super) fn unresolved(plan: &SyncPlan) -> [Vec<&HomePath>; 3] {
+fn unresolved(plan: &SyncPlan) -> [Vec<&HomePath>; 3] {
     let unresolved = |path: &&HomePath| !plan.resolved.iter().any(|r| r.path == **path);
     [&plan.send, &plan.receive, &plan.forget].map(|paths| paths.iter().filter(unresolved).collect())
 }
 
 /// The confirmation's line for `resolved`, padded like the other lines of the plan.
-pub(super) fn planned(resolved: &Resolved) -> String {
+fn planned(resolved: &Resolved) -> String {
     let Resolved { path, choice, .. } = resolved;
     let side = choice_label(*choice);
     match resolved {
-        Resolved { removed: true, .. } => format!("{:<8}{path}, as on {side}", "forget"),
+        Resolved { removed: true, .. } => {
+            format!("{:<PLAN_LABEL_CELLS$}{path}, as on {side}", "forget")
+        }
         Resolved {
             backup: Some(backup),
             ..
         } => format!(
-            "{:<8}{path} from {side}; this Mac's file is copied to {backup}",
+            "{:<PLAN_LABEL_CELLS$}{path} from {side}; this Mac's file is copied to {backup}",
             "keep"
         ),
-        _ => format!("{:<8}{path} from {side}", "keep"),
+        _ => format!("{:<PLAN_LABEL_CELLS$}{path} from {side}", "keep"),
     }
 }
 

@@ -3,7 +3,7 @@ use secrecy::ExposeSecret;
 use super::*;
 use crate::data::entry::Encryption;
 use crate::ops::files::{Group, Refusal};
-use crate::sync::{ConflictKind, SyncOutcome};
+use crate::sync::{ConflictKind, SyncOutcome, SyncPlan};
 use crate::tui::testing::{self, addable, ch, ctrl, file_row, file_rows, key, listing, tracked_id};
 
 fn typed(app: &mut App, text: &str) {
