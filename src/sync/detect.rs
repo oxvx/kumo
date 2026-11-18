@@ -117,10 +117,7 @@ pub(crate) fn resolve(
 ) -> Option<EntryTree> {
     let mut tree = prediction.tree.clone();
     for id in &prediction.conflict_ids {
-        let side = match choices.get(id)? {
-            Choice::Mine => ours,
-            Choice::Theirs => theirs,
-        };
+        let side = choices.get(id)?.pick(ours, theirs);
         if let Some(blobs) = side.get(id) {
             tree.insert(*id, blobs.clone());
         }

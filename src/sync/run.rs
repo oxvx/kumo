@@ -82,10 +82,7 @@ pub fn run_sync(
         }
     }
     let kept = sides.conflict_ids.iter().filter_map(|id| {
-        let part = match actions.choices.get(id)? {
-            Choice::Mine => &ours,
-            Choice::Theirs => &theirs,
-        };
+        let part = actions.choices.get(id)?.pick(&ours, &theirs);
         Some((part.entries.get(id)?, part.home_file(*id)))
     });
     let synced: Vec<_> = clean.pairs().chain(kept).collect();
@@ -369,10 +366,7 @@ impl<'a> Actions<'a> {
         state: &State,
     ) -> Result<()> {
         self.choices.insert(id, choice);
-        let (kept, other) = match choice {
-            Choice::Mine => (ours, theirs),
-            Choice::Theirs => (theirs, ours),
-        };
+        let (kept, other) = choice.pick((ours, theirs), (theirs, ours));
         let Some(entry) = kept.entries.get(&id) else {
             let mut path = &other.entries[&id].path;
             if let Some(recorded) = state.recorded.get(&id) {
@@ -534,10 +528,10 @@ fn merge_upstream(
     } else {
         let session = MergeSession::start(ctx, upstream)?;
         for id in &prediction.conflict_ids {
-            let (tree, commit) = match choices[id] {
-                Choice::Mine => (&ours, &head_before_merge),
-                Choice::Theirs => (&sides.upstream_tree, upstream),
-            };
+            let (tree, commit) = choices[id].pick(
+                (&ours, &head_before_merge),
+                (&sides.upstream_tree, upstream),
+            );
             session.take(*id, tree.contains_key(id).then_some(commit))?;
         }
         if session.has_unmerged_paths()? {

@@ -55,6 +55,16 @@ pub enum Choice {
     Theirs,
 }
 
+impl Choice {
+    /// `mine` for [`Choice::Mine`], `theirs` for [`Choice::Theirs`].
+    pub(crate) fn pick<T>(self, mine: T, theirs: T) -> T {
+        match self {
+            Choice::Mine => mine,
+            Choice::Theirs => theirs,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ConflictKind {
     /// This machine and the remote committed the entry differently.

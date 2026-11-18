@@ -16,10 +16,7 @@ pub(crate) const SYNCING: &str = "Syncing…";
 
 /// The side `choice` keeps: `this Mac` or `the remote`.
 pub(crate) fn choice_label(choice: Choice) -> &'static str {
-    match choice {
-        Choice::Mine => "this Mac",
-        Choice::Theirs => "the remote",
-    }
+    choice.pick("this Mac", "the remote")
 }
 
 /// `1 file`, `2 files`.
