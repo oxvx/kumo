@@ -49,9 +49,9 @@ pub trait Prompts {
 /// The version of a conflicting entry to keep.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Choice {
-    /// This machine's version.
+    /// This machine's version: the home file, or the content committed at `HEAD`.
     Mine,
-    /// The remote's version.
+    /// The upstream's version; for a home conflict, the predicted content.
     Theirs,
 }
 
@@ -87,9 +87,10 @@ pub struct Version {
 pub struct Conflict {
     pub kind: ConflictKind,
     /// `None` when this machine removed the entry. Otherwise the content is the home file's, or the
-    /// committed content when the home file is missing.
+    /// content committed at `HEAD` when the home file is missing.
     pub mine: Option<Version>,
-    /// `None` when the remote removed the entry.
+    /// `None` when the upstream removed the entry. For a home conflict, the predicted content,
+    /// which may come from either side.
     pub theirs: Option<Version>,
 }
 

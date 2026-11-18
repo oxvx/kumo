@@ -14,7 +14,8 @@ use crate::state::State;
 use crate::sync::{Ctx, merge};
 use crate::{Error, Result};
 
-/// Temporary files of atomic writes that a killed run can leave at the top of the work tree.
+/// Temporary files of atomic writes that a killed run can leave at the top of the work tree: names
+/// that start with [`atomic::TEMP_PREFIX`] and end with [`atomic::TEMP_SUFFIX`].
 const TEMP_FILE_PATHSPEC: &str = ":(glob).kumo-*.tmp";
 
 /// The subject of the commit that initializes a data repository.

@@ -159,7 +159,7 @@ pub(crate) fn decode_all(
     Ok(contents)
 }
 
-/// The home file of each entry; `None` for a missing file. Any other failure stops the sync.
+/// The home file of each entry; `None` for a missing file.
 pub(crate) fn read_home_files(
     entries: &BTreeMap<EntryId, Entry>,
     home: &Path,

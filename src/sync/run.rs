@@ -23,8 +23,8 @@ use crate::{Error, Result};
 /// Syncs the data repository with `origin`, and the home files with the data repository.
 ///
 /// Every entry is judged, and the version to keep of every conflicting entry is asked for, before
-/// anything changes; cancelling any question changes nothing. A copy of a home file whose path is
-/// the path of a synced entry is refused before anything changes. Nothing is asked when already
+/// anything changes; cancelling any question changes nothing. A backup of a home file whose path
+/// is the path of a synced entry is refused before anything changes. Nothing is asked when already
 /// up to date. Confirmation is asked when there is anything to send, receive, forget or resolve,
 /// when the commits differ, or when the remote branch has no commits. When every home file is
 /// applied without error, [`State::base_commit`] moves to `HEAD`.
@@ -362,7 +362,10 @@ struct Actions<'a> {
     /// Predicted entries whose home file differs from the predicted content and is not known to be
     /// unchanged since the last sync.
     home_conflicts: Vec<EntryId>,
-    /// The version kept of each conflicting entry.
+    /// The version kept of each repository conflict, and of each home conflict kept as this
+    /// machine's, because sending its home file can make the entry conflict in the merge.
+    /// [`merge_upstream`] returns [`Error::UnexpectedMerge`] when an entry that conflicts in the
+    /// merge has no choice here.
     choices: BTreeMap<EntryId, Choice>,
 }
 

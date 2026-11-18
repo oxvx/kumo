@@ -147,9 +147,10 @@ fn catalog_group(path: &HomePath) -> Group {
         .map_or(Group::Other, |(group, _)| *group)
 }
 
-/// Every tracked entry at `HEAD`, then the catalog files that exist and the paths of `extra`,
-/// leaving out those tracked at the same path, ignoring ASCII case; sorted by group, then path.
-/// Home files are read only to judge them, and a problem with one of them is kept in its row.
+/// A row for each entry committed at `HEAD`, then for each catalog path whose state is not
+/// [`FileState::Missing`] and each path of `extra`, leaving out a path that, ignoring ASCII case,
+/// already has a row; sorted by group, then path. Home files are read only to judge them, and a
+/// problem with one of them is kept in its row.
 pub fn list_files(ctx: &Ctx, extra: &[HomePath]) -> Result<Vec<FileRow>> {
     let home = &ctx.env().home;
     let data_repo = &ctx.paths().data_repo;
@@ -339,8 +340,8 @@ struct NewEntry<'f> {
     file: &'f HomeFile,
 }
 
-/// The stores of the entries to add, and the data key made for them, which is kept in the
-/// session only once the commit is saved.
+/// The stores of the entries to add, in their order, and the key id and store keys of the data key
+/// created for them; `None` when no data key was created.
 struct Encoded {
     stores: Vec<Vec<u8>>,
     new_keys: Option<(KeyId, StoreKeys)>,
