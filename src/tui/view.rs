@@ -4,9 +4,9 @@
 mod ask;
 mod busy;
 mod files;
-mod first_run;
 mod menu;
 mod notes;
+mod setup;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -94,8 +94,8 @@ pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme)
     let page = match app.screen() {
         Screen::Busy(label) => busy::page(label),
         Screen::Ask(ask) => ask::page(ask, theme),
-        Screen::FirstRun(form) => first_run::page(form, theme),
-        Screen::NameMachine(input) => first_run::name_page(input, theme),
+        Screen::FirstRun(form) => setup::page(form, theme),
+        Screen::NameMachine(input) => setup::name_page(input, theme),
         Screen::Menu(item) => menu::page(*item, theme),
         Screen::Files(list) => list_page(list),
         Screen::ChooseValues(converting) => list_page(&converting.list),
