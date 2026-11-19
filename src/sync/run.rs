@@ -16,8 +16,8 @@ use crate::sync::commit::{RepoWrite, commit_message, encode_store, merge_subject
 use crate::sync::detect::{self, Decision, EntryTree};
 use crate::sync::merge::MergeSession;
 use crate::sync::{
-    Choice, Conflict, ConflictKind, Ctx, Prompts, Resolved, Session, SyncOutcome, SyncPlan,
-    Version, sealed_key_at,
+    Choice, Conflict, ConflictKind, Ctx, NO_SEALED_KEY, Prompts, Resolved, Session, SyncOutcome,
+    SyncPlan, Version, sealed_key_at,
 };
 use crate::{Error, Result};
 
@@ -222,9 +222,7 @@ impl Sides {
         let prediction = detect::predict_merge(&merge_base_tree, &head_tree, &upstream_tree);
         let has_entries = !(prediction.tree.is_empty() && prediction.conflict_ids.is_empty());
         if has_entries && sealed_key.is_none() {
-            return Err(Error::InvalidManifest(
-                "entries exist but there is no sealed key",
-            ));
+            return Err(Error::InvalidManifest(NO_SEALED_KEY));
         }
         Ok(Self {
             head_at_start: head,

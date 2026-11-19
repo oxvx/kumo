@@ -14,7 +14,7 @@ use std::fmt;
 use secrecy::ExposeSecret;
 
 pub use run::run_sync;
-pub use status::{RepoStatus, status, tracked_entries};
+pub use status::{RepoStatus, TrackedEntry, status, tracked_entries, tracked_entry};
 
 use crate::config::{Config, MachineName};
 use crate::crypto::kdf::KdfParams;
@@ -31,6 +31,9 @@ use crate::{Error, Result};
 
 /// Times the passphrase is asked for before giving up.
 const PASSPHRASE_ATTEMPTS: usize = 3;
+
+/// The [`Error::InvalidManifest`] reason for entries without a sealed key.
+pub(crate) const NO_SEALED_KEY: &str = "entries exist but there is no sealed key";
 
 /// Questions the engine asks the user. A `None` answer, or `false` from `confirm`, means the user
 /// cancelled.

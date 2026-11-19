@@ -4,7 +4,7 @@
 use crate::config::MachineName;
 use crate::crypto::StoreKeys;
 use crate::data::codec;
-use crate::data::entry::{Entry, EntryId};
+use crate::data::entry::{Encryption, Entry, EntryId};
 use crate::data::manifest::Manifest;
 use crate::data::{KUMO_PATHS, MANIFEST_FILE, entry_file, store_file};
 use crate::fs::atomic;
@@ -47,6 +47,12 @@ pub(crate) fn update_subject(paths: &[&HomePath]) -> String {
         [path] => format!("Update {path}"),
         _ => format!("Update {} files", paths.len()),
     }
+}
+
+/// The subject of a commit that changes the encryption of `path` to `to`:
+/// `Change encryption of <path> to <name>`, where the name is [`Encryption::name`].
+pub(crate) fn convert_subject(path: &HomePath, to: &Encryption) -> String {
+    format!("Change encryption of {path} to {}", to.name())
 }
 
 /// The subject of the commit that merges `origin/<branch>`.
@@ -159,6 +165,7 @@ impl Drop for RepoWrite<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::syntax::{Secrets, Syntax};
 
     #[test]
     fn temp_files_match_the_names_of_atomic_writes() {
@@ -187,6 +194,20 @@ mod tests {
         );
         assert_eq!(update_subject(&[&a]), "Update ~/.zshrc");
         assert_eq!(update_subject(&[&a, &b]), "Update 2 files");
+        assert_eq!(
+            convert_subject(&a, &Encryption::None),
+            "Change encryption of ~/.zshrc to none"
+        );
+        assert_eq!(
+            convert_subject(&b, &Encryption::File),
+            "Change encryption of ~/.gitconfig to file"
+        );
+        let values =
+            Encryption::Values(Secrets::new(Syntax::Dotenv, vec!["API_TOKEN".to_owned()]).unwrap());
+        assert_eq!(
+            convert_subject(&a, &values),
+            "Change encryption of ~/.zshrc to values"
+        );
         assert_eq!(merge_subject("main"), "Merge origin/main");
     }
 

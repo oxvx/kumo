@@ -2,12 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use crate::Result;
 use crate::config::MachineName;
 use crate::data::entry::{Entry, EntryId};
+use crate::git::CommitId;
 use crate::state::State;
 use crate::sync::Ctx;
 use crate::sync::detect;
+use crate::{Error, Result};
 
 /// What the data repository looked like when [`status`] read it.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -47,4 +48,34 @@ pub fn tracked_entries(ctx: &Ctx) -> Result<BTreeMap<EntryId, Entry>> {
         Some(head) => detect::read_entries(git, &detect::entry_tree(git, &head)?),
         None => Ok(BTreeMap::new()),
     }
+}
+
+/// One entry committed at `HEAD`, as [`tracked_entry`] read it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct TrackedEntry {
+    /// The commit `HEAD` pointed to when the entry was read.
+    pub head: CommitId,
+    pub entry: Entry,
+    /// The entry's store at `head`.
+    pub stored: Vec<u8>,
+}
+
+/// Entry `id` committed at `HEAD` and its store, after checking the layout of every entry at
+/// `HEAD`. [`Error::NotTracked`] before the first commit and when `HEAD` has no entry `id`.
+pub fn tracked_entry(ctx: &Ctx, id: EntryId) -> Result<TrackedEntry> {
+    let git = ctx.git();
+    let head = git.head()?.ok_or(Error::NotTracked)?;
+    let tree = detect::entry_tree(git, &head)?;
+    let blobs = tree.get(&id).ok_or(Error::NotTracked)?;
+    let [entry_bytes, stored]: [Vec<u8>; 2] = git
+        .read_blobs(&[blobs.entry_blob.clone(), blobs.store_blob.clone()])?
+        .try_into()
+        .map_err(|_| Error::GitOutput {
+            command: "cat-file",
+        })?;
+    Ok(TrackedEntry {
+        head,
+        entry: Entry::from_toml(id, &entry_bytes)?,
+        stored,
+    })
 }

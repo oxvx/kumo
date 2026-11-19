@@ -6,6 +6,7 @@ mod cli;
 mod codec;
 mod commit;
 mod conflicts;
+mod convert;
 mod files;
 mod fixtures;
 mod git;
