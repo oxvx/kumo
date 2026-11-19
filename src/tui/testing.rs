@@ -4,7 +4,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::data::entry::{Encryption, Entry, EntryId};
 use crate::fs::home::HomePath;
-use crate::ops::files::{FileRow, FileState, Group};
+use crate::ops::files::{FileRow, FileState, Group, Scan, Variables};
 use crate::sync::safety::SecretWarning;
 use crate::sync::{Choice, Conflict, ConflictKind, RepoStatus, Resolved, SyncPlan, Version};
 use crate::tui::Event;
@@ -36,14 +36,15 @@ pub(crate) fn file_row(rel: &str, group: Group, state: FileState) -> FileRow {
     }
 }
 
-/// A file that can be added, with `names` that look like secrets.
+/// A file that can be added, with `names` that look like secrets, and that assigns no variables.
 pub(crate) fn addable(names: &[&str]) -> FileState {
-    FileState::Addable {
+    FileState::Addable(Scan {
         warning: SecretWarning {
             names: names.iter().map(|name| (*name).to_owned()).collect(),
             private_key: false,
         },
-    }
+        variables: Variables::Offered(Vec::new()),
+    })
 }
 
 /// `~/.zshrc` tracked, `~/.gitconfig` with a token, and a typed path `~/.nope` that is missing.

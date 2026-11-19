@@ -24,13 +24,13 @@ impl Item {
     pub(crate) fn markable(&self) -> bool {
         matches!(
             self.row.state,
-            FileState::Tracked { .. } | FileState::Addable { .. }
+            FileState::Tracked { .. } | FileState::Addable(_)
         )
     }
 
     /// Whether the file is marked to be added.
     pub(crate) fn adding(&self) -> bool {
-        self.marked && matches!(self.row.state, FileState::Addable { .. })
+        self.marked && matches!(self.row.state, FileState::Addable(_))
     }
 
     /// Whether the file is marked to stop tracking it.
@@ -176,7 +176,7 @@ impl FileList {
                         && matches!(
                             (&before.row.state, &item.row.state),
                             (FileState::Tracked { .. }, FileState::Tracked { .. })
-                                | (FileState::Addable { .. }, FileState::Addable { .. })
+                                | (FileState::Addable(_), FileState::Addable(_))
                         );
                     item.unencrypted = before.unencrypted;
                 }
@@ -264,7 +264,7 @@ impl FileList {
         for item in &self.items {
             match &item.row.state {
                 FileState::Tracked { id, .. } if item.marked => changes.untrack.push(*id),
-                FileState::Addable { .. } if item.marked => changes.add.push(NewFile {
+                FileState::Addable(_) if item.marked => changes.add.push(NewFile {
                     path: item.row.path.clone(),
                     encryption: if item.unencrypted {
                         Encryption::None

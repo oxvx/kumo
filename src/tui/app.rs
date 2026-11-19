@@ -625,7 +625,7 @@ impl App {
         let item = &list.items()[at];
         let note = report::typed_path_note(&item.row.path, &item.row.state);
         match item.row.state {
-            FileState::Addable { .. } => list.mark_at(at),
+            FileState::Addable(_) => list.mark_at(at),
             FileState::Tracked { .. } => {}
             FileState::Missing | FileState::SameFileAs(_) | FileState::Refused(_) => {
                 list.forget_typed_path(path);

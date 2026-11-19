@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::str::FromStr;
 
+use super::Unreadable;
 use crate::crypto::values::is_token;
 use crate::{Error, Result};
 
@@ -155,6 +156,38 @@ fn ends_inside_quote(value: &str) -> bool {
         }
     }
     quote.is_some()
+}
+
+/// A variable that a dotenv file assigns.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Assigned {
+    pub(crate) name: String,
+    /// Whether any assignment of the variable has a value that ends inside a quote.
+    pub(crate) open_quote: bool,
+}
+
+/// The assigned variables, each once, in the order of their first assignment.
+/// [`Unreadable::Unparseable`] for a line that is not an assignment, comment or blank line.
+pub(crate) fn variables(text: &str) -> std::result::Result<Vec<Assigned>, Unreadable> {
+    let mut assigned: Vec<Assigned> = Vec::new();
+    for line in lines(text) {
+        let (var, value) = match line.kind {
+            LineKind::Assignment { var, value } => (var, value),
+            LineKind::Unparseable => {
+                return Err(Unreadable::Unparseable { line: line.number });
+            }
+            LineKind::Blank | LineKind::Comment => continue,
+        };
+        let open_quote = ends_inside_quote(&text[value]);
+        match assigned.iter_mut().find(|a| a.name == var) {
+            Some(existing) => existing.open_quote |= open_quote,
+            None => assigned.push(Assigned {
+                name: var.to_owned(),
+                open_quote,
+            }),
+        }
+    }
+    Ok(assigned)
 }
 
 /// Replaces every value of a secret variable with `encrypt(var, value)`. Every other byte is kept.
@@ -367,6 +400,61 @@ mod tests {
         ] {
             assert!(!ends_inside_quote(closed), "{closed}");
         }
+    }
+
+    fn assigned(name: &str, open_quote: bool) -> Assigned {
+        Assigned {
+            name: name.to_owned(),
+            open_quote,
+        }
+    }
+
+    #[test]
+    fn lists_variables_once_in_first_assignment_order() {
+        let text = "# c\nB=1\n\n  # d\nexport A=2\r\nB=3\r\n \t\nexport\tC = 4";
+        assert_eq!(
+            variables(text).unwrap(),
+            [
+                assigned("B", false),
+                assigned("A", false),
+                assigned("C", false)
+            ]
+        );
+        assert_eq!(variables("").unwrap(), Vec::<Assigned>::new());
+        assert_eq!(variables("# only\n\n").unwrap(), Vec::<Assigned>::new());
+    }
+
+    #[test]
+    fn marks_variables_with_an_open_quote() {
+        let text = "A=\"open\nB=\"closed\"\nC='x'\nC='y\nD=\"a\\\"\"\nE='y\nE='x'\n";
+        assert_eq!(
+            variables(text).unwrap(),
+            [
+                assigned("A", true),
+                assigned("B", false),
+                assigned("C", true),
+                assigned("D", false),
+                assigned("E", true)
+            ]
+        );
+        assert_eq!(variables("A=\"x\r\n").unwrap(), [assigned("A", true)]);
+        assert_eq!(variables("A=\"x\"\r\n").unwrap(), [assigned("A", false)]);
+    }
+
+    #[test]
+    fn lists_export_as_a_variable_name() {
+        assert_eq!(
+            variables("export=1\nexport A=2\n").unwrap(),
+            [assigned("export", false), assigned("A", false)]
+        );
+    }
+
+    #[test]
+    fn variables_rejects_unparseable_lines_by_number() {
+        assert_eq!(
+            variables("A=1\n# c\nsecret garbage\n"),
+            Err(Unreadable::Unparseable { line: 3 })
+        );
     }
 
     /// Stands in for encryption: `<NAME:value length>`.

@@ -238,8 +238,8 @@ pub(super) fn changes_notes(items: &[Item]) -> Vec<Note> {
         .iter()
         .filter(|item| item.adding() && item.unencrypted)
     {
-        if let FileState::Addable { warning } = &item.row.state {
-            for text in secrets(&item.row.path, warning) {
+        if let FileState::Addable(scan) = &item.row.state {
+            for text in secrets(&item.row.path, &scan.warning) {
                 notes.push(Note::Warning(text));
                 warned = true;
             }
@@ -285,7 +285,7 @@ pub(super) fn conflict_notes(conflict: &Conflict) -> Vec<Note> {
 /// What was found at a typed path `shown` in `state`: a failure when it cannot be added.
 pub(super) fn typed_path_note(shown: &HomePath, state: &FileState) -> Note {
     match state {
-        FileState::Addable { .. } => Note::Info(format!("Marked {shown} to add.")),
+        FileState::Addable(_) => Note::Info(format!("Marked {shown} to add.")),
         FileState::Tracked { .. } => Note::Info(format!("{shown} is already tracked.")),
         FileState::Missing => Note::Failed(format!("{shown} does not exist.")),
         FileState::SameFileAs(other) => Note::Failed(format!(

@@ -3,7 +3,8 @@ use std::os::unix::fs::symlink;
 use kumo::Error;
 use kumo::data::entry::{Encryption, EntryId};
 use kumo::ops::files::{
-    AddedFile, Applied, Changes, FileRow, FileState, Group, NewFile, Refusal, apply, list_files,
+    AddedFile, Applied, Changes, FileRow, FileState, Group, NewFile, Refusal, Scan, Variable,
+    Variables, apply, list_files,
 };
 use kumo::state::State;
 use kumo::sync::{Ctx, Session, status, tracked_entries};
@@ -80,12 +81,57 @@ fn only_existing_catalog_files_and_the_tracked_files_are_listed_by_group() {
         }
     );
     assert_eq!(*rows[1].2, FileState::Refused(Refusal::NotAFile));
-    let FileState::Addable { warning } = rows[2].2 else {
+    let FileState::Addable(Scan { warning, variables }) = rows[2].2 else {
         panic!("{:?}", rows[2]);
     };
     assert_eq!(warning.names, ["token"]);
-    assert!(matches!(rows[3].2, FileState::Addable { .. }));
+    assert_eq!(*variables, Variables::Unparseable { line: 1 });
+    assert!(matches!(rows[3].2, FileState::Addable(_)));
     assert!(matches!(rows[4].2, FileState::Tracked { id, .. } if *id == testrc));
+}
+
+#[test]
+fn addable_files_offer_their_variables() {
+    let (_remote, a, ctx) = started();
+    a.write_home(
+        ".env",
+        b"# app\nPORT=8080\nexport API_KEY=x\nNOTE=\"open\n",
+        0o600,
+    );
+    a.write_home(".blob", b"\x00\xff\xfe\n", 0o600);
+    a.write_home(".blank", b"", 0o600);
+    let list = list_files(
+        &ctx,
+        &[home_path(".env"), home_path(".blob"), home_path(".blank")],
+    )
+    .unwrap();
+    let variables: Vec<(String, &Variables)> = rows(&list)
+        .into_iter()
+        .map(|(_, path, state)| match state {
+            FileState::Addable(scan) => (path, &scan.variables),
+            state => panic!("{path}: {state:?}"),
+        })
+        .collect();
+    let variable = |name: &str, suggested, open_quote| Variable {
+        name: name.to_owned(),
+        suggested,
+        open_quote,
+    };
+    assert_eq!(
+        variables,
+        [
+            (".blank".to_owned(), &Variables::Offered(Vec::new())),
+            (".blob".to_owned(), &Variables::NotUtf8),
+            (
+                ".env".to_owned(),
+                &Variables::Offered(vec![
+                    variable("PORT", false, false),
+                    variable("API_KEY", true, false),
+                    variable("NOTE", false, true),
+                ])
+            ),
+        ]
+    );
 }
 
 #[test]

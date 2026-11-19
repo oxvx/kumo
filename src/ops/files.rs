@@ -6,6 +6,8 @@ use std::path::Path;
 use crate::crypto::{ContentHash, KeyId, StoreKeys};
 use crate::data::entry::{Encryption, Entry, EntryId};
 use crate::data::manifest::Manifest;
+use crate::data::syntax::dotenv::Assigned;
+use crate::data::syntax::{Syntax, Unreadable};
 use crate::data::{MANIFEST_FILE, entry_file, store_file};
 use crate::fs;
 use crate::fs::home::{FileId, HomeFile, HomePath, file_id_of, read_home_file};
@@ -76,8 +78,8 @@ pub struct FileRow {
 pub enum FileState {
     /// Tracked by the entry `id`.
     Tracked { id: EntryId, encryption: Encryption },
-    /// Can be added. `warning` applies when it is added without encryption.
-    Addable { warning: SecretWarning },
+    /// Can be added; the [`Scan`] is of its content.
+    Addable(Scan),
     /// The same file is tracked at another path.
     SameFileAs(HomePath),
     /// No file is found at the path.
@@ -109,6 +111,82 @@ impl Refusal {
             Error::InvalidHomePath { .. } => Self::InDataRepository,
             error => Self::Other(error.to_string()),
         }
+    }
+}
+
+/// A variable that a home file assigns, offered for values encryption.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Variable {
+    pub name: String,
+    /// The name looks like it holds a secret: it is one of [`SecretWarning::names`].
+    pub suggested: bool,
+    /// An assignment of the variable has a value that ends inside a quote, so its values cannot
+    /// be encrypted.
+    pub open_quote: bool,
+}
+
+/// The variables of a home file read as a dotenv file.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Variables {
+    /// The file is a dotenv file; its variables, each once, in the order of their first
+    /// assignment. Empty when the file assigns nothing, such as an empty file or one of only
+    /// comments.
+    Offered(Vec<Variable>),
+    /// The file is not UTF-8.
+    NotUtf8,
+    /// Line `line`, counted from 1, is not an assignment, comment or blank line.
+    Unparseable { line: usize },
+}
+
+impl Variables {
+    /// The offered variables; empty unless [`Variables::Offered`].
+    pub fn offered(&self) -> &[Variable] {
+        match self {
+            Self::Offered(variables) => variables,
+            Self::NotUtf8 | Self::Unparseable { .. } => &[],
+        }
+    }
+
+    /// An offered variable has no open quote, so values encryption can be chosen.
+    pub fn choosable(&self) -> bool {
+        self.offered().iter().any(|variable| !variable.open_quote)
+    }
+}
+
+/// What a file's content holds.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Scan {
+    /// Applies when the content is stored without encryption.
+    pub warning: SecretWarning,
+    /// The variables values encryption can offer.
+    pub variables: Variables,
+}
+
+impl Scan {
+    /// The scan of the content `bytes`.
+    pub fn of(bytes: &[u8]) -> Self {
+        let warning = safety::scan(bytes);
+        let variables = variables(bytes, &warning);
+        Self { warning, variables }
+    }
+}
+
+/// The variables of `bytes` read as a dotenv file, where `warning` is [`safety::scan`] of the same
+/// `bytes`.
+fn variables(bytes: &[u8], warning: &SecretWarning) -> Variables {
+    match Syntax::Dotenv.variables(bytes) {
+        Ok(assigned) => Variables::Offered(
+            assigned
+                .into_iter()
+                .map(|Assigned { name, open_quote }| Variable {
+                    suggested: warning.names.contains(&name),
+                    name,
+                    open_quote,
+                })
+                .collect(),
+        ),
+        Err(Unreadable::NotUtf8) => Variables::NotUtf8,
+        Err(Unreadable::Unparseable { line }) => Variables::Unparseable { line },
     }
 }
 
@@ -202,12 +280,12 @@ fn file_state(
     tracked: &[(&Entry, Option<FileId>)],
 ) -> FileState {
     match read_home_file(path, home, data_repo) {
-        Ok(file) => match tracked.iter().find(|(_, id)| *id == Some(file.file_id)) {
-            Some((entry, _)) => FileState::SameFileAs(entry.path.clone()),
-            None => FileState::Addable {
-                warning: safety::scan(&file.bytes),
-            },
-        },
+        Ok(file) => {
+            if let Some((entry, _)) = tracked.iter().find(|(_, id)| *id == Some(file.file_id)) {
+                return FileState::SameFileAs(entry.path.clone());
+            }
+            FileState::Addable(Scan::of(&file.bytes))
+        }
         Err(Error::HomeFileMissing { .. }) => FileState::Missing,
         Err(e) => FileState::Refused(Refusal::of(e)),
     }
@@ -465,6 +543,63 @@ mod tests {
         for (_, path) in CATALOG {
             let path: HomePath = path.parse().unwrap();
             assert!(seen.insert(path.folded()), "{path} twice");
+        }
+    }
+
+    fn variable(name: &str, suggested: bool, open_quote: bool) -> Variable {
+        Variable {
+            name: name.to_owned(),
+            suggested,
+            open_quote,
+        }
+    }
+
+    #[test]
+    fn variables_are_suggested_from_the_warning() {
+        let bytes = b"PORT=8080\nAPI_TOKEN=x\nNOTE=\"open\nAPI_TOKEN=y\napi_token=z\n";
+        assert_eq!(
+            variables(bytes, &safety::scan(bytes)),
+            Variables::Offered(vec![
+                variable("PORT", false, false),
+                variable("API_TOKEN", true, false),
+                variable("NOTE", false, true),
+                variable("api_token", true, false),
+            ])
+        );
+        assert_eq!(
+            variables(b"# only\n\n", &SecretWarning::default()),
+            Variables::Offered(Vec::new())
+        );
+    }
+
+    #[test]
+    fn variables_of_files_that_are_not_dotenv() {
+        let bytes = b"A=\xff\n";
+        assert_eq!(variables(bytes, &safety::scan(bytes)), Variables::NotUtf8);
+        let bytes = b"A=1\n# c\n[section]\n";
+        assert_eq!(
+            variables(bytes, &safety::scan(bytes)),
+            Variables::Unparseable { line: 3 }
+        );
+    }
+
+    #[test]
+    fn only_offered_variables_without_an_open_quote_are_choosable() {
+        let open = Variables::Offered(vec![variable("NOTE", false, true)]);
+        assert_eq!(open.offered(), [variable("NOTE", false, true)]);
+        assert!(!open.choosable());
+        let closed = Variables::Offered(vec![
+            variable("NOTE", false, true),
+            variable("PORT", false, false),
+        ]);
+        assert!(closed.choosable());
+        for variables in [
+            Variables::Offered(Vec::new()),
+            Variables::NotUtf8,
+            Variables::Unparseable { line: 1 },
+        ] {
+            assert_eq!(variables.offered(), []);
+            assert!(!variables.choosable());
         }
     }
 }

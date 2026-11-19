@@ -22,6 +22,26 @@ impl Syntax {
             Self::Dotenv => "dotenv",
         }
     }
+
+    /// The variables a file assigns, each once, in the order of their first assignment.
+    pub(crate) fn variables(
+        self,
+        bytes: &[u8],
+    ) -> std::result::Result<Vec<dotenv::Assigned>, Unreadable> {
+        let text = std::str::from_utf8(bytes).map_err(|_| Unreadable::NotUtf8)?;
+        match self {
+            Self::Dotenv => dotenv::variables(text),
+        }
+    }
+}
+
+/// Why [`Syntax::variables`] cannot read a file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Unreadable {
+    /// The content is not UTF-8.
+    NotUtf8,
+    /// Line `line`, counted from 1, is not one the syntax can read.
+    Unparseable { line: usize },
 }
 
 impl TryFrom<String> for Syntax {
@@ -123,5 +143,16 @@ mod tests {
             dotenv_secrets(&["1A"]),
             Err(Error::InvalidVarName(_))
         ));
+    }
+
+    #[test]
+    fn variables_reject_non_utf8() {
+        assert_eq!(
+            Syntax::Dotenv.variables(b"A=\xff\n"),
+            Err(Unreadable::NotUtf8)
+        );
+        let vars = Syntax::Dotenv.variables(b"A=1\n").unwrap();
+        assert_eq!(vars.len(), 1);
+        assert_eq!(vars[0].name, "A");
     }
 }
