@@ -1,22 +1,35 @@
-//! The Files list and the question before applying it.
+//! The Files list, the question before applying it and the question before changing the
+//! encryption of a tracked file.
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::data::entry::Encryption;
 use crate::ops::files::{FileState, Group};
-use crate::tui::app::{FileList, Item, ListLine, window};
+use crate::tui::app::{EncryptionChoice, FileList, Item, ListLine, Panel, ValuePicker, window};
 use crate::tui::theme::Theme;
 use crate::tui::view::{Key, Page};
-use crate::tui::wording::{APPLY_QUESTION, refusal_label};
+use crate::tui::wording::{APPLY_QUESTION, CONVERT_QUESTION, refusal_label, values_encrypted};
 
 /// Cells before a path: the pointer and the mark.
 const LEAD: usize = 7;
 
-/// The path column takes at most one of this many equal parts of the cells after [`LEAD`].
+/// The path column takes at most one of this many equal parts of the cells after [`LEAD`]; so does
+/// the name column of the value picker.
 const PATH_COLUMN_PARTS: usize = 2;
 
+/// The cells the label of each encryption of the menu takes, so the descriptions after it line up.
+const MENU_LABEL_CELLS: usize = 19;
+
 const PATH_FIELD_KEYS: &[Key] = &[("Enter", "add"), ("Esc", "cancel")];
+const MENU_KEYS: &[Key] = &[("↑/↓", "move"), ("Enter", "choose"), ("Esc", "back")];
+const PICKER_KEYS: &[Key] = &[
+    ("↑/↓", "move"),
+    ("Space", "mark"),
+    ("Enter", "done"),
+    ("Esc", "back"),
+];
+const PICKER_NONE_CHECKED_KEYS: &[Key] = &[("↑/↓", "move"), ("Space", "mark"), ("Esc", "back")];
 const ADD_PATH_KEYS: &[Key] = &[("↑/↓", "move"), ("Enter", "type a path"), ("Esc", "back")];
 const ADDING_KEYS: &[Key] = &[
     ("↑/↓", "move"),
@@ -32,6 +45,12 @@ const MARKABLE_KEYS: &[Key] = &[
     ("Esc", "back"),
 ];
 const FIRST_MARK_KEYS: &[Key] = &[("↑/↓", "move"), ("Space", "mark"), ("Esc", "back")];
+const CONVERTIBLE_KEYS: &[Key] = &[
+    ("↑/↓", "move"),
+    ("Space", "mark"),
+    ("e", "encryption"),
+    ("Esc", "back"),
+];
 const APPLY_KEYS: &[Key] = &[("↑/↓", "move"), ("Enter", "apply"), ("Esc", "back")];
 const MOVE_KEYS: &[Key] = &[("↑/↓", "move"), ("Esc", "back")];
 
@@ -49,6 +68,20 @@ pub(super) fn page(
         progress: running,
         ..Page::default()
     };
+    if let Some(panel) = list.panel() {
+        let item = &list.items()[list.cursor()];
+        let rows = match panel {
+            Panel::Encryption(cursor) => encryption_menu(item, *cursor, theme),
+            Panel::Values(picker) => value_picker(item, picker, visible, width, theme),
+        };
+        for row in rows.into_iter().take(visible) {
+            page.row(row);
+        }
+        while page.rows.len() < visible {
+            page.row(Line::default());
+        }
+        return page;
+    }
     let lines = list.lines();
     let (first, cursor) = list.cursor_lines(&lines);
     let longest = list
@@ -88,10 +121,111 @@ pub(super) fn page(
     page
 }
 
+/// The title of the encryption menu, then a row for each encryption with what it encrypts. The
+/// values row is dimmed when values encryption cannot be chosen for `item`. For a tracked `item`,
+/// `now` ends the row of its encryption.
+fn encryption_menu(item: &Item, cursor: EncryptionChoice, theme: &Theme) -> Vec<Line<'static>> {
+    let path = &item.row.path;
+    let mut rows = vec![Line::styled(format!("Encryption of {path}"), theme.title)];
+    let values = item.values_in_menu();
+    let now = item
+        .tracked_id()
+        .map(|_| EncryptionChoice::of(&item.encryption));
+    for choice in EncryptionChoice::ALL {
+        let (label, description) = match choice {
+            EncryptionChoice::File => ("Encrypted", "the whole file"),
+            EncryptionChoice::Values if values => {
+                ("Values encrypted", "only the values you choose")
+            }
+            EncryptionChoice::Values => ("Values encrypted", "only for files of NAME=value lines"),
+            EncryptionChoice::None => (
+                "Not encrypted",
+                "anyone who can read the remote can read it",
+            ),
+        };
+        let pointer = if choice == cursor { " › " } else { "   " };
+        let dimmed = choice == EncryptionChoice::Values && !values;
+        let (line_style, description_style) = if dimmed {
+            (theme.dimmed, Style::new())
+        } else {
+            (Style::new(), theme.text)
+        };
+        let mut spans = vec![
+            Span::styled(pointer, theme.bullet),
+            Span::raw(format!("{label:<MENU_LABEL_CELLS$}")),
+            Span::styled(description, description_style),
+        ];
+        if now == Some(choice) {
+            spans.push(Span::styled("  now", theme.value));
+        }
+        rows.push(Line::from(spans).style(line_style));
+    }
+    rows
+}
+
+/// The title of `picker` of `item`, then its variables around the cursor, `visible` rows in all:
+/// each with its mark and name, then `looks secret` for a suggested one or `unclosed quote`,
+/// dimmed, for one that cannot be checked.
+fn value_picker(
+    item: &Item,
+    picker: &ValuePicker,
+    visible: usize,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let path = &item.row.path;
+    let mut rows = vec![Line::styled(
+        format!("Values to encrypt in {path}"),
+        theme.title,
+    )];
+    let variables = picker.variables();
+    let longest = variables
+        .iter()
+        .map(|variable| Span::raw(variable.name.as_str()).width())
+        .max()
+        .unwrap_or(0);
+    let column = longest
+        .min(width.saturating_sub(LEAD) / PATH_COLUMN_PARTS)
+        .max(1);
+    let shown = visible.saturating_sub(1);
+    let cursor = picker.cursor();
+    for (at, variable) in variables
+        .iter()
+        .enumerate()
+        .skip(window(picker.top(), cursor, cursor, shown))
+        .take(shown)
+    {
+        let pointer = if at == cursor { " › " } else { "   " };
+        let mark = if picker.checked()[at] { "[x] " } else { "[ ] " };
+        let mut spans = vec![
+            Span::styled(pointer, theme.bullet),
+            Span::raw(mark),
+            Span::raw(format!("{}  ", fit_end(&variable.name, column))),
+        ];
+        let line = if variable.open_quote {
+            spans.push(Span::raw("unclosed quote"));
+            Line::from(spans).style(theme.dimmed)
+        } else {
+            if variable.suggested {
+                spans.push(Span::styled("looks secret", theme.warning));
+            }
+            Line::from(spans)
+        };
+        rows.push(line);
+    }
+    rows
+}
+
 /// The keys that do something with the cursor where it is.
 fn keys(list: &FileList) -> &'static [Key] {
     if list.path_field().is_some() {
         return PATH_FIELD_KEYS;
+    }
+    match list.panel() {
+        Some(Panel::Encryption(_)) => return MENU_KEYS,
+        Some(Panel::Values(picker)) if picker.any_checked() => return PICKER_KEYS,
+        Some(Panel::Values(_)) => return PICKER_NONE_CHECKED_KEYS,
+        None => {}
     }
     let Some(item) = list.items().get(list.cursor()) else {
         return ADD_PATH_KEYS;
@@ -99,6 +233,7 @@ fn keys(list: &FileList) -> &'static [Key] {
     match (item.markable(), item.adding(), list.any_marked()) {
         (_, true, _) => ADDING_KEYS,
         (true, false, true) => MARKABLE_KEYS,
+        (true, false, false) if item.convertible() => CONVERTIBLE_KEYS,
         (true, false, false) => FIRST_MARK_KEYS,
         (false, _, true) => APPLY_KEYS,
         (false, _, false) => MOVE_KEYS,
@@ -112,6 +247,19 @@ pub(super) fn confirm_page(theme: &Theme) -> Page {
         ..Page::default()
     };
     page.row(Line::styled(format!("{APPLY_QUESTION} (y/n)"), theme.title));
+    page
+}
+
+/// Asks whether to change the encryption of a tracked file.
+pub(super) fn convert_page(theme: &Theme) -> Page {
+    let mut page = Page {
+        keys: &[("y/Enter", "change"), ("n/Esc", "back")],
+        ..Page::default()
+    };
+    page.row(Line::styled(
+        format!("{CONVERT_QUESTION} (y/n)"),
+        theme.title,
+    ));
     page
 }
 
@@ -142,17 +290,34 @@ fn item_line(item: &Item, pointer: &'static str, column: usize, theme: &Theme) -
         }
         (FileState::Addable(scan), true) => {
             spans.push(Span::styled("+ add", theme.added_mark));
-            if item.unencrypted {
-                spans.push(Span::styled("  not encrypted", theme.pending));
-                if !scan.warning.is_empty() {
-                    spans.push(Span::styled("  ! secrets", theme.warning));
+            let secrets_left = match &item.encryption {
+                Encryption::None => {
+                    spans.push(Span::styled("  not encrypted", theme.pending));
+                    !scan.warning.is_empty()
                 }
+                Encryption::Values(secrets) => {
+                    let n = secrets.identifiers().len();
+                    spans.push(Span::styled(
+                        format!("  {}", values_encrypted(n)),
+                        theme.text,
+                    ));
+                    item.private_key_unencrypted() || !item.unencrypted_secrets().is_empty()
+                }
+                Encryption::File => false,
+            };
+            if secrets_left {
+                spans.push(Span::styled("  ! secrets", theme.warning));
             }
         }
         (FileState::Tracked { encryption, .. }, false) => {
             spans.push(Span::styled("tracked", theme.text));
-            if *encryption == Encryption::None {
-                spans.push(Span::styled("  not encrypted", theme.text));
+            match encryption {
+                Encryption::None => spans.push(Span::styled("  not encrypted", theme.text)),
+                Encryption::Values(secrets) => spans.push(Span::styled(
+                    format!("  {}", values_encrypted(secrets.identifiers().len())),
+                    theme.text,
+                )),
+                Encryption::File => {}
             }
         }
         (FileState::Addable(_), false) => {}

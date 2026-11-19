@@ -3,14 +3,16 @@
 
 use std::error::Error as _;
 
-use super::files::Item;
+use super::files::{Item, unencrypted_secrets};
 use super::{Note, diff};
 use crate::Error;
+use crate::data::entry::Encryption;
 use crate::fs::home::HomePath;
-use crate::ops::files::{Applied, FileState};
+use crate::ops::convert::{Converted, Inspection};
+use crate::ops::files::{Applied, FileState, Scan, Variable, Variables};
 use crate::sync::safety::SecretWarning;
 use crate::sync::{Conflict, ConflictKind, Resolved, SyncOutcome, SyncPlan};
-use crate::tui::wording::{choice_label, count, refusal_sentence};
+use crate::tui::wording::{choice_label, count, refusal_sentence, values_encrypted};
 
 /// The cells the kind of each line of a plan takes, so the paths after it line up.
 const PLAN_LABEL_CELLS: usize = 8;
@@ -35,8 +37,11 @@ const MERGE_HINT: &str = "kumo merges only the files it tracks. Merge the remote
 
 const CANNOT_ENCODE_HINT: &str = "Fix the file, or choose another encryption for it in Files.";
 
-/// What a cancelled sync or apply of the files tells the user.
+/// What a cancelled sync, apply of the files or change of an encryption tells the user.
 pub(crate) const CANCELLED: &str = "Cancelled. Nothing was changed.";
+
+/// What Sync does after one file is committed.
+const COMMITTED_HINT: &str = "It is committed on this Mac. Sync sends it to the remote.";
 
 /// A message with optional detail lines and a hint on what to do next.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -129,7 +134,7 @@ impl Report {
             );
         }
         report.hint = Some(match (added.len(), untracked.len()) {
-            (1, 0) => "It is committed on this Mac. Sync sends it to the remote.",
+            (1, 0) => COMMITTED_HINT,
             (_, 0) => "They are committed on this Mac. Sync sends them to the remote.",
             (0, 1) => {
                 "It stays in your home directory. After Sync, your other Macs stop syncing it and \
@@ -144,6 +149,16 @@ impl Report {
                  you stopped tracking stay in your home directory."
             }
         });
+        report
+    }
+
+    /// What changing the encryption of one file did.
+    pub(crate) fn converted(converted: &Converted) -> Self {
+        let mut report = Self::done(&format!("Changed the encryption of {}.", converted.path));
+        report
+            .details
+            .push(format!("Now {}", encryption_label(&converted.to)));
+        report.hint = Some(COMMITTED_HINT);
         report
     }
 
@@ -206,7 +221,8 @@ pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
 }
 
 /// The counts of the marked `items`, a line for each, a warning for each file added without
-/// encryption that looks like it holds secrets, and hints.
+/// encryption that looks like it holds secrets and for each added with values encryption that
+/// leaves names that look like secrets not encrypted, and hints.
 pub(super) fn changes_notes(items: &[Item]) -> Vec<Note> {
     let adding = items.iter().filter(|item| item.adding()).count();
     let untracking = items.iter().filter(|item| item.untracking()).count();
@@ -224,38 +240,174 @@ pub(super) fn changes_notes(items: &[Item]) -> Vec<Note> {
                 "stop tracking"
             )));
         } else if item.adding() {
-            let unencrypted = if item.unencrypted {
-                ", not encrypted"
-            } else {
-                ""
+            let encryption = match &item.encryption {
+                Encryption::None => ", not encrypted".to_owned(),
+                Encryption::Values(secrets) => {
+                    let names = secrets.identifiers();
+                    format!(", {}: {}", values_encrypted(names.len()), named(&names))
+                }
+                Encryption::File => String::new(),
             };
             notes.push(Note::Detail(format!(
-                "{:<CHANGE_LABEL_CELLS$}{path}{unencrypted}",
+                "{:<CHANGE_LABEL_CELLS$}{path}{encryption}",
                 "add"
             )));
         }
     }
-    let mut warned = false;
-    for item in items
-        .iter()
-        .filter(|item| item.adding() && item.unencrypted)
-    {
-        if let FileState::Addable(scan) = &item.row.state {
-            for text in secrets(&item.row.path, &scan.warning) {
-                notes.push(Note::Warning(text));
-                warned = true;
+    let (mut warned_none, mut warned_values) = (false, false);
+    for item in items.iter().filter(|item| item.adding()) {
+        let path = &item.row.path;
+        let texts = match (&item.encryption, &item.row.state) {
+            (Encryption::None, FileState::Addable(scan)) => secrets(path, &scan.warning),
+            (Encryption::Values(_), _) => values_left(item),
+            _ => Vec::new(),
+        };
+        if !texts.is_empty() {
+            match item.encryption {
+                Encryption::Values(_) => warned_values = true,
+                _ => warned_none = true,
             }
         }
+        notes.extend(texts.into_iter().map(Note::Warning));
     }
     if untracking > 0 {
         notes.push(Note::Hint(
             "Files you stop tracking stay in your home directory.",
         ));
     }
-    if warned {
+    if warned_none {
         notes.push(Note::Hint("To encrypt a file, answer n and press e on it."));
     }
+    if warned_values {
+        notes.push(Note::Hint(
+            "To choose more values or encrypt the whole file, answer n and press e on it.",
+        ));
+    }
     notes
+}
+
+/// The line for changing the encryption of `inspection`'s file to `to`, then the warnings for
+/// what `to` leaves not encrypted that its encryption encrypted, the warnings for values of names
+/// that look like secrets `to` leaves not encrypted, and hints: that earlier commits keep the file
+/// as stored before when `to` encrypts more, and to sync the other Macs first. For a change to no
+/// encryption the warnings are those for secrets in the file, or one that the file will not be
+/// encrypted when it has none. Each name is warned about at most once.
+pub(super) fn convert_notes(inspection: &Inspection, to: &Encryption) -> Vec<Note> {
+    let Inspection {
+        path,
+        encryption: from,
+        scan: Scan { warning, variables },
+        ..
+    } = inspection;
+    let offered = variables.offered();
+    let mut notes = vec![Note::Detail(format!(
+        "{:<CHANGE_LABEL_CELLS$}{path}, {} → {}",
+        "change",
+        encryption_label(from),
+        encryption_label(to)
+    ))];
+    let dropped = dropped_values(from, to, offered);
+    let mut warnings = weakened_warnings(path, from, to, warning, &dropped);
+    if let Encryption::Values(chosen) = to {
+        let mut left = unencrypted_secrets(offered, chosen);
+        left.retain(|name| !dropped.contains(name));
+        warnings.extend(values_left_warnings(path, warning.private_key, &left));
+    }
+    notes.extend(warnings.into_iter().map(Note::Warning));
+    if to.encrypts_beyond(from) {
+        notes.push(Note::Hint(
+            "Earlier commits in the remote still hold this file as it was stored before.",
+        ));
+    }
+    notes.push(Note::Hint(
+        "Sync first on your other Macs if they have edits to this file.",
+    ));
+    notes
+}
+
+/// The names of `offered` that values encryption `from` encrypts and values encryption `to` does
+/// not, in their order in `from`. Empty unless both are values encryption.
+fn dropped_values<'a>(from: &'a Encryption, to: &Encryption, offered: &[Variable]) -> Vec<&'a str> {
+    let (Encryption::Values(old), Encryption::Values(new)) = (from, to) else {
+        return Vec::new();
+    };
+    let mut dropped = missing_from(old.identifiers(), &new.identifiers());
+    dropped.retain(|name| offered.iter().any(|variable| variable.name == *name));
+    dropped
+}
+
+/// The warnings for what changing the file at `path` from `from` to `to` leaves not encrypted that
+/// `from` encrypted. For no encryption, the warnings for secrets `warning` names, or that the file
+/// will not be encrypted when it names none; for values encryption from file encryption, that only
+/// the chosen values stay encrypted; and for values encryption from values encryption, that the
+/// values of `dropped` will not be encrypted.
+fn weakened_warnings(
+    path: &HomePath,
+    from: &Encryption,
+    to: &Encryption,
+    warning: &SecretWarning,
+    dropped: &[&str],
+) -> Vec<String> {
+    match (from, to) {
+        (Encryption::None, _) | (_, Encryption::File) => Vec::new(),
+        (_, Encryption::None) => {
+            let secrets = secrets(path, warning);
+            if secrets.is_empty() {
+                vec![format!(
+                    "{path} will not be encrypted. Anyone who can read the remote can read it \
+                     after Sync."
+                )]
+            } else {
+                secrets
+            }
+        }
+        (Encryption::File, Encryption::Values(_)) => vec![format!(
+            "Only the chosen values of {path} stay encrypted. Anyone who can read the remote can \
+             read the rest after Sync."
+        )],
+        (Encryption::Values(_), Encryption::Values(_)) if dropped.is_empty() => Vec::new(),
+        (Encryption::Values(_), Encryption::Values(_)) => vec![format!(
+            "The values of {} in {path} will not be encrypted. Anyone who can read the remote can \
+             read them after Sync.",
+            named(dropped)
+        )],
+    }
+}
+
+/// Why values encryption cannot be chosen for the file at `path` whose content has `variables`.
+pub(super) fn no_values(path: &HomePath, variables: &Variables) -> String {
+    match variables {
+        Variables::NotUtf8 => format!("{path} is not text, so its values cannot be encrypted."),
+        Variables::Unparseable { line } => {
+            format!("Line {line} of {path} is not NAME=value, so its values cannot be encrypted.")
+        }
+        Variables::Offered(_) => format!("{path} has no values that can be encrypted."),
+    }
+}
+
+/// That the file at `path` already has `encryption`.
+pub(super) fn already(path: &HomePath, encryption: &Encryption) -> String {
+    format!("{path} is already {}.", encryption_label(encryption))
+}
+
+/// `encrypted`, `not encrypted`, or for values encryption the count and names of its values.
+fn encryption_label(encryption: &Encryption) -> String {
+    match encryption {
+        Encryption::File => "encrypted".to_owned(),
+        Encryption::None => "not encrypted".to_owned(),
+        Encryption::Values(secrets) => {
+            let names = secrets.identifiers();
+            format!("{}: {}", values_encrypted(names.len()), named(&names))
+        }
+    }
+}
+
+/// The names of `names` that `others` does not have, in their order.
+fn missing_from<'a>(names: Vec<&'a str>, others: &[&str]) -> Vec<&'a str> {
+    names
+        .into_iter()
+        .filter(|name| !others.contains(name))
+        .collect()
 }
 
 /// What `conflict` is: for a repository conflict, which side changed it. Then how the two versions
@@ -300,23 +452,58 @@ pub(super) fn typed_path_note(shown: &HomePath, state: &FileState) -> Note {
 /// The warnings for `path` added without encryption: a private key, and names that look like
 /// secrets, at most three of them named.
 fn secrets(path: &HomePath, warning: &SecretWarning) -> Vec<String> {
-    const NAMED: usize = 3;
     let mut warnings = Vec::new();
     if warning.private_key {
         warnings.push(format!("{path} is not encrypted and holds a private key."));
     }
     if !warning.names.is_empty() {
-        let shown = warning.names[..warning.names.len().min(NAMED)].join(", ");
-        let names = match warning.names.len().saturating_sub(NAMED) {
-            0 => shown,
-            more => format!("{shown} and {more} more"),
-        };
         warnings.push(format!(
             "{path} is not encrypted and has names that look like secrets: {}.",
-            printable(&names)
+            named(&warning.names)
         ));
     }
     warnings
+}
+
+/// The warnings for `item` added with values encryption: a private key, and the values of names
+/// that look like secrets, at most three of them named, that stay not encrypted.
+fn values_left(item: &Item) -> Vec<String> {
+    values_left_warnings(
+        &item.row.path,
+        item.private_key_unencrypted(),
+        &item.unencrypted_secrets(),
+    )
+}
+
+/// The warnings for `path` with values encryption: a private key when `private_key`, and the
+/// values of `left`, names that look like secrets, at most three of them named, that stay not
+/// encrypted.
+fn values_left_warnings(path: &HomePath, private_key: bool, left: &[&str]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if private_key {
+        warnings.push(format!(
+            "{path} holds a private key, which values encryption leaves not encrypted."
+        ));
+    }
+    if !left.is_empty() {
+        warnings.push(format!(
+            "{path}: the values of {} look secret but stay not encrypted.",
+            named(left)
+        ));
+    }
+    warnings
+}
+
+/// The first three of `names`, then how many more there are, printable.
+fn named<S: AsRef<str>>(names: &[S]) -> String {
+    const NAMED: usize = 3;
+    let shown: Vec<&str> = names.iter().take(NAMED).map(AsRef::as_ref).collect();
+    let shown = shown.join(", ");
+    let names = match names.len().saturating_sub(NAMED) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    };
+    printable(&names)
 }
 
 /// The paths `plan` sends, receives and forgets, in that order, without its resolved entries.
@@ -395,7 +582,7 @@ pub(super) fn printable(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::ops::files::AddedFile;
-    use crate::tui::testing::{path, resolving_plan};
+    use crate::tui::testing::{self, path, resolving_plan};
 
     fn git(command: &'static str, stderr: &str) -> Error {
         Error::Git {
@@ -546,6 +733,24 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_encryption_names_the_values_it_now_encrypts() {
+        let converted = Converted {
+            id: "000000000003".parse().unwrap(),
+            path: path("~/.env"),
+            from: Encryption::File,
+            to: crate::tui::testing::values(&["A", "B", "C", "D"]),
+        };
+        let report = Report::converted(&converted);
+        assert_eq!(report.message, "Changed the encryption of ~/.env.");
+        assert_eq!(
+            report.details,
+            ["Now 4 values encrypted: A, B, C and 1 more"]
+        );
+        assert_eq!(report.hint, Some(COMMITTED_HINT));
+        assert!(!report.failed);
+    }
+
+    #[test]
     fn secrets_name_a_private_key_and_at_most_three_names() {
         let warning = SecretWarning {
             names: ["A", "B", "C", "D", "E"].map(str::to_owned).to_vec(),
@@ -561,6 +766,35 @@ mod tests {
         assert_eq!(
             secrets(&path("~/.k"), &SecretWarning::default()),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_change_to_no_encryption_warns_about_secrets_or_else_that_it_is_not_encrypted() {
+        let warnings = |names: &[&str]| {
+            let mut inspection = testing::env_inspection(Encryption::File);
+            inspection.scan.warning = SecretWarning {
+                names: names.iter().map(|&name| name.to_owned()).collect(),
+                private_key: false,
+            };
+            convert_notes(&inspection, &Encryption::None)
+                .into_iter()
+                .filter_map(|note| match note {
+                    Note::Warning(text) => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            warnings(&[]),
+            [
+                "~/.env will not be encrypted. Anyone who can read the remote can read it after \
+                 Sync."
+            ]
+        );
+        assert_eq!(
+            warnings(&["API_TOKEN"]),
+            ["~/.env is not encrypted and has names that look like secrets: API_TOKEN."]
         );
     }
 }

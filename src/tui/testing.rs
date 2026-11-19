@@ -3,8 +3,10 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::data::entry::{Encryption, Entry, EntryId};
+use crate::data::syntax::{Secrets, Syntax};
 use crate::fs::home::HomePath;
-use crate::ops::files::{FileRow, FileState, Group, Scan, Variables};
+use crate::ops::convert::{Converted, Inspection};
+use crate::ops::files::{FileRow, FileState, Group, Scan, Variable, Variables};
 use crate::sync::safety::SecretWarning;
 use crate::sync::{Choice, Conflict, ConflictKind, RepoStatus, Resolved, SyncPlan, Version};
 use crate::tui::Event;
@@ -45,6 +47,115 @@ pub(crate) fn addable(names: &[&str]) -> FileState {
         },
         variables: Variables::Offered(Vec::new()),
     })
+}
+
+/// A dotenv file that can be added, assigning each of `variables` as `(name, suggested,
+/// open_quote)`; the suggested names are those that look like secrets.
+pub(crate) fn dotenv(variables: &[(&str, bool, bool)]) -> FileState {
+    FileState::Addable(dotenv_scan(variables))
+}
+
+/// A dotenv file that can be added, holding a private key and assigning each of `variables`, as
+/// for [`dotenv`].
+pub(crate) fn private_key_dotenv(variables: &[(&str, bool, bool)]) -> FileState {
+    let mut scan = dotenv_scan(variables);
+    scan.warning.private_key = true;
+    FileState::Addable(scan)
+}
+
+/// A dotenv file that can be added, assigning `n` variables named `V00`, `V01` and so on, none
+/// suggested and none with an unclosed quote.
+pub(crate) fn numbered_dotenv(n: usize) -> FileState {
+    let names: Vec<String> = (0..n).map(|at| format!("V{at:02}")).collect();
+    let variables: Vec<(&str, bool, bool)> = names
+        .iter()
+        .map(|name| (name.as_str(), false, false))
+        .collect();
+    dotenv(&variables)
+}
+
+/// The scan of a dotenv file assigning each of `variables`, as for [`dotenv`].
+fn dotenv_scan(variables: &[(&str, bool, bool)]) -> Scan {
+    Scan {
+        warning: SecretWarning {
+            names: variables
+                .iter()
+                .filter(|(_, suggested, _)| *suggested)
+                .map(|(name, ..)| (*name).to_owned())
+                .collect(),
+            private_key: false,
+        },
+        variables: Variables::Offered(
+            variables
+                .iter()
+                .map(|&(name, suggested, open_quote)| Variable {
+                    name: name.to_owned(),
+                    suggested,
+                    open_quote,
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// `~/.env` assigning `PORT`, then `API_TOKEN` and `DB_URL`, which look like secrets, then
+/// `NOTE` with an unclosed quote.
+pub(crate) fn env_file() -> FileState {
+    FileState::Addable(env_scan())
+}
+
+/// The scan of [`env_file`].
+fn env_scan() -> Scan {
+    dotenv_scan(&[
+        ("PORT", false, false),
+        ("API_TOKEN", true, false),
+        ("DB_URL", true, false),
+        ("NOTE", false, true),
+    ])
+}
+
+/// The id of the tracked `~/.env` of [`listing_tracked_env`].
+pub(crate) fn env_id() -> EntryId {
+    "000000000003".parse().unwrap()
+}
+
+/// An app on the Files list of `~/.env` tracked with `encryption`, with no notes left.
+pub(crate) fn listing_tracked_env(encryption: Encryption) -> App {
+    listing(vec![file_row(
+        ".env",
+        Group::Other,
+        FileState::Tracked {
+            id: env_id(),
+            encryption,
+        },
+    )])
+}
+
+/// What reading `~/.env` stored with `encryption` finds: the variables and warning of
+/// [`env_file`].
+pub(crate) fn env_inspection(encryption: Encryption) -> Inspection {
+    Inspection {
+        id: env_id(),
+        path: path("~/.env"),
+        encryption,
+        scan: env_scan(),
+    }
+}
+
+/// What changing the encryption of `~/.env` from `from` to `to` returns.
+pub(crate) fn env_converted(from: Encryption, to: Encryption) -> Converted {
+    Converted {
+        id: env_id(),
+        path: path("~/.env"),
+        from,
+        to,
+    }
+}
+
+/// Values encryption of the dotenv `names`.
+pub(crate) fn values(names: &[&str]) -> Encryption {
+    let names = names.iter().map(|name| (*name).to_owned()).collect();
+    Encryption::Values(Secrets::new(Syntax::Dotenv, names).unwrap())
 }
 
 /// `~/.zshrc` tracked, `~/.gitconfig` with a token, and a typed path `~/.nope` that is missing.

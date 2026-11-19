@@ -72,6 +72,19 @@ impl Encryption {
     pub fn name(&self) -> &'static str {
         EncryptionName::of(self).name()
     }
+
+    /// Whether this encrypts content that `other` leaves not encrypted. Values encryption always
+    /// names at least one value.
+    pub fn encrypts_beyond(&self, other: &Encryption) -> bool {
+        match (self, other) {
+            (Self::None, _) | (_, Self::File) => false,
+            (Self::File, _) | (Self::Values(_), Self::None) => true,
+            (Self::Values(mine), Self::Values(theirs)) => {
+                let theirs = theirs.identifiers();
+                mine.identifiers().iter().any(|name| !theirs.contains(name))
+            }
+        }
+    }
 }
 
 /// A tracked file. The id is the file name, not part of the content.
@@ -275,6 +288,31 @@ mod tests {
     fn dotenv(identifiers: &[&str]) -> Encryption {
         let identifiers = identifiers.iter().map(|&i| i.to_owned()).collect();
         Encryption::Values(Secrets::new(Syntax::Dotenv, identifiers).unwrap())
+    }
+
+    #[test]
+    fn encrypts_beyond_only_what_the_other_leaves_not_encrypted() {
+        let none = Encryption::None;
+        let file = Encryption::File;
+        let a = dotenv(&["A"]);
+        let ab = dotenv(&["A", "B"]);
+        let c = dotenv(&["C"]);
+        for (this, other, expected) in [
+            (&file, &none, true),
+            (&file, &a, true),
+            (&file, &file, false),
+            (&a, &none, true),
+            (&ab, &a, true),
+            (&a, &c, true),
+            (&a, &ab, false),
+            (&a, &a, false),
+            (&a, &file, false),
+            (&none, &none, false),
+            (&none, &a, false),
+            (&none, &file, false),
+        ] {
+            assert_eq!(this.encrypts_beyond(other), expected, "{this:?} {other:?}");
+        }
     }
 
     #[test]

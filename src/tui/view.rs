@@ -21,7 +21,7 @@ use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 pub(crate) use notes::print_notes;
 
 use crate::sync::RepoStatus;
-use crate::tui::app::{App, LIST_LINES, Screen, VERSION};
+use crate::tui::app::{App, FileList, LIST_LINES, Screen, VERSION};
 use crate::tui::input::TextInput;
 use crate::tui::theme::Theme;
 use crate::tui::wording::count;
@@ -39,7 +39,7 @@ pub(crate) const FILES_LIVE_ROWS: u16 = LIVE_ROWS - PAGE_ROWS + LIST_LINES;
 /// The rows of the live area for `screen`.
 pub(crate) fn live_rows(screen: &Screen) -> u16 {
     match screen {
-        Screen::Files(_) => FILES_LIVE_ROWS,
+        Screen::Files(_) | Screen::ChooseValues(_) => FILES_LIVE_ROWS,
         _ => LIVE_ROWS,
     }
 }
@@ -81,23 +81,26 @@ pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme)
     ])
     .areas(frame.area());
     draw_rule(frame, rule, theme);
+    let list_page = |list: &FileList| {
+        let visible = usize::from(content.height.saturating_sub(1).min(LIST_LINES));
+        files::page(
+            list,
+            app.running_label(),
+            visible,
+            usize::from(content.width),
+            theme,
+        )
+    };
     let page = match app.screen() {
         Screen::Busy(label) => busy::page(label),
         Screen::Ask(ask) => ask::page(ask, theme),
         Screen::FirstRun(form) => first_run::page(form, theme),
         Screen::NameMachine(input) => first_run::name_page(input, theme),
         Screen::Menu(item) => menu::page(*item, theme),
-        Screen::Files(list) => {
-            let visible = usize::from(content.height.saturating_sub(1).min(LIST_LINES));
-            files::page(
-                list,
-                app.running_label(),
-                visible,
-                usize::from(content.width),
-                theme,
-            )
-        }
+        Screen::Files(list) => list_page(list),
+        Screen::ChooseValues(converting) => list_page(&converting.list),
         Screen::ConfirmFiles(_) => files::confirm_page(theme),
+        Screen::ConfirmConvert(..) => files::convert_page(theme),
         Screen::Stopped => busy::stopped_page(),
     };
     debug_assert!(

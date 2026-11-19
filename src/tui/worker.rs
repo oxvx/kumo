@@ -8,9 +8,11 @@ use crate::Error;
 use crate::config::MachineName;
 use crate::crypto::SecretString;
 use crate::crypto::kdf::KdfParams;
+use crate::data::entry::{Encryption, EntryId};
 use crate::env::Env;
 use crate::fs;
 use crate::fs::home::HomePath;
+use crate::ops::convert::{self, Converted, Inspection};
 use crate::ops::files::{Applied, Changes, FileRow, apply, list_files};
 use crate::ops::init::{first_run, name_machine};
 use crate::sync::{
@@ -33,6 +35,10 @@ pub(crate) enum Job {
     /// Lists the files kumo offers and tracks, with these typed paths too.
     ListFiles(Vec<HomePath>),
     ApplyFiles(Changes),
+    /// Reads a tracked file from the data repository to change its encryption.
+    Inspect(EntryId),
+    /// Changes the encryption of a tracked file and commits it.
+    Convert(EntryId, Encryption),
 }
 
 /// A question the engine asks during a job.
@@ -79,7 +85,9 @@ pub(crate) enum Outcome {
     Synced(SyncOutcome),
     Files(Vec<FileRow>),
     FilesApplied(Applied),
-    /// The user cancelled applying the files.
+    Inspected(Inspection),
+    Converted(Converted),
+    /// The user cancelled a question of a job that asks before it reads or changes the files.
     Cancelled,
     Failed(Error),
 }
@@ -190,7 +198,18 @@ impl Worker {
             }
             Job::ApplyFiles(changes) => {
                 let ctx = self.ctx.as_ref().expect(OPEN_FIRST);
-                applied(apply(ctx, &mut self.session, &mut self.prompts, &changes))
+                let result = apply(ctx, &mut self.session, &mut self.prompts, &changes);
+                answered(result, Outcome::FilesApplied)
+            }
+            Job::Inspect(id) => {
+                let ctx = self.ctx.as_ref().expect(OPEN_FIRST);
+                let result = convert::inspect(ctx, &mut self.session, &mut self.prompts, id);
+                answered(result, Outcome::Inspected)
+            }
+            Job::Convert(id, to) => {
+                let ctx = self.ctx.as_ref().expect(OPEN_FIRST);
+                let result = convert::convert(ctx, &mut self.session, &mut self.prompts, id, &to);
+                answered(result, Outcome::Converted)
             }
         }
     }
@@ -215,10 +234,11 @@ impl Worker {
 /// The drawing thread sends sync and file jobs only after the data repository is open.
 const OPEN_FIRST: &str = "the data repository is open";
 
-/// The outcome of applying the files. `None` from the engine is the user cancelling.
-fn applied(result: crate::Result<Option<Applied>>) -> Outcome {
+/// The outcome of a job whose engine call returns `None` when the user cancels: `done` of what it
+/// returns otherwise.
+fn answered<T>(result: crate::Result<Option<T>>, done: fn(T) -> Outcome) -> Outcome {
     match result {
-        Ok(Some(applied)) => Outcome::FilesApplied(applied),
+        Ok(Some(value)) => done(value),
         Ok(None) => Outcome::Cancelled,
         Err(e) => Outcome::Failed(e),
     }
@@ -335,13 +355,35 @@ mod tests {
             added: Vec::new(),
         };
         assert!(matches!(
-            applied(Ok(Some(done.clone()))),
+            answered(Ok(Some(done.clone())), Outcome::FilesApplied),
             Outcome::FilesApplied(a) if a == done
         ));
-        assert!(matches!(applied(Ok(None)), Outcome::Cancelled));
         assert!(matches!(
-            applied(Err(Error::EmptyPassphrase)),
+            answered::<Applied>(Ok(None), Outcome::FilesApplied),
+            Outcome::Cancelled
+        ));
+        assert!(matches!(
+            answered::<Applied>(Err(Error::EmptyPassphrase), Outcome::FilesApplied),
             Outcome::Failed(Error::EmptyPassphrase)
+        ));
+
+        let converted = Converted {
+            id: testing::tracked_id(),
+            path: "~/.zshrc".parse().unwrap(),
+            from: Encryption::File,
+            to: Encryption::None,
+        };
+        assert!(matches!(
+            answered(Ok(Some(converted.clone())), Outcome::Converted),
+            Outcome::Converted(c) if c == converted
+        ));
+        assert!(matches!(
+            answered::<Inspection>(Ok(None), Outcome::Inspected),
+            Outcome::Cancelled
+        ));
+        assert!(matches!(
+            answered::<Converted>(Err(Error::NothingToCommit), Outcome::Converted),
+            Outcome::Failed(Error::NothingToCommit)
         ));
     }
 

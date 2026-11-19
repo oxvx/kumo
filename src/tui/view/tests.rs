@@ -6,6 +6,7 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::*;
+use crate::Error;
 use crate::data::entry::Encryption;
 use crate::ops::files::{FileState, Group, Refusal};
 use crate::sync::ConflictKind;
@@ -148,7 +149,7 @@ fn a_passphrase_is_drawn_masked() {
 fn naming() -> App {
     let mut app = App::new("Mac".to_owned());
     app.start();
-    app.update(done(Outcome::Failed(crate::Error::MachineNotSet), None));
+    app.update(done(Outcome::Failed(Error::MachineNotSet), None));
     app
 }
 
@@ -209,7 +210,7 @@ fn busy_shows_its_label_and_stopped_shows_its_keys() {
     assert!(lines[3].starts_with('─'), "{lines:#?}");
     assert_eq!(lines[4..6], ["", ""]);
 
-    app.update(done(Outcome::Failed(crate::Error::PushRejected), None));
+    app.update(done(Outcome::Failed(Error::PushRejected), None));
     let lines = rendered(&app);
     assert_eq!(lines[2], "");
     assert!(lines[3].starts_with('─'), "{lines:#?}");
@@ -424,6 +425,8 @@ fn the_files_list_shows_groups_marks_and_what_applying_does() {
         KeyCode::Down,
         KeyCode::Char(' '),
         KeyCode::Char('e'),
+        KeyCode::Down,
+        KeyCode::Enter,
     ] {
         press(&mut app, code);
     }
@@ -464,9 +467,33 @@ fn the_keys_are_those_that_do_something_where_the_cursor_is() {
     let mut app = listing(file_rows());
     let keys =
         |app: &App| text(drawn_rows(app, FILES_LIVE_ROWS).backend().buffer()).swap_remove(15);
-    assert_eq!(keys(&app), "↑/↓ move · Space mark · Esc back");
+    assert_eq!(
+        keys(&app),
+        "↑/↓ move · Space mark · e encryption · Esc back",
+        "a tracked file"
+    );
     press(&mut app, KeyCode::Char(' '));
     assert_eq!(keys(&app), "↑/↓ move · Space mark · Enter apply · Esc back");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(
+        keys(&app),
+        "↑/↓ move · Space mark · Enter apply · Esc back",
+        "a file to add while a file is marked"
+    );
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Up);
+    assert_eq!(
+        keys(&app),
+        "↑/↓ move · Space mark · Enter apply · Esc back",
+        "a tracked file while another file is marked"
+    );
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Char(' '));
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
     assert_eq!(
@@ -538,6 +565,188 @@ fn the_path_field_takes_the_add_path_line() {
     terminal.backend_mut().assert_cursor_position((9, 9));
 }
 
+/// `~/.env` of [`testing::env_file`] and a `~/.gitconfig` that is not a dotenv file, both marked,
+/// with the cursor on `~/.env`.
+fn env_listing() -> App {
+    let rows = vec![
+        file_row(".gitconfig", Group::Git, addable(&["token"])),
+        file_row(".env", Group::Other, testing::env_file()),
+    ];
+    let mut app = listing(rows);
+    for code in [KeyCode::Char(' '), KeyCode::Down, KeyCode::Char(' ')] {
+        press(&mut app, code);
+    }
+    app
+}
+
+/// Opens the value picker of the file under the cursor.
+fn open_picker(app: &mut App) {
+    for code in [KeyCode::Char('e'), KeyCode::Down, KeyCode::Enter] {
+        press(app, code);
+    }
+}
+
+#[test]
+fn the_encryption_menu_takes_the_list_lines() {
+    let mut app = env_listing();
+    press(&mut app, KeyCode::Char('e'));
+    assert_eq!(live_rows(app.screen()), FILES_LIVE_ROWS);
+    let terminal = drawn_rows(&app, FILES_LIVE_ROWS);
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    assert_eq!(lines[2], "Encryption of ~/.env");
+    assert_eq!(lines[3], " › Encrypted          the whole file");
+    assert_eq!(lines[4], "   Values encrypted   only the values you choose");
+    assert_eq!(
+        lines[5],
+        "   Not encrypted      anyone who can read the remote can read it"
+    );
+    assert!(lines[6..14].iter().all(String::is_empty), "{lines:#?}");
+    assert!(lines[14].starts_with('─'), "{lines:#?}");
+    assert_eq!(lines[15], "↑/↓ move · Enter choose · Esc back");
+    assert_eq!(
+        buffer[(0, 2)].style().add_modifier,
+        THEME.title.add_modifier
+    );
+    assert_ne!(buffer[(3, 4)].style().fg, THEME.dimmed.fg);
+
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Char('e'));
+    let terminal = drawn_rows(&app, FILES_LIVE_ROWS);
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    assert_eq!(lines[2], "Encryption of ~/.gitconfig");
+    assert_eq!(
+        lines[4],
+        "   Values encrypted   only for files of NAME=value lines"
+    );
+    assert_eq!(buffer[(3, 4)].style().fg, THEME.dimmed.fg);
+    assert_eq!(
+        buffer[(cell_x(&lines[4], "only"), 4)].style().fg,
+        THEME.dimmed.fg
+    );
+}
+
+#[test]
+fn the_value_picker_marks_names_that_look_secret_and_dims_unclosed_quotes() {
+    let mut app = env_listing();
+    open_picker(&mut app);
+    assert_eq!(live_rows(app.screen()), FILES_LIVE_ROWS);
+    let terminal = drawn_rows(&app, FILES_LIVE_ROWS);
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    assert_eq!(lines[2], "Values to encrypt in ~/.env");
+    assert_eq!(lines[3], " › [ ] PORT");
+    assert_eq!(lines[4], "   [x] API_TOKEN  looks secret");
+    assert_eq!(lines[5], "   [x] DB_URL     looks secret");
+    assert_eq!(lines[6], "   [ ] NOTE       unclosed quote");
+    assert_eq!(lines[15], "↑/↓ move · Space mark · Enter done · Esc back");
+    let fg = |line: usize, part| buffer[(cell_x(&lines[line], part), cells(line))].style().fg;
+    assert_eq!(fg(4, "looks secret"), THEME.warning.fg);
+    assert_eq!(fg(6, "NOTE"), THEME.dimmed.fg);
+    assert_eq!(fg(6, "unclosed quote"), THEME.dimmed.fg);
+    assert_ne!(fg(3, "PORT"), THEME.dimmed.fg);
+
+    for code in [
+        KeyCode::Down,
+        KeyCode::Char(' '),
+        KeyCode::Down,
+        KeyCode::Char(' '),
+    ] {
+        press(&mut app, code);
+    }
+    let lines = text(drawn_rows(&app, FILES_LIVE_ROWS).backend().buffer());
+    assert_eq!(lines[5], " › [ ] DB_URL     looks secret");
+    assert_eq!(
+        lines[15], "↑/↓ move · Space mark · Esc back",
+        "nothing checked"
+    );
+}
+
+#[test]
+fn the_value_picker_scrolls_to_keep_the_cursor_shown() {
+    let mut app = listing(vec![file_row(
+        ".env",
+        Group::Other,
+        testing::numbered_dotenv(20),
+    )]);
+    press(&mut app, KeyCode::Char(' '));
+    open_picker(&mut app);
+    for _ in 0..19 {
+        press(&mut app, KeyCode::Down);
+    }
+    let lines = text(drawn_rows(&app, FILES_LIVE_ROWS).backend().buffer());
+    assert_eq!(lines[2], "Values to encrypt in ~/.env");
+    assert_eq!(lines[3], "   [ ] V09");
+    assert_eq!(lines[13], " › [ ] V19", "{lines:#?}");
+    let lines = text(drawn_rows(&app, 10).backend().buffer());
+    assert_eq!(lines[2], "Values to encrypt in ~/.env");
+    assert_eq!(lines[5], " › [ ] V19", "a short terminal: {lines:#?}");
+}
+
+#[test]
+fn the_list_line_counts_the_values_encrypted() {
+    let mut app = env_listing();
+    open_picker(&mut app);
+    press(&mut app, KeyCode::Enter);
+    let lines = text(drawn_rows(&app, FILES_LIVE_ROWS).backend().buffer());
+    assert!(
+        lines[5].ends_with("+ add  2 values encrypted"),
+        "{lines:#?}"
+    );
+    for code in [
+        KeyCode::Char('e'),
+        KeyCode::Enter,
+        KeyCode::Down,
+        KeyCode::Down,
+        KeyCode::Char(' '),
+        KeyCode::Enter,
+    ] {
+        press(&mut app, code);
+    }
+    let terminal = drawn_rows(&app, FILES_LIVE_ROWS);
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    assert!(
+        lines[5].ends_with("+ add  1 value encrypted  ! secrets"),
+        "{lines:#?}"
+    );
+    let fg = |part| buffer[(cell_x(&lines[5], part), 5)].style().fg;
+    assert_eq!(fg("1 value"), THEME.text.fg);
+    assert_eq!(fg("! secrets"), THEME.warning.fg);
+
+    let rows = vec![file_row(
+        ".env",
+        Group::Other,
+        tracked("000000000001", testing::values(&["A", "B"])),
+    )];
+    let lines = text(
+        drawn_rows(&listing(rows), FILES_LIVE_ROWS)
+            .backend()
+            .buffer(),
+    );
+    assert!(
+        lines[3].ends_with("tracked  2 values encrypted"),
+        "{lines:#?}"
+    );
+}
+
+#[test]
+fn a_private_key_left_by_values_marks_secrets() {
+    let state = testing::private_key_dotenv(&[("KEY", false, false)]);
+    let mut app = listing(vec![file_row(".env", Group::Other, state)]);
+    press(&mut app, KeyCode::Char(' '));
+    open_picker(&mut app);
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Enter);
+    let lines = text(drawn_rows(&app, FILES_LIVE_ROWS).backend().buffer());
+    assert!(
+        lines[3].ends_with("+ add  1 value encrypted  ! secrets"),
+        "{lines:#?}"
+    );
+}
+
 #[test]
 fn nothing_panics_on_a_short_terminal() {
     let menu = on_menu(None);
@@ -545,8 +754,12 @@ fn nothing_panics_on_a_short_terminal() {
     let mut path_field = listing(file_rows());
     press(&mut path_field, KeyCode::End);
     press(&mut path_field, KeyCode::Enter);
+    let mut encryption_menu = env_listing();
+    press(&mut encryption_menu, KeyCode::Char('e'));
+    let mut picker = env_listing();
+    open_picker(&mut picker);
     for rows in 1..=8 {
-        for app in [&menu, &list, &path_field] {
+        for app in [&menu, &list, &path_field, &encryption_menu, &picker] {
             drawn_rows(app, rows);
         }
     }
@@ -680,6 +893,88 @@ fn the_question_before_applying_fits_the_live_area() {
     let lines = rendered(&app);
     assert_eq!(lines[2], "Apply these changes? (y/n)");
     assert_eq!(lines[5], "y/Enter apply · n/Esc back");
+}
+
+#[test]
+fn the_encryption_menu_of_a_tracked_file_marks_its_encryption_now() {
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    press(&mut app, KeyCode::Char('e'));
+    let terminal = drawn_rows(&app, FILES_LIVE_ROWS);
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    assert_eq!(lines[2], "Encryption of ~/.env");
+    assert_eq!(lines[3], " › Encrypted          the whole file  now");
+    assert_eq!(lines[4], "   Values encrypted   only the values you choose");
+    assert_eq!(
+        lines[5],
+        "   Not encrypted      anyone who can read the remote can read it"
+    );
+    assert_ne!(buffer[(3, 4)].style().fg, THEME.dimmed.fg);
+    assert_eq!(
+        buffer[(cell_x(&lines[3], "now"), 3)].style().fg,
+        THEME.value.fg
+    );
+
+    let mut app = testing::listing_tracked_env(testing::values(&["A"]));
+    press(&mut app, KeyCode::Char('e'));
+    let lines = text(drawn_rows(&app, FILES_LIVE_ROWS).backend().buffer());
+    assert_eq!(lines[3], "   Encrypted          the whole file");
+    assert_eq!(
+        lines[4],
+        " › Values encrypted   only the values you choose  now"
+    );
+}
+
+#[test]
+fn the_values_of_a_tracked_file_are_chosen_in_the_picker_over_the_list() {
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    for code in [KeyCode::Char('e'), KeyCode::Down, KeyCode::Enter] {
+        press(&mut app, code);
+    }
+    let inspection = testing::env_inspection(Encryption::File);
+    app.update(done(Outcome::Inspected(inspection), None));
+    assert!(matches!(app.screen(), Screen::ChooseValues(_)));
+    assert_eq!(live_rows(app.screen()), FILES_LIVE_ROWS);
+    let lines = text(drawn_rows(&app, FILES_LIVE_ROWS).backend().buffer());
+    assert_eq!(lines[2], "Values to encrypt in ~/.env");
+    assert_eq!(lines[3], " › [ ] PORT");
+    assert_eq!(lines[4], "   [x] API_TOKEN  looks secret");
+    assert_eq!(lines[5], "   [x] DB_URL     looks secret");
+    assert_eq!(lines[6], "   [ ] NOTE       unclosed quote");
+    assert!(lines[14].starts_with('─'), "{lines:#?}");
+    assert_eq!(lines[15], "↑/↓ move · Space mark · Enter done · Esc back");
+    for rows in 1..=8 {
+        drawn_rows(&app, rows);
+    }
+}
+
+#[test]
+fn the_question_before_changing_the_encryption_fits_the_live_area() {
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    for code in [
+        KeyCode::Char('e'),
+        KeyCode::Down,
+        KeyCode::Down,
+        KeyCode::Enter,
+    ] {
+        press(&mut app, code);
+    }
+    let inspection = testing::env_inspection(Encryption::File);
+    app.update(done(Outcome::Inspected(inspection), None));
+    assert_eq!(live_rows(app.screen()), LIVE_ROWS);
+    let terminal = drawn_rows(&app, LIVE_ROWS);
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    assert_eq!(lines[2], "Change the encryption of this file? (y/n)");
+    assert!(lines[3].starts_with('─'), "{lines:#?}");
+    assert_eq!(lines[5], "y/Enter change · n/Esc back");
+    assert_eq!(
+        buffer[(0, 2)].style().add_modifier,
+        THEME.title.add_modifier
+    );
+    for rows in 1..=8 {
+        drawn_rows(&app, rows);
+    }
 }
 
 #[test]

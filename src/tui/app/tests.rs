@@ -5,6 +5,7 @@ use crate::data::entry::Encryption;
 use crate::ops::files::{Group, Refusal};
 use crate::sync::{ConflictKind, SyncOutcome, SyncPlan};
 use crate::tui::testing::{self, addable, ch, ctrl, file_row, file_rows, key, listing, tracked_id};
+use crate::tui::wording::CONVERT_QUESTION;
 
 fn typed(app: &mut App, text: &str) {
     for c in text.chars() {
@@ -185,6 +186,25 @@ fn files_list(app: &App) -> &FileList {
     }
 }
 
+/// The value picker of the tracked file being read to change its encryption.
+fn choosing(app: &App) -> &ValuePicker {
+    match app.screen() {
+        Screen::ChooseValues(converting) => match converting.list.panel() {
+            Some(Panel::Values(picker)) => picker,
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Chooses Not encrypted in the encryption menu of the file under the cursor.
+fn choose_not_encrypted(app: &mut App) {
+    for event in [ch('e'), ch('j'), ch('j'), key(KeyCode::Enter)] {
+        assert!(app.update(event).is_none());
+    }
+    assert!(files_list(app).panel().is_none());
+}
+
 #[test]
 fn marked_files_are_summed_up_warned_about_and_applied_in_one_job() {
     let mut app = listing(file_rows());
@@ -193,7 +213,7 @@ fn marked_files_are_summed_up_warned_about_and_applied_in_one_job() {
     app.update(ch(' '));
     app.update(ch('j'));
     app.update(ch(' '));
-    app.update(ch('e'));
+    choose_not_encrypted(&mut app);
     app.update(ch('j'));
     app.update(ch(' '));
     assert!(!files_list(&app).items()[2].marked, "a missing file");
@@ -218,7 +238,11 @@ fn marked_files_are_summed_up_warned_about_and_applied_in_one_job() {
     app.update(ch('n'));
     assert!(matches!(app.screen(), Screen::Files(_)));
     assert_eq!(app.take_notes(), [Note::entered(APPLY_QUESTION, "no")]);
-    assert!(files_list(&app).items()[1].unencrypted, "the marks stay");
+    assert_eq!(
+        files_list(&app).items()[1].encryption,
+        Encryption::None,
+        "the marks stay"
+    );
 
     app.update(key(KeyCode::Enter));
     assert_eq!(
@@ -248,6 +272,210 @@ fn marked_files_are_summed_up_warned_about_and_applied_in_one_job() {
             Note::Done("Added ~/.gitconfig and stopped tracking ~/.zshrc.".to_owned()),
             Note::Detail("Added ~/.gitconfig".to_owned()),
             Note::Detail("Stopped tracking ~/.zshrc".to_owned()),
+        ]
+    );
+}
+
+/// `~/.env` of [`testing::env_file`], marked.
+fn listing_env() -> App {
+    let mut app = listing(vec![file_row(".env", Group::Other, testing::env_file())]);
+    app.update(ch(' '));
+    app
+}
+
+#[test]
+fn values_are_chosen_in_the_picker_and_noted_before_applying() {
+    let mut app = listing_env();
+    app.update(ch('e'));
+    assert!(matches!(
+        files_list(&app).panel(),
+        Some(Panel::Encryption(EncryptionChoice::File))
+    ));
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Enter));
+    assert!(matches!(files_list(&app).panel(), Some(Panel::Values(_))));
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    app.update(ch(' '));
+    app.update(key(KeyCode::Enter));
+    assert!(files_list(&app).panel().is_none());
+    assert_eq!(app.take_notes(), []);
+
+    app.update(key(KeyCode::Enter));
+    assert!(matches!(app.screen(), Screen::ConfirmFiles(_)));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Heading("Files"),
+            Note::Info("1 add".to_owned()),
+            Note::Detail("add           ~/.env, 1 value encrypted: API_TOKEN".to_owned()),
+            Note::Warning(
+                "~/.env: the values of DB_URL look secret but stay not encrypted.".to_owned()
+            ),
+            Note::Hint(VALUES_HINT),
+        ]
+    );
+    let changes = match app.update(ch('y')) {
+        Some(Effect::Run(Job::ApplyFiles(changes))) => changes,
+        other => panic!("{other:?}"),
+    };
+    let Encryption::Values(secrets) = &changes.add[0].encryption else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(secrets.identifiers(), ["API_TOKEN"]);
+}
+
+const VALUES_HINT: &str =
+    "To choose more values or encrypt the whole file, answer n and press e on it.";
+
+#[test]
+fn a_private_key_left_by_values_is_warned_about_with_each_hint() {
+    let key_env = testing::private_key_dotenv(&[
+        ("A_TOKEN", true, false),
+        ("B_TOKEN", true, false),
+        ("C", false, false),
+    ]);
+    let mut app = listing(vec![
+        file_row(".gitconfig", Group::Git, addable(&["token"])),
+        file_row(".env", Group::Other, key_env),
+    ]);
+    app.update(ch(' '));
+    choose_not_encrypted(&mut app);
+    app.update(ch('j'));
+    app.update(ch(' '));
+    for event in [ch('e'), ch('j'), key(KeyCode::Enter)] {
+        app.update(event);
+    }
+    for event in [
+        ch(' '),
+        ch('j'),
+        ch(' '),
+        ch('j'),
+        ch(' '),
+        key(KeyCode::Enter),
+    ] {
+        app.update(event);
+    }
+    app.update(key(KeyCode::Enter));
+    assert_eq!(
+        app.take_notes()[4..],
+        [
+            Note::Warning(
+                "~/.gitconfig is not encrypted and has names that look like secrets: token."
+                    .to_owned()
+            ),
+            Note::Warning(
+                "~/.env holds a private key, which values encryption leaves not encrypted."
+                    .to_owned()
+            ),
+            Note::Warning(
+                "~/.env: the values of A_TOKEN, B_TOKEN look secret but stay not encrypted."
+                    .to_owned()
+            ),
+            Note::Hint("To encrypt a file, answer n and press e on it."),
+            Note::Hint(VALUES_HINT),
+        ]
+    );
+}
+
+#[test]
+fn values_with_every_suggested_name_are_noted_without_a_warning() {
+    let names = ["A_KEY", "B_TOKEN", "C_SECRET", "D_PASSWORD"];
+    let variables: Vec<(&str, bool, bool)> = names.iter().map(|n| (*n, true, false)).collect();
+    let mut app = listing(vec![file_row(
+        ".env",
+        Group::Other,
+        testing::dotenv(&variables),
+    )]);
+    app.update(ch(' '));
+    for event in [ch('e'), ch('j'), key(KeyCode::Enter), key(KeyCode::Enter)] {
+        app.update(event);
+    }
+    app.update(key(KeyCode::Enter));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Heading("Files"),
+            Note::Info("1 add".to_owned()),
+            Note::Detail(
+                "add           ~/.env, 4 values encrypted: A_KEY, B_TOKEN, C_SECRET and 1 more"
+                    .to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn esc_goes_back_from_the_picker_to_the_menu_to_the_list_keeping_the_encryption() {
+    let mut app = listing_env();
+    app.update(ch('e'));
+    app.update(ch('j'));
+    app.update(ch('j'));
+    app.update(key(KeyCode::Esc));
+    assert!(matches!(app.screen(), Screen::Files(_)), "the list stays");
+    assert!(files_list(&app).panel().is_none());
+    assert_eq!(files_list(&app).items()[0].encryption, Encryption::File);
+
+    app.update(ch('e'));
+    app.update(ch('j'));
+    app.update(key(KeyCode::Enter));
+    app.update(ch(' '));
+    app.update(key(KeyCode::Esc));
+    assert!(matches!(
+        files_list(&app).panel(),
+        Some(Panel::Encryption(EncryptionChoice::Values))
+    ));
+    app.update(key(KeyCode::Esc));
+    assert!(files_list(&app).panel().is_none());
+    assert_eq!(files_list(&app).items()[0].encryption, Encryption::File);
+    assert_eq!(app.take_notes(), []);
+}
+
+#[test]
+fn e_does_nothing_on_a_file_that_is_neither_tracked_nor_marked_to_be_added() {
+    let mut app = listing(file_rows());
+    for at in 1..3 {
+        app.update(ch('j'));
+        app.update(ch('e'));
+        assert!(files_list(&app).panel().is_none(), "{at}");
+    }
+    app.update(ch('g'));
+    app.update(ch(' '));
+    app.update(ch('e'));
+    assert!(
+        files_list(&app).panel().is_none(),
+        "marked to stop tracking"
+    );
+    assert_eq!(app.take_notes(), []);
+}
+
+#[test]
+fn values_whose_file_changed_are_replaced_with_file_encryption_and_noted() {
+    let mut app = listing_env();
+    for event in [ch('e'), ch('j'), key(KeyCode::Enter), key(KeyCode::Enter)] {
+        app.update(event);
+    }
+    assert!(matches!(
+        files_list(&app).items()[0].encryption,
+        Encryption::Values(_)
+    ));
+    type_path(&mut app, ".a");
+    app.take_notes();
+    let changed = testing::dotenv(&[("API_TOKEN", true, true), ("DB_URL", true, false)]);
+    app.update(done(Outcome::Files(vec![
+        file_row(".a", Group::Other, addable(&[])),
+        file_row(".env", Group::Other, changed),
+    ])));
+    assert_eq!(files_list(&app).items()[1].encryption, Encryption::File);
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Info(
+                "~/.env changed, so it will be added with the whole file encrypted. Press e to \
+                 choose values again."
+                    .to_owned()
+            ),
+            Note::Info("Marked ~/.a to add.".to_owned()),
         ]
     );
 }
@@ -501,6 +729,601 @@ fn ctrl_c_while_listing_quits_when_the_list_arrives() {
         app.update(done(Outcome::Files(file_rows()))),
         Some(Effect::Quit)
     ));
+}
+
+const SYNC_FIRST_HINT: &str = "Sync first on your other Macs if they have edits to this file.";
+
+const EARLIER_COMMITS_HINT: &str =
+    "Earlier commits in the remote still hold this file as it was stored before.";
+
+fn convert_question_entered(answer: &str) -> Note {
+    Note::entered(CONVERT_QUESTION, answer)
+}
+
+/// Presses `events` on `app`, expecting no effect from any of them.
+fn pressed(app: &mut App, events: impl IntoIterator<Item = Event>) {
+    for event in events {
+        assert!(app.update(event).is_none());
+    }
+}
+
+/// Presses e on `~/.env`, then `steps` in its encryption menu, then Enter, expecting the file to
+/// be read.
+fn choose_to_convert(app: &mut App, steps: impl IntoIterator<Item = Event>) {
+    pressed(app, [ch('e')]);
+    pressed(app, steps);
+    assert!(matches!(
+        app.update(key(KeyCode::Enter)),
+        Some(Effect::Run(Job::Inspect(id))) if id == testing::env_id()
+    ));
+}
+
+#[test]
+fn e_on_a_tracked_file_opens_the_menu_on_its_encryption_and_the_same_choice_does_nothing() {
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    pressed(&mut app, [ch('e')]);
+    assert!(matches!(
+        files_list(&app).panel(),
+        Some(Panel::Encryption(EncryptionChoice::File))
+    ));
+    pressed(&mut app, [ch('j'), ch('k'), key(KeyCode::Enter)]);
+    assert!(matches!(app.screen(), Screen::Files(_)));
+    assert!(files_list(&app).panel().is_none());
+    assert_eq!(app.running_label(), None);
+
+    let mut app = testing::listing_tracked_env(Encryption::None);
+    pressed(&mut app, [ch('e')]);
+    assert!(matches!(
+        files_list(&app).panel(),
+        Some(Panel::Encryption(EncryptionChoice::None))
+    ));
+    pressed(&mut app, [ch('k')]);
+    assert!(
+        matches!(
+            files_list(&app).panel(),
+            Some(Panel::Encryption(EncryptionChoice::Values))
+        ),
+        "values can be chosen before the file is read"
+    );
+    pressed(&mut app, [ch('j'), key(KeyCode::Enter)]);
+    assert!(files_list(&app).panel().is_none());
+    assert_eq!(app.take_notes(), []);
+}
+
+#[test]
+fn e_on_a_tracked_file_is_refused_while_files_are_marked() {
+    let mut app = listing(file_rows());
+    pressed(&mut app, [ch('j'), ch(' '), ch('g'), ch('e')]);
+    assert!(files_list(&app).panel().is_none());
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Heading("Files"),
+            Note::Info(
+                "Apply or clear the marked files before changing the encryption of a tracked \
+                 file."
+                    .to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_weaker_encryption_is_read_warned_about_asked_and_committed() {
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    choose_to_convert(&mut app, [ch('j'), ch('j')]);
+    assert_eq!(app.running_label(), Some("Reading the file…"));
+    assert!(matches!(app.screen(), Screen::Busy("Reading the file…")));
+    assert!(app.update(ch('y')).is_none(), "keys wait for the file");
+
+    pressed(&mut app, [asked(Question::Passphrase { retry: false })]);
+    typed(&mut app, "p");
+    assert!(matches!(
+        app.update(key(KeyCode::Enter)),
+        Some(Effect::Answer(Answer::Passphrase(Some(_))))
+    ));
+    let inspection = testing::env_inspection(Encryption::File);
+    assert!(app.update(done(Outcome::Inspected(inspection))).is_none());
+    assert!(matches!(
+        app.screen(),
+        Screen::ConfirmConvert(c, Encryption::None) if c.inspection.id == testing::env_id()
+    ));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Heading("Files"),
+            Note::entered("Passphrase", "•"),
+            Note::Detail("change        ~/.env, encrypted → not encrypted".to_owned()),
+            Note::Warning(
+                "~/.env is not encrypted and has names that look like secrets: API_TOKEN, DB_URL."
+                    .to_owned()
+            ),
+            Note::Hint(SYNC_FIRST_HINT),
+        ]
+    );
+
+    assert!(app.update(ch('x')).is_none());
+    assert!(matches!(
+        app.update(ch('y')),
+        Some(Effect::Run(Job::Convert(id, Encryption::None))) if id == testing::env_id()
+    ));
+    assert_eq!(app.running_label(), Some("Changing the encryption…"));
+    assert_eq!(app.take_notes(), [convert_question_entered("yes")]);
+
+    let converted = testing::env_converted(Encryption::File, Encryption::None);
+    assert!(app.update(done(Outcome::Converted(converted))).is_none());
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Done("Changed the encryption of ~/.env.".to_owned()),
+            Note::Detail("Now not encrypted".to_owned()),
+            Note::Hint("It is committed on this Mac. Sync sends it to the remote."),
+        ]
+    );
+}
+
+#[test]
+fn values_are_chosen_after_the_file_is_read_and_n_goes_back_to_the_list() {
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    choose_to_convert(&mut app, [ch('j')]);
+    let inspection = testing::env_inspection(Encryption::File);
+    assert!(app.update(done(Outcome::Inspected(inspection))).is_none());
+    assert_eq!(
+        choosing(&app).checked(),
+        [false, true, true, false],
+        "the suggested"
+    );
+
+    pressed(&mut app, [key(KeyCode::Esc)]);
+    assert!(matches!(
+        files_list(&app).panel(),
+        Some(Panel::Encryption(EncryptionChoice::Values))
+    ));
+    choose_to_convert(&mut app, []);
+    let inspection = testing::env_inspection(Encryption::File);
+    pressed(&mut app, [done(Outcome::Inspected(inspection))]);
+    pressed(&mut app, [ch('j'), ch(' '), ch('j'), ch(' ')]);
+    assert!(!choosing(&app).any_checked());
+    pressed(&mut app, [key(KeyCode::Enter)]);
+    assert!(!choosing(&app).any_checked(), "Enter does nothing");
+    pressed(&mut app, [ch('k'), ch(' '), key(KeyCode::Enter)]);
+    assert!(matches!(
+        app.screen(),
+        Screen::ConfirmConvert(_, to) if *to == testing::values(&["API_TOKEN"])
+    ));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Heading("Files"),
+            Note::Detail(
+                "change        ~/.env, encrypted → 1 value encrypted: API_TOKEN".to_owned()
+            ),
+            Note::Warning(
+                "Only the chosen values of ~/.env stay encrypted. Anyone who can read the remote \
+                 can read the rest after Sync."
+                    .to_owned()
+            ),
+            Note::Warning(
+                "~/.env: the values of DB_URL look secret but stay not encrypted.".to_owned()
+            ),
+            Note::Hint(SYNC_FIRST_HINT),
+        ]
+    );
+    pressed(&mut app, [ch('n')]);
+    assert!(matches!(app.screen(), Screen::Files(_)));
+    assert!(files_list(&app).panel().is_none());
+    assert_eq!(app.take_notes(), [convert_question_entered("no")]);
+    pressed(&mut app, [ch('e')]);
+    assert!(
+        matches!(
+            files_list(&app).panel(),
+            Some(Panel::Encryption(EncryptionChoice::File))
+        ),
+        "the encryption stays"
+    );
+}
+
+#[test]
+fn other_values_are_noted_with_what_they_leave_and_what_they_add() {
+    let current = testing::values(&["API_TOKEN"]);
+    let mut app = testing::listing_tracked_env(current.clone());
+    choose_to_convert(&mut app, []);
+    pressed(
+        &mut app,
+        [done(Outcome::Inspected(testing::env_inspection(
+            current.clone(),
+        )))],
+    );
+    assert_eq!(
+        choosing(&app).checked(),
+        [false, true, false, false],
+        "the current"
+    );
+    pressed(&mut app, [key(KeyCode::Enter)]);
+    assert!(matches!(app.screen(), Screen::Files(_)), "the same values");
+    assert!(files_list(&app).panel().is_none());
+    assert_eq!(
+        app.take_notes().last(),
+        Some(&Note::Info(
+            "~/.env is already 1 value encrypted: API_TOKEN.".to_owned()
+        ))
+    );
+
+    choose_to_convert(&mut app, []);
+    pressed(
+        &mut app,
+        [done(Outcome::Inspected(testing::env_inspection(current)))],
+    );
+    app.take_notes();
+    pressed(
+        &mut app,
+        [ch('j'), ch(' '), ch('j'), ch(' '), key(KeyCode::Enter)],
+    );
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Detail(
+                "change        ~/.env, 1 value encrypted: API_TOKEN → 1 value encrypted: DB_URL"
+                    .to_owned()
+            ),
+            Note::Warning(
+                "The values of API_TOKEN in ~/.env will not be encrypted. Anyone who can read \
+                 the remote can read them after Sync."
+                    .to_owned()
+            ),
+            Note::Hint(EARLIER_COMMITS_HINT),
+            Note::Hint(SYNC_FIRST_HINT),
+        ]
+    );
+}
+
+#[test]
+fn dropped_values_are_warned_about_once_and_only_while_the_file_assigns_them() {
+    let current = testing::values(&["API_TOKEN", "GONE", "PORT"]);
+    let mut app = testing::listing_tracked_env(current.clone());
+    choose_to_convert(&mut app, []);
+    pressed(
+        &mut app,
+        [done(Outcome::Inspected(testing::env_inspection(current)))],
+    );
+    app.take_notes();
+    // Unchecks PORT and API_TOKEN, then checks DB_URL. The file no longer assigns GONE.
+    pressed(
+        &mut app,
+        [
+            ch(' '),
+            ch('j'),
+            ch(' '),
+            ch('j'),
+            ch(' '),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(matches!(
+        app.screen(),
+        Screen::ConfirmConvert(_, to) if *to == testing::values(&["DB_URL"])
+    ));
+    assert_eq!(
+        app.take_notes()[1..3],
+        [
+            Note::Warning(
+                "The values of API_TOKEN, PORT in ~/.env will not be encrypted. Anyone who can \
+                 read the remote can read them after Sync."
+                    .to_owned()
+            ),
+            Note::Hint(EARLIER_COMMITS_HINT),
+        ]
+    );
+}
+
+#[test]
+fn values_to_none_or_file_and_none_to_values_are_noted() {
+    let current = testing::values(&["API_TOKEN"]);
+    // Each row: the current encryption, the keys in the menu, the keys in the value picker, the
+    // encryption asked about, and the notes.
+    let cases = [
+        (
+            current.clone(),
+            vec![ch('j')],
+            vec![],
+            Encryption::None,
+            vec![
+                Note::Heading("Files"),
+                Note::Detail(
+                    "change        ~/.env, 1 value encrypted: API_TOKEN → not encrypted".to_owned(),
+                ),
+                Note::Warning(
+                    "~/.env is not encrypted and has names that look like secrets: API_TOKEN, \
+                     DB_URL."
+                        .to_owned(),
+                ),
+                Note::Hint(SYNC_FIRST_HINT),
+            ],
+        ),
+        (
+            current,
+            vec![ch('k')],
+            vec![],
+            Encryption::File,
+            vec![
+                Note::Heading("Files"),
+                Note::Detail(
+                    "change        ~/.env, 1 value encrypted: API_TOKEN → encrypted".to_owned(),
+                ),
+                Note::Hint(EARLIER_COMMITS_HINT),
+                Note::Hint(SYNC_FIRST_HINT),
+            ],
+        ),
+        (
+            Encryption::None,
+            vec![ch('k')],
+            vec![key(KeyCode::Enter)],
+            testing::values(&["API_TOKEN", "DB_URL"]),
+            vec![
+                Note::Heading("Files"),
+                Note::Detail(
+                    "change        ~/.env, not encrypted → 2 values encrypted: API_TOKEN, DB_URL"
+                        .to_owned(),
+                ),
+                Note::Hint(EARLIER_COMMITS_HINT),
+                Note::Hint(SYNC_FIRST_HINT),
+            ],
+        ),
+    ];
+    for (current, menu, picker, target, notes) in cases {
+        let mut app = testing::listing_tracked_env(current.clone());
+        choose_to_convert(&mut app, menu);
+        let inspection = testing::env_inspection(current);
+        pressed(&mut app, [done(Outcome::Inspected(inspection))]);
+        pressed(&mut app, picker);
+        assert!(
+            matches!(app.screen(), Screen::ConfirmConvert(_, to) if *to == target),
+            "{target:?}"
+        );
+        assert_eq!(app.take_notes(), notes);
+    }
+}
+
+#[test]
+fn a_stronger_encryption_notes_the_earlier_commits() {
+    let mut app = testing::listing_tracked_env(Encryption::None);
+    choose_to_convert(&mut app, [ch('k'), ch('k')]);
+    let inspection = testing::env_inspection(Encryption::None);
+    pressed(&mut app, [done(Outcome::Inspected(inspection))]);
+    assert!(matches!(
+        app.screen(),
+        Screen::ConfirmConvert(_, Encryption::File)
+    ));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Heading("Files"),
+            Note::Detail("change        ~/.env, not encrypted → encrypted".to_owned()),
+            Note::Hint(EARLIER_COMMITS_HINT),
+            Note::Hint(SYNC_FIRST_HINT),
+        ]
+    );
+    pressed(&mut app, [key(KeyCode::Esc)]);
+    assert!(matches!(app.screen(), Screen::Files(_)));
+    assert_eq!(app.take_notes(), [convert_question_entered("no")]);
+}
+
+#[test]
+fn a_file_read_with_the_chosen_encryption_is_noted_as_already_having_it() {
+    for (shown, steps, stored, already) in [
+        (
+            Encryption::None,
+            [ch('k'), ch('k')],
+            Encryption::File,
+            "~/.env is already encrypted.",
+        ),
+        (
+            Encryption::File,
+            [ch('j'), ch('j')],
+            Encryption::None,
+            "~/.env is already not encrypted.",
+        ),
+    ] {
+        let mut app = testing::listing_tracked_env(shown);
+        choose_to_convert(&mut app, steps);
+        let inspection = testing::env_inspection(stored.clone());
+        pressed(&mut app, [done(Outcome::Inspected(inspection))]);
+        assert!(matches!(app.screen(), Screen::Files(_)), "nothing is asked");
+        assert!(files_list(&app).panel().is_none());
+        assert_eq!(
+            app.take_notes(),
+            [Note::Heading("Files"), Note::Info(already.to_owned())]
+        );
+        let item = &files_list(&app).items()[0];
+        assert_eq!(item.encryption, stored, "the list shows what was read");
+        assert!(
+            matches!(&item.row.state, FileState::Tracked { encryption, .. } if *encryption == stored)
+        );
+    }
+}
+
+#[test]
+fn values_without_a_variable_to_check_fail_back_to_the_list_saying_why() {
+    let no_values = "~/.env has no values that can be encrypted.";
+    for (variables, failure) in [
+        (
+            crate::ops::files::Variables::NotUtf8,
+            "~/.env is not text, so its values cannot be encrypted.",
+        ),
+        (
+            crate::ops::files::Variables::Unparseable { line: 2 },
+            "Line 2 of ~/.env is not NAME=value, so its values cannot be encrypted.",
+        ),
+        (crate::ops::files::Variables::Offered(Vec::new()), no_values),
+        (
+            crate::ops::files::Variables::Offered(vec![crate::ops::files::Variable {
+                name: "NOTE".to_owned(),
+                suggested: false,
+                open_quote: true,
+            }]),
+            no_values,
+        ),
+    ] {
+        let mut app = testing::listing_tracked_env(Encryption::File);
+        choose_to_convert(&mut app, [ch('j')]);
+        let mut inspection = testing::env_inspection(Encryption::File);
+        inspection.scan.variables = variables;
+        pressed(&mut app, [done(Outcome::Inspected(inspection))]);
+        assert!(matches!(app.screen(), Screen::Files(_)));
+        assert!(files_list(&app).panel().is_none());
+        assert_eq!(
+            app.take_notes(),
+            [Note::Heading("Files"), Note::Failed(failure.to_owned())]
+        );
+    }
+}
+
+#[test]
+fn a_cancelled_read_or_change_goes_back_to_the_list() {
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    choose_to_convert(&mut app, [ch('j'), ch('j')]);
+    pressed(&mut app, [asked(Question::Passphrase { retry: false })]);
+    assert!(matches!(
+        app.update(key(KeyCode::Esc)),
+        Some(Effect::Answer(Answer::Passphrase(None)))
+    ));
+    app.take_notes();
+    pressed(&mut app, [done(Outcome::Cancelled)]);
+    assert!(matches!(app.screen(), Screen::Files(_)));
+    assert_eq!(app.take_notes(), [Note::Info(report::CANCELLED.to_owned())]);
+
+    choose_to_convert(&mut app, [ch('j'), ch('j')]);
+    let inspection = testing::env_inspection(Encryption::File);
+    pressed(&mut app, [done(Outcome::Inspected(inspection))]);
+    app.update(ch('y'));
+    app.take_notes();
+    pressed(&mut app, [done(Outcome::Cancelled)]);
+    assert!(matches!(app.screen(), Screen::Files(_)));
+    assert_eq!(app.take_notes(), [Note::Info(report::CANCELLED.to_owned())]);
+}
+
+#[test]
+fn a_failed_read_or_change_reads_the_list_again() {
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    choose_to_convert(&mut app, [ch('j'), ch('j')]);
+    assert!(matches!(
+        app.update(done(Outcome::Failed(Error::WrongPassphrase))),
+        Some(Effect::Run(Job::ListFiles(_)))
+    ));
+    assert!(matches!(app.screen(), Screen::Files(_)));
+    assert!(matches!(
+        app.take_notes()[..],
+        [Note::Heading("Files"), Note::Failed(_)]
+    ));
+    pressed(&mut app, [done(Outcome::Files(Vec::new()))]);
+    assert_eq!(files_list(&app).items().len(), 0);
+
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    choose_to_convert(&mut app, [ch('j'), ch('j')]);
+    let inspection = testing::env_inspection(Encryption::File);
+    pressed(&mut app, [done(Outcome::Inspected(inspection))]);
+    app.update(ch('y'));
+    app.take_notes();
+    assert!(matches!(
+        app.update(done(Outcome::Failed(Error::NothingToCommit))),
+        Some(Effect::Run(Job::ListFiles(_)))
+    ));
+    assert!(matches!(app.screen(), Screen::Files(_)));
+    assert!(matches!(app.take_notes()[..], [Note::Failed(_)]));
+}
+
+#[test]
+fn ctrl_c_while_reading_the_file_quits_when_it_is_read() {
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    choose_to_convert(&mut app, [ch('j'), ch('j')]);
+    app.take_notes();
+    assert!(app.update(ctrl('c')).is_none());
+    assert!(matches!(app.take_notes()[..], [Note::Hint(_)]));
+    let inspection = testing::env_inspection(Encryption::File);
+    assert!(matches!(
+        app.update(done(Outcome::Inspected(inspection))),
+        Some(Effect::Quit)
+    ));
+    assert_eq!(app.take_notes(), [], "nothing is asked");
+
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    choose_to_convert(&mut app, [ch('j'), ch('j')]);
+    app.update(ctrl('c'));
+    assert!(matches!(
+        app.update(done(Outcome::Failed(Error::WrongPassphrase))),
+        Some(Effect::Quit)
+    ));
+    assert_eq!(app.running_label(), None, "nothing is listed again");
+}
+
+#[test]
+fn a_passphrase_question_while_reading_the_file_is_cancelled_by_ctrl_c() {
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    choose_to_convert(&mut app, [ch('j'), ch('j')]);
+    assert!(app.update(ctrl('c')).is_none());
+    assert!(matches!(
+        app.update(asked(Question::Passphrase { retry: false })),
+        Some(Effect::Answer(Answer::Passphrase(None)))
+    ));
+    assert!(matches!(
+        app.update(done(Outcome::Cancelled)),
+        Some(Effect::Quit)
+    ));
+
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    choose_to_convert(&mut app, [ch('j'), ch('j')]);
+    pressed(&mut app, [asked(Question::Passphrase { retry: false })]);
+    assert!(matches!(
+        app.update(ctrl('c')),
+        Some(Effect::Answer(Answer::Passphrase(None)))
+    ));
+    assert!(matches!(app.screen(), Screen::Busy("Quitting…")));
+    assert!(matches!(
+        app.update(done(Outcome::Cancelled)),
+        Some(Effect::Quit)
+    ));
+}
+
+/// An app changing the encryption of `~/.env` from file encryption to none, with no notes left.
+fn converting() -> App {
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    choose_to_convert(&mut app, [ch('j'), ch('j')]);
+    let inspection = testing::env_inspection(Encryption::File);
+    pressed(&mut app, [done(Outcome::Inspected(inspection))]);
+    assert!(matches!(
+        app.update(ch('y')),
+        Some(Effect::Run(Job::Convert(..)))
+    ));
+    app.take_notes();
+    app
+}
+
+#[test]
+fn ctrl_c_while_changing_the_encryption_quits_when_the_change_ends() {
+    let mut app = converting();
+    assert!(app.update(ctrl('c')).is_none());
+    app.take_notes();
+    let converted = testing::env_converted(Encryption::File, Encryption::None);
+    assert!(matches!(
+        app.update(done(Outcome::Converted(converted))),
+        Some(Effect::Quit)
+    ));
+    assert_eq!(
+        app.take_notes()[0],
+        Note::Done("Changed the encryption of ~/.env.".to_owned()),
+        "the result is still noted"
+    );
+
+    let mut app = converting();
+    app.update(ctrl('c'));
+    app.take_notes();
+    assert!(matches!(
+        app.update(done(Outcome::Failed(Error::NothingToCommit))),
+        Some(Effect::Quit)
+    ));
+    assert_eq!(app.running_label(), None, "nothing is listed again");
+    assert!(matches!(app.take_notes()[..], [Note::Failed(_)]));
 }
 
 #[test]

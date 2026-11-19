@@ -11,6 +11,9 @@ pub(crate) const SYNC_QUESTION: &str = "Sync these changes?";
 /// The question asked before applying the marked files.
 pub(crate) const APPLY_QUESTION: &str = "Apply these changes?";
 
+/// The question asked before changing the encryption of a tracked file.
+pub(crate) const CONVERT_QUESTION: &str = "Change the encryption of this file?";
+
 /// The label shown while a sync runs.
 pub(crate) const SYNCING: &str = "Syncing…";
 
@@ -40,6 +43,11 @@ pub(crate) fn count(n: impl TryInto<u64>, noun: &str) -> String {
         1 => format!("1 {noun}"),
         n => format!("{n} {noun}s"),
     }
+}
+
+/// `1 value encrypted`, `2 values encrypted`.
+pub(crate) fn values_encrypted(n: usize) -> String {
+    format!("{} encrypted", count(n, "value"))
 }
 
 /// One `•` for each character of `input`.

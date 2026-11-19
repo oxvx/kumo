@@ -2,18 +2,23 @@
 //! the engine or the clock: [`App::update`] only returns the [`Effect`] the event loop carries out,
 //! and keeps the [`Note`]s it prints above the live area.
 
+mod convert;
 mod diff;
 mod files;
 mod report;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+pub(crate) use convert::Converting;
 pub(crate) use diff::{DiffKind, DiffLine};
-pub(crate) use files::{FileList, Item, LIST_LINES, ListLine, window};
+pub(crate) use files::{
+    EncryptionChoice, FileList, Item, LIST_LINES, ListLine, Panel, ValuePicker, window,
+};
 pub(crate) use report::Report;
 
 use crate::Error;
 use crate::config::MachineName;
+use crate::data::entry::Encryption;
 use crate::fs::home::HomePath;
 use crate::git::parse::redact_urls;
 use crate::ops::files::FileState;
@@ -86,6 +91,15 @@ enum Task {
     /// Applies the marked files of the list, which comes back when the user cancels or the apply
     /// fails.
     ApplyFiles(Box<FileList>),
+    /// Reads the tracked item under the cursor of the list to change its encryption to `to`. The
+    /// list comes back when the job ends.
+    Inspect {
+        list: Box<FileList>,
+        to: EncryptionChoice,
+    },
+    /// Changes the encryption of one tracked file of the list, which comes back when the user
+    /// cancels or the change fails.
+    Convert(Box<FileList>),
 }
 
 impl Task {
@@ -97,6 +111,8 @@ impl Task {
             Self::Sync => SYNCING,
             Self::OpenFiles | Self::ReadFiles { .. } => "Reading your files…",
             Self::ApplyFiles(_) => "Applying the changes…",
+            Self::Inspect { .. } => "Reading the file…",
+            Self::Convert(_) => "Changing the encryption…",
         }
     }
 }
@@ -218,6 +234,11 @@ pub(crate) enum Screen {
     Files(Box<FileList>),
     /// Asks whether to apply the marked files.
     ConfirmFiles(Box<FileList>),
+    /// The value picker of the tracked file under the cursor of the list, opened on the variables
+    /// the file was read with.
+    ChooseValues(Box<Converting>),
+    /// Asks whether to change the encryption of the tracked file read to this encryption.
+    ConfirmConvert(Box<Converting>, Encryption),
     /// Opening the data repository or saving the machine name failed. `r` opens it again; `q` or
     /// Esc quits.
     Stopped,
@@ -360,9 +381,11 @@ impl App {
         }
         let task = self.task.take()?;
         let (screen, effect) = match task {
-            Task::OpenFiles | Task::ReadFiles { .. } | Task::ApplyFiles(_) => {
-                self.on_files_done(task, done.outcome)
-            }
+            Task::OpenFiles
+            | Task::ReadFiles { .. }
+            | Task::ApplyFiles(_)
+            | Task::Inspect { .. }
+            | Task::Convert(_) => self.on_files_done(task, done.outcome),
             task => (self.on_repo_done(task, done.outcome), None),
         };
         self.screen = screen;
@@ -431,8 +454,8 @@ impl App {
         }
     }
 
-    /// The screen after listing or applying the files, and what to do next: a failed apply lists
-    /// the files again, unless kumo is quitting.
+    /// The screen after listing or applying the files or changing the encryption of one, and what
+    /// to do next: a failed apply or change lists the files again, unless kumo is quitting.
     fn on_files_done(&mut self, task: Task, outcome: Outcome) -> (Screen, Option<Effect>) {
         match (task, outcome) {
             (Task::OpenFiles, Outcome::Files(rows)) => {
@@ -449,7 +472,12 @@ impl App {
                 };
                 match outcome {
                     Outcome::Files(rows) => {
-                        list.refresh(rows);
+                        for path in list.refresh(rows) {
+                            self.note(Note::Info(format!(
+                                "{path} changed, so it will be added with the whole file \
+                                 encrypted. Press e to choose values again."
+                            )));
+                        }
                         if let Some(path) = typed {
                             self.show_typed_path(&mut list, &path);
                         }
@@ -464,7 +492,10 @@ impl App {
                 }
                 (Screen::Files(list), None)
             }
-            (Task::ApplyFiles(list), Outcome::Cancelled) => {
+            (
+                Task::ApplyFiles(list) | Task::Inspect { list, .. } | Task::Convert(list),
+                Outcome::Cancelled,
+            ) => {
                 self.note(Note::Info(report::CANCELLED.to_owned()));
                 (Screen::Files(list), None)
             }
@@ -472,7 +503,20 @@ impl App {
                 self.note_report(Report::applied(&applied));
                 (Screen::Menu(MenuItem::Sync), None)
             }
-            (Task::ApplyFiles(list), Outcome::Failed(e)) => {
+            (Task::Inspect { list, .. }, Outcome::Inspected(_)) if self.quitting => {
+                (Screen::Files(list), None)
+            }
+            (Task::Inspect { list, to }, Outcome::Inspected(inspection)) => {
+                (self.inspected(list, to, inspection), None)
+            }
+            (Task::Convert(_), Outcome::Converted(converted)) => {
+                self.note_report(Report::converted(&converted));
+                (Screen::Menu(MenuItem::Sync), None)
+            }
+            (
+                Task::ApplyFiles(list) | Task::Inspect { list, .. } | Task::Convert(list),
+                Outcome::Failed(e),
+            ) => {
                 self.note_report(Report::from_error(&e));
                 if self.quitting {
                     return (Screen::Files(list), None);
@@ -497,6 +541,10 @@ impl App {
             Screen::Menu(item) => self.on_menu_key(item, key),
             Screen::Files(list) => self.on_files_key(list, key),
             Screen::ConfirmFiles(list) => self.on_confirm_files_key(list, key),
+            Screen::ChooseValues(converting) => self.on_choose_values_key(converting, key),
+            Screen::ConfirmConvert(converting, to) => {
+                self.on_confirm_convert_key(converting, to, key)
+            }
             Screen::Stopped => match key.code {
                 KeyCode::Char('r') => self.begin(Task::Open, Job::Open),
                 KeyCode::Char('q') | KeyCode::Esc => (Screen::Stopped, Some(Effect::Quit)),
@@ -534,11 +582,26 @@ impl App {
         }
     }
 
-    /// Moves, marks and applies on the list, or edits the path field while it is open. A typed
-    /// path already in the list gets the cursor; another one is looked up first. Keys are ignored
-    /// while a typed path is being looked up.
+    /// Moves, marks and applies on the list, or edits the path field or uses the panel while one
+    /// is open. A typed path already in the list gets the cursor; another one is looked up first.
+    /// Keys are ignored while a typed path is being looked up.
     fn on_files_key(&mut self, mut list: Box<FileList>, key: KeyEvent) -> (Screen, Option<Effect>) {
         if self.task.is_some() {
+            return (Screen::Files(list), None);
+        }
+        if list.panel().is_some() {
+            if on_panel_list_key(&mut list, key.code) {
+                return (Screen::Files(list), None);
+            }
+            match key.code {
+                KeyCode::Enter => {
+                    if let Some((id, to)) = list.panel_choose() {
+                        return self.inspect(list, id, to);
+                    }
+                }
+                KeyCode::Esc => list.panel_back(),
+                _ => {}
+            }
             return (Screen::Files(list), None);
         }
         if let Some(mut field) = list.take_path_field() {
@@ -576,7 +639,15 @@ impl App {
             KeyCode::End | KeyCode::Char('G') => list.move_to_last(),
             KeyCode::Char(' ') | KeyCode::Enter if list.on_add_path() => list.open_path_field(),
             KeyCode::Char(' ') => list.toggle_mark(),
-            KeyCode::Char('e') => list.toggle_encryption(),
+            KeyCode::Char('e') if list.on_convertible() && list.any_marked() => {
+                self.note_files_heading();
+                self.note(Note::Info(
+                    "Apply or clear the marked files before changing the encryption of a tracked \
+                     file."
+                        .to_owned(),
+                ));
+            }
+            KeyCode::Char('e') => list.open_encryption_menu(),
             KeyCode::Enter if list.any_marked() => {
                 self.note_files_heading();
                 self.note_all(report::changes_notes(list.items()));
@@ -771,6 +842,18 @@ impl App {
             }
         }
     }
+}
+
+/// Moves the cursor of the panel of `list` for Up/k and Down/j, and checks or unchecks a variable
+/// of its value picker for Space. `false` for any other key.
+fn on_panel_list_key(list: &mut FileList, code: KeyCode) -> bool {
+    match code {
+        KeyCode::Up | KeyCode::Char('k') => list.panel_up(),
+        KeyCode::Down | KeyCode::Char('j') => list.panel_down(),
+        KeyCode::Char(' ') => list.panel_mark(),
+        _ => return false,
+    }
+    true
 }
 
 /// `hostname` without a trailing `.local`, or an empty string when that is not a valid machine
