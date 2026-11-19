@@ -6,6 +6,7 @@ use std::path::Path;
 
 use crate::crypto::sealed::SealedKey;
 use crate::crypto::{ContentHash, StoreKeys};
+use crate::data::codec;
 use crate::data::entry::{Entry, EntryId};
 use crate::fs::home::{HomeFile, HomePath, backup_path, check_backup_target, check_write_target};
 use crate::git::{CommitId, Git, MergeOutcome};
@@ -27,7 +28,9 @@ use crate::{Error, Result};
 /// is the path of a synced entry is refused before anything changes. Nothing is asked when already
 /// up to date. Confirmation is asked when there is anything to send, receive, forget or resolve,
 /// when the commits differ, or when the remote branch has no commits. When every home file is
-/// applied without error, [`State::base_commit`] moves to `HEAD`.
+/// applied without error, [`State::base_commit`] moves to `HEAD`. A home file to send that its
+/// entry's encryption cannot encode is refused as soon as the send is decided, before any later
+/// question.
 pub fn run_sync(
     ctx: &Ctx,
     session: &mut Session,
@@ -65,7 +68,7 @@ pub fn run_sync(
             part.decode(git, keys)?;
         }
     }
-    let mut actions = Actions::collect(&sides, &predicted, &state);
+    let mut actions = Actions::collect(&sides, &predicted, &state)?;
     let answered = ask_conflicts(
         &mut actions,
         prompts,
@@ -371,7 +374,7 @@ struct Actions<'a> {
 
 impl<'a> Actions<'a> {
     /// Judges every entry of the predicted merge, which `predicted` holds decoded.
-    fn collect(sides: &Sides, predicted: &'a Part, state: &State) -> Self {
+    fn collect(sides: &Sides, predicted: &'a Part, state: &State) -> Result<Self> {
         let mut actions = Self::default();
         for (id, entry) in &predicted.entries {
             let content = predicted.content(*id);
@@ -385,7 +388,7 @@ impl<'a> Actions<'a> {
                 Decision::WriteHome => actions.write(*id, entry, content, local_hash, None),
                 Decision::Send => {
                     let file = local.expect("a missing home file is written, not sent");
-                    actions.send(*id, entry, &file.bytes, false);
+                    actions.send(*id, entry, &file.bytes, false)?;
                 }
                 Decision::Conflict => actions.home_conflicts.push(*id),
             }
@@ -396,7 +399,7 @@ impl<'a> Actions<'a> {
                 actions.plan.forget.push(recorded.path.clone());
             }
         }
-        actions
+        Ok(actions)
     }
 
     /// Keeps `choice` of an entry both sides committed differently: forgets it when that side
@@ -430,7 +433,7 @@ impl<'a> Actions<'a> {
             Some(file) if file.bytes == content => {
                 self.record(id, entry, ContentHash::of(content));
             }
-            Some(file) if choice == Choice::Mine => self.send(id, entry, &file.bytes, false),
+            Some(file) if choice == Choice::Mine => self.send(id, entry, &file.bytes, false)?,
             Some(file) => {
                 let committed_at_head =
                     at_head.entries.contains_key(&id) && at_head.content(id) == file.bytes;
@@ -464,7 +467,7 @@ impl<'a> Actions<'a> {
                 self.choices.insert(id, choice);
                 let blob = |tree: &EntryTree| tree.get(&id).map(|blobs| blobs.entry_blob.clone());
                 let with_entry_file = blob(&sides.head_tree) != blob(&sides.predicted_tree);
-                self.send(id, entry, &file.bytes, with_entry_file);
+                self.send(id, entry, &file.bytes, with_entry_file)?;
             }
             Choice::Theirs => {
                 let local_hash = Some(ContentHash::of(&file.bytes));
@@ -520,7 +523,15 @@ impl<'a> Actions<'a> {
         });
     }
 
-    fn send(&mut self, id: EntryId, entry: &'a Entry, bytes: &'a [u8], with_entry_file: bool) {
+    /// Fails with what [`codec::check_encodable`] returns when `entry` cannot encode `bytes`.
+    fn send(
+        &mut self,
+        id: EntryId,
+        entry: &'a Entry,
+        bytes: &'a [u8],
+        with_entry_file: bool,
+    ) -> Result<()> {
+        codec::check_encodable(entry, bytes)?;
         self.plan.send.push(entry.path.clone());
         self.to_send.push(HomeSend {
             id,
@@ -528,6 +539,7 @@ impl<'a> Actions<'a> {
             bytes,
             with_entry_file,
         });
+        Ok(())
     }
 }
 

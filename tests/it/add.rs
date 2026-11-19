@@ -6,13 +6,12 @@ use kumo::data::codec;
 use kumo::data::entry::{Entry, EntryId};
 use kumo::data::manifest::Manifest;
 use kumo::fs::home::MAX_FILE_BYTES;
-use kumo::git::CommitId;
 use kumo::state::State;
 use kumo::sync::{Ctx, Session, SyncOutcome};
 
 use crate::support::{
-    Answer, Machine, PASSPHRASE, ScriptedPrompts, add, home_path, new_pass, pass, started,
-    sync_confirming, try_sync,
+    Answer, Machine, PASSPHRASE, ScriptedPrompts, add, home_path, new_pass, pass, snapshot,
+    started, sync_confirming, try_sync,
 };
 
 /// Prompts that answer only the question for a new passphrase.
@@ -50,15 +49,6 @@ fn decode_store(m: &Machine, id: EntryId) -> Vec<u8> {
         &stored,
     )
     .unwrap()
-}
-
-/// `HEAD`, the state and `kumo.toml`, which a failed add must leave unchanged.
-fn snapshot(m: &Machine, ctx: &Ctx) -> (Option<CommitId>, State, Vec<u8>) {
-    (
-        m.git().head().unwrap(),
-        State::load(&ctx.paths().state).unwrap(),
-        std::fs::read(m.repo().join("kumo.toml")).unwrap(),
-    )
 }
 
 #[test]

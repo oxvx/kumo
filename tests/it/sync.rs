@@ -1,11 +1,13 @@
 use kumo::Error;
 use kumo::crypto::ContentHash;
+use kumo::data::entry::{Encryption, EntryId};
 use kumo::git::Divergence;
-use kumo::sync::{SyncOutcome, SyncPlan, status};
+use kumo::ops::files::{Changes, NewFile, apply};
+use kumo::sync::{Choice, Conflict, ConflictKind, Ctx, Session, SyncOutcome, SyncPlan, status};
 
 use crate::support::{
-    Answer, Machine, Remote, World, expect_unchanged, home_path, new_pass, pass, started,
-    sync_confirming, sync_plan, try_sync,
+    Answer, Machine, Remote, ScriptedPrompts, World, dotenv_values, expect_unchanged, home_path,
+    new_pass, pass, resolving, started, sync_confirming, sync_plan, try_sync,
 };
 
 #[test]
@@ -226,4 +228,115 @@ fn a_remote_without_entries_needs_no_passphrase() {
     let a = Machine::new("Test A");
     let ctx = a.first_run(&remote);
     assert_eq!(try_sync(&ctx, []).unwrap(), SyncOutcome::UpToDate);
+}
+
+const ENV: &[u8] = b"API_TOKEN=s3cr3t\nDB_PASSWORD=\"p w\"\nPORT=8080\n";
+
+/// Writes each `(rel, content, encryption)` to the home directory of `m` and adds them in one
+/// commit with `answer`; returns their ids in the same order.
+fn track(
+    m: &Machine,
+    ctx: &Ctx,
+    files: &[(&str, &[u8], Encryption)],
+    answer: Answer,
+) -> Vec<EntryId> {
+    let mut add = Vec::new();
+    for (rel, content, encryption) in files {
+        m.write_home(rel, content, 0o600);
+        add.push(NewFile {
+            path: home_path(rel),
+            encryption: encryption.clone(),
+        });
+    }
+    let changes = Changes {
+        untrack: Vec::new(),
+        add,
+    };
+    let applied = apply(
+        ctx,
+        &mut Session::default(),
+        &mut ScriptedPrompts::new([answer]),
+        &changes,
+    )
+    .unwrap()
+    .unwrap();
+    applied.added.iter().map(|file| file.id).collect()
+}
+
+/// `~/.env` with an unclosed quote on the secret `API_TOKEN`.
+const BROKEN: &[u8] = b"API_TOKEN=\"s3cr3t\nPORT=1\n";
+
+/// A [`World`] where A added `~/.env` with values encryption of `API_TOKEN`, and both machines
+/// synced it.
+fn values_on_both() -> (World, EntryId) {
+    let w = World::new();
+    let to = dotenv_values(&["API_TOKEN"]);
+    let id = track(&w.a, &w.a_ctx, &[(".env", ENV, to)], pass())[0];
+    sync_confirming(&w.a_ctx);
+    sync_confirming(&w.b_ctx);
+    assert_eq!(w.b.read_home(".env").unwrap(), ENV);
+    (w, id)
+}
+
+/// Checks that `err` refuses `~/.env` for its unclosed quote, without its secret value.
+fn assert_cannot_encode_env(err: &Error) {
+    assert!(
+        matches!(
+            err,
+            Error::CannotEncode { path, source }
+                if path == "~/.env" && matches!(**source, Error::UnclosedQuote { line: 1, .. })
+        ),
+        "{err:?}"
+    );
+    assert_eq!(err.to_string(), "cannot encrypt the values of '~/.env'");
+    assert!(!format!("{err:?}").contains("s3cr3t"), "{err:?}");
+}
+
+#[test]
+fn a_values_file_edited_so_it_cannot_be_encoded_stops_the_sync_before_the_confirmation() {
+    let (w, _id) = values_on_both();
+    w.b.write_home(".env", BROKEN, 0o600);
+    let unchanged = expect_unchanged(&w.b, &w.remote);
+
+    let err = try_sync(&w.b_ctx, [pass()]).unwrap_err();
+    assert_cannot_encode_env(&err);
+    unchanged();
+    assert_eq!(w.b.read_home(".env").unwrap(), BROKEN);
+}
+
+#[test]
+fn a_values_file_that_cannot_be_encoded_can_only_lose_its_conflict() {
+    const EDITED: &[u8] = b"API_TOKEN=n3w\nDB_PASSWORD=\"p w\"\nPORT=8080\n";
+    let (w, id) = values_on_both();
+    w.a.write_home(".env", EDITED, 0o600);
+    sync_confirming(&w.a_ctx);
+    w.b.write_home(".env", BROKEN, 0o600);
+    let unchanged = expect_unchanged(&w.b, &w.remote);
+
+    let inspect = Box::new(|conflict: &Conflict| {
+        assert_eq!(conflict.kind, ConflictKind::Home);
+        assert_eq!(conflict.mine.as_ref().unwrap().bytes, BROKEN);
+        assert_eq!(conflict.theirs.as_ref().unwrap().bytes, EDITED);
+    });
+    let err = try_sync(
+        &w.b_ctx,
+        [pass(), Answer::Inspect(inspect, Some(Choice::Mine))],
+    )
+    .unwrap_err();
+    assert_cannot_encode_env(&err);
+    unchanged();
+    assert_eq!(w.b.read_home(".env").unwrap(), BROKEN);
+    assert_eq!(w.b.read_home(".env.kumo-mine"), None);
+
+    let plan = sync_plan(&w.b_ctx, resolving(".env", Choice::Theirs));
+    assert!(plan.send.is_empty(), "{plan:?}");
+    assert_eq!(plan.receive, [home_path(".env")]);
+    assert_eq!(plan.resolved.len(), 1, "{plan:?}");
+    assert_eq!(plan.resolved[0].kind, ConflictKind::Home);
+    assert_eq!(plan.resolved[0].backup, Some(home_path(".env.kumo-mine")));
+    assert_eq!(w.b.read_home(".env").unwrap(), EDITED);
+    assert_eq!(w.b.read_home(".env.kumo-mine").unwrap(), BROKEN);
+    assert_eq!(w.b.recorded_hash(id), ContentHash::of(EDITED));
+    assert_eq!(w.b.git().head().unwrap(), Some(w.remote.branch_tip("main")));
+    w.b.assert_clean();
 }

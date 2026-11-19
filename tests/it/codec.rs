@@ -2,9 +2,10 @@ use kumo::crypto::kdf::KdfParams;
 use kumo::crypto::sealed::SealedKey;
 use kumo::crypto::{SecretString, StoreKeys};
 use kumo::data::codec;
-use kumo::data::entry::{Encryption, Entry, EntryId};
+use kumo::data::entry::{Entry, EntryId};
 use kumo::data::manifest::Manifest;
-use kumo::data::syntax::{Secrets, Syntax};
+
+use crate::support::dotenv_values;
 
 #[test]
 fn passphrase_to_stored_content_and_back() {
@@ -29,9 +30,7 @@ fn passphrase_to_stored_content_and_back() {
     let entry = Entry {
         path: "~/.env".parse().unwrap(),
         permissions: "0600".parse().unwrap(),
-        encryption: Encryption::Values(
-            Secrets::new(Syntax::Dotenv, vec!["TOKEN".to_owned()]).unwrap(),
-        ),
+        encryption: dotenv_values(&["TOKEN"]),
     };
     let content = b"TOKEN=abc\nNAME=kumo\n";
     let stored = codec::encode(id, &entry, &keys, content).unwrap();

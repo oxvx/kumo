@@ -13,7 +13,8 @@ use kumo::crypto::{SecretString, StoreKeys};
 use kumo::data::codec;
 use kumo::data::entry::{Encryption, Entry, EntryId};
 use kumo::data::manifest::Manifest;
-use kumo::data::syntax::{Secrets, Syntax};
+
+use crate::support::dotenv_values;
 
 const PASSPHRASE: &str = "kumo-fixture-passphrase";
 
@@ -39,10 +40,6 @@ fn fixtures() -> [Fixture; 3] {
         permissions: "0600".parse().unwrap(),
         encryption,
     };
-    let secrets = ["API_TOKEN", "DB_PASSWORD", "EMPTY_SECRET"]
-        .iter()
-        .map(|&name| name.to_owned())
-        .collect();
     [
         Fixture {
             id: "000000000001",
@@ -53,7 +50,7 @@ fn fixtures() -> [Fixture; 3] {
             id: "000000000002",
             entry: entry(
                 "~/.config/example/.env",
-                Encryption::Values(Secrets::new(Syntax::Dotenv, secrets).unwrap()),
+                dotenv_values(&["API_TOKEN", "DB_PASSWORD", "EMPTY_SECRET"]),
             ),
             content: VALUES_CONTENT,
         },

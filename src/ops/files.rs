@@ -8,7 +8,7 @@ use crate::data::entry::{Encryption, Entry, EntryId};
 use crate::data::manifest::Manifest;
 use crate::data::syntax::dotenv::Assigned;
 use crate::data::syntax::{Syntax, Unreadable};
-use crate::data::{MANIFEST_FILE, entry_file, store_file};
+use crate::data::{MANIFEST_FILE, codec, entry_file, store_file};
 use crate::fs;
 use crate::fs::home::{FileId, HomeFile, HomePath, file_id_of, read_home_file};
 use crate::git::Git;
@@ -295,10 +295,10 @@ fn file_state(
 /// of the entries no longer tracked stay.
 ///
 /// The entries are read from `HEAD`, like [`list_files`]. The home files to add are read and
-/// checked against the entries that stay and against each other before any question. The
-/// passphrase is asked only when a file is added. The first data key is created only when the
-/// remote has none: [`Error::RemoteHasDataKey`] otherwise. A new data key is kept in `session` only
-/// once the commit and the state are saved. `None` when the user cancels.
+/// checked against the entries that stay, against each other and against their encryption before
+/// any question. The passphrase is asked only when a file is added. The first data key is created
+/// only when the remote has none: [`Error::RemoteHasDataKey`] otherwise. A new data key is kept in
+/// `session` only once the commit and the state are saved. `None` when the user cancels.
 pub fn apply(
     ctx: &Ctx,
     session: &mut Session,
@@ -321,6 +321,9 @@ pub fn apply(
     let files = read_new_files(home, data_repo, &staying, &changes.add)?;
     let mut state = State::load(&ctx.paths().state)?;
     let new = new_entries(data_repo, changes, &files)?;
+    for NewEntry { entry, file, .. } in &new {
+        codec::check_encodable(entry, &file.bytes)?;
+    }
     let Some(Encoded { stores, new_keys }) =
         encode_new(ctx, &mut repo_write, session, prompts, &new)?
     else {

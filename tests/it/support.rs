@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use kumo::crypto::kdf::KdfParams;
 use kumo::crypto::{ContentHash, SecretString};
 use kumo::data::entry::{Encryption, EntryId};
+use kumo::data::syntax::{Secrets, Syntax};
 use kumo::env::{Clock, Env};
 use kumo::fs::home::HomePath;
 use kumo::git::{CommitId, Git};
@@ -371,6 +372,21 @@ pub fn sync_confirming(ctx: &Ctx) -> SyncPlan {
 /// Answers the question for a new passphrase with [`PASSPHRASE`].
 pub fn new_pass() -> Answer {
     Answer::NewPassphrase(Some(PASSPHRASE))
+}
+
+/// `HEAD`, the state and `kumo.toml` of `m`.
+pub fn snapshot(m: &Machine, ctx: &Ctx) -> (Option<CommitId>, State, Vec<u8>) {
+    (
+        m.git().head().unwrap(),
+        State::load(&ctx.paths().state).unwrap(),
+        std::fs::read(m.repo().join("kumo.toml")).unwrap(),
+    )
+}
+
+/// Values encryption of a dotenv file with `identifiers` as its secrets.
+pub fn dotenv_values(identifiers: &[&str]) -> Encryption {
+    let identifiers = identifiers.iter().map(|&i| i.to_owned()).collect();
+    Encryption::Values(Secrets::new(Syntax::Dotenv, identifiers).unwrap())
 }
 
 /// Two machines that track `~/.zshrc`: A added it with `zsh 1\n` and mode 0640 and pushed, and B

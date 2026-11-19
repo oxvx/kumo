@@ -16,21 +16,56 @@ const HEADERS: [&[u8; HEADER_LEN]; 3] = [HEADER_NONE, HEADER_VALUES, HEADER_FILE
 /// First field of every entry context.
 const CONTEXT_LABEL: &[u8] = b"kumo-v1 entry";
 
-/// Encodes `plaintext` as the store of entry `id`.
+/// Encodes `plaintext` as the store of entry `id`. For values, content that is not UTF-8 or does
+/// not parse fails with [`Error::CannotEncode`] naming the entry's path.
 pub fn encode(id: EntryId, entry: &Entry, keys: &StoreKeys, plaintext: &[u8]) -> Result<Vec<u8>> {
     let context = entry_context(id, entry);
     let body = match &entry.encryption {
         Encryption::None => add_mac(keys, &context, plaintext),
         Encryption::File => file::encrypt(keys, &context, plaintext)?,
         Encryption::Values(secrets) => {
-            let text = std::str::from_utf8(plaintext).map_err(|_| Error::NotUtf8)?;
-            let encoded = secrets.encrypt_values(text, |identifier, value| {
-                values::encrypt_token(keys, &token_aad(&context, identifier), value)
-            })?;
+            let text =
+                std::str::from_utf8(plaintext).map_err(|_| in_content(entry, Error::NotUtf8))?;
+            let encoded = secrets
+                .encrypt_values(text, |identifier, value| {
+                    values::encrypt_token(keys, &token_aad(&context, identifier), value)
+                })
+                .map_err(|error| in_content(entry, error))?;
             add_mac(keys, &context, encoded.as_bytes())
         }
     };
     Ok([header(&entry.encryption).as_slice(), &body].concat())
+}
+
+/// Fails with the error that [`encode`] returns for `entry` and `plaintext` with any keys: for
+/// values, [`Error::CannotEncode`] whose source is [`Error::NotUtf8`], [`Error::UnparseableLine`]
+/// or [`Error::UnclosedQuote`].
+pub(crate) fn check_encodable(entry: &Entry, plaintext: &[u8]) -> Result<()> {
+    match &entry.encryption {
+        Encryption::None | Encryption::File => Ok(()),
+        Encryption::Values(secrets) => {
+            let text =
+                std::str::from_utf8(plaintext).map_err(|_| in_content(entry, Error::NotUtf8))?;
+            secrets
+                .encrypt_values(text, |_, _| Ok(String::new()))
+                .map_err(|error| in_content(entry, error))?;
+            Ok(())
+        }
+    }
+}
+
+/// Wraps an error about the content of `entry`'s home file in [`Error::CannotEncode`]; any other
+/// error is returned unchanged.
+fn in_content(entry: &Entry, error: Error) -> Error {
+    match error {
+        Error::NotUtf8 | Error::UnparseableLine { .. } | Error::UnclosedQuote { .. } => {
+            Error::CannotEncode {
+                path: entry.path.to_string(),
+                source: Box::new(error),
+            }
+        }
+        other => other,
+    }
 }
 
 /// Reverses [`encode`]. Fails with [`Error::EncryptionMismatch`] when the store was encoded for
@@ -364,10 +399,16 @@ mod tests {
     fn values_need_utf8_and_valid_tokens() {
         let keys = keys();
         let values = values_entry(&["A"]);
-        assert!(matches!(
-            encode(id(), &values, &keys, b"A=\xff"),
-            Err(Error::NotUtf8)
-        ));
+        let error = encode(id(), &values, &keys, b"A=\xff").unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                Error::CannotEncode { path, source }
+                    if path == "~/.env" && matches!(**source, Error::NotUtf8)
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.to_string(), "cannot encrypt the values of '~/.env'");
         let not_utf8 = with_header_and_mac(&values, &keys, b"A=\xff");
         assert!(matches!(
             decode(id(), &values, &keys, &not_utf8),
@@ -378,6 +419,34 @@ mod tests {
             decode(id(), &values, &keys, &bad_token),
             Err(Error::CorruptToken { identifier, line: 2 }) if identifier == "A"
         ));
+    }
+
+    #[test]
+    fn check_encodable_fails_like_encode() {
+        let keys = keys();
+        let values = values_entry(&["A"]);
+        for plaintext in [
+            &b"A=\xff\n"[..],
+            b"not an assignment\n",
+            b"A=\"open\n",
+            b"export A='open\n",
+        ] {
+            let checked = check_encodable(&values, plaintext).unwrap_err();
+            let encoded = encode(id(), &values, &keys, plaintext).unwrap_err();
+            assert_eq!(format!("{checked:?}"), format!("{encoded:?}"));
+            assert!(
+                matches!(&checked, Error::CannotEncode { path, .. } if path == "~/.env"),
+                "{checked:?}"
+            );
+            assert!(!checked.to_string().contains("open"), "{checked}");
+        }
+        for plaintext in [&b""[..], b"A=1\nB=\"open\n# c\n", b"A=\"p w\"\n"] {
+            check_encodable(&values, plaintext).unwrap();
+            encode(id(), &values, &keys, plaintext).unwrap();
+        }
+        for encryption in [Encryption::None, Encryption::File] {
+            check_encodable(&entry(encryption), b"\xff not an assignment").unwrap();
+        }
     }
 
     const VARS: [&str; 3] = ["A", "SECRET", "PLAIN"];

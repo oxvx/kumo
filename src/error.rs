@@ -64,6 +64,13 @@ pub enum Error {
     #[error("value of '{identifier}' on line {line} ends inside an open quote")]
     UnclosedQuote { identifier: String, line: usize },
 
+    #[error("cannot encrypt the values of '{}'", shown(path))]
+    CannotEncode {
+        path: String,
+        #[source]
+        source: Box<Error>,
+    },
+
     #[error("stored content does not match the entry's encryption")]
     EncryptionMismatch,
 

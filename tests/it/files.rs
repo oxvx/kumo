@@ -6,11 +6,11 @@ use kumo::ops::files::{
     AddedFile, Applied, Changes, FileRow, FileState, Group, NewFile, Refusal, Scan, Variable,
     Variables, apply, list_files,
 };
-use kumo::state::State;
 use kumo::sync::{Ctx, Session, status, tracked_entries};
 
 use crate::support::{
-    Answer, Machine, ScriptedPrompts, World, add, home_path, new_pass, pass, started, sync_plan,
+    Answer, ScriptedPrompts, World, add, dotenv_values, home_path, new_pass, pass, snapshot,
+    started, sync_confirming, sync_plan,
 };
 
 /// [`apply`] with a new session and scripted answers.
@@ -39,15 +39,6 @@ fn rows(list: &[FileRow]) -> Vec<(Group, String, &FileState)> {
     list.iter()
         .map(|row| (row.group, row.path.as_str()[2..].to_owned(), &row.state))
         .collect()
-}
-
-/// `HEAD`, the state and `kumo.toml` of `m`.
-fn snapshot(m: &Machine, ctx: &Ctx) -> (Option<kumo::git::CommitId>, State, Vec<u8>) {
-    (
-        m.git().head().unwrap(),
-        State::load(&ctx.paths().state).unwrap(),
-        std::fs::read(m.repo().join("kumo.toml")).unwrap(),
-    )
 }
 
 #[test]
@@ -425,6 +416,78 @@ fn a_head_whose_entries_or_store_is_not_a_directory_is_refused() {
         check(status(&ctx).unwrap_err());
         check(tracked_entries(&ctx).unwrap_err());
         check(list_files(&ctx, &[]).unwrap_err());
+    }
+}
+
+#[test]
+fn a_file_added_with_values_encryption_reaches_another_machine() {
+    const ENV: &[u8] = b"API_TOKEN=s3cr3t\nDB_PASSWORD=\"p w\"\nPORT=8080\n";
+    let w = World::new();
+    w.a.write_home(".env", ENV, 0o600);
+    let changes = Changes {
+        untrack: Vec::new(),
+        add: vec![adding(".env", dotenv_values(&["DB_PASSWORD", "API_TOKEN"]))],
+    };
+    let applied = apply_files(&w.a_ctx, &changes, [pass()]).unwrap().unwrap();
+    let id = applied.added[0].id;
+
+    let entry = std::fs::read_to_string(w.a.repo().join(format!("entries/{id}.toml"))).unwrap();
+    for line in [
+        "encryption = \"values\"",
+        "syntax = \"dotenv\"",
+        "secrets = [\"API_TOKEN\", \"DB_PASSWORD\"]",
+    ] {
+        assert!(entry.contains(line), "{entry}");
+    }
+    let stored = std::fs::read(w.a.repo().join(format!("store/{id}"))).unwrap();
+    assert!(stored.starts_with(b"KUMO1V"));
+    let contains = |needle: &[u8]| stored.windows(needle.len()).any(|window| window == needle);
+    assert!(!contains(b"s3cr3t"));
+    assert!(!contains(b"p w"));
+    assert!(contains(b"PORT=8080"));
+
+    sync_confirming(&w.a_ctx);
+    sync_confirming(&w.b_ctx);
+    assert_eq!(w.b.read_home(".env").unwrap(), ENV);
+}
+
+#[test]
+fn a_file_values_encryption_cannot_encode_is_refused_before_any_question() {
+    // Each content with its error, in `Debug` form.
+    let cases: [(&[u8], &str); 3] = [
+        (
+            b"API_TOKEN=\"s3cr3t\nPORT=8080\n",
+            r#"CannotEncode { path: "~/.env", source: UnclosedQuote { identifier: "API_TOKEN", line: 1 } }"#,
+        ),
+        (
+            b"API_TOKEN=x\nnot an s3cr3t assignment\n",
+            r#"CannotEncode { path: "~/.env", source: UnparseableLine { line: 2 } }"#,
+        ),
+        (
+            b"API_TOKEN=s3cr3t\xff\n",
+            r#"CannotEncode { path: "~/.env", source: NotUtf8 }"#,
+        ),
+    ];
+    let w = World::new();
+    let (_remote, fresh, fresh_ctx) = started();
+    for (m, ctx) in [(&w.a, &w.a_ctx), (&fresh, &fresh_ctx)] {
+        m.write_home(".testrc", b"t\n", 0o600);
+        let before = snapshot(m, ctx);
+        for (content, expected) in &cases {
+            m.write_home(".env", content, 0o600);
+            let changes = Changes {
+                untrack: Vec::new(),
+                add: vec![
+                    adding(".testrc", Encryption::File),
+                    adding(".env", dotenv_values(&["API_TOKEN"])),
+                ],
+            };
+            let err = apply_files(ctx, &changes, []).unwrap_err();
+            assert_eq!(format!("{err:?}"), *expected);
+            assert_eq!(err.to_string(), "cannot encrypt the values of '~/.env'");
+            assert_eq!(snapshot(m, ctx), before);
+            m.assert_clean();
+        }
     }
 }
 

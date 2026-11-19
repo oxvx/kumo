@@ -33,6 +33,8 @@ const NETWORK_HINT: &str = "Check the remote URL and your network, then try agai
 const MERGE_HINT: &str = "kumo merges only the files it tracks. Merge the remote with git in a \
                           terminal in ~/.kumo, then sync again.";
 
+const CANNOT_ENCODE_HINT: &str = "Fix the file, or choose another encryption for it in Files.";
+
 /// What a cancelled sync or apply of the files tells the user.
 pub(crate) const CANCELLED: &str = "Cancelled. Nothing was changed.";
 
@@ -377,6 +379,7 @@ fn hint(error: &Error) -> Option<&'static str> {
              --abort.",
         ),
         Error::RemoteHasDataKey => Some("Choose Sync in the menu, then add the file again."),
+        Error::CannotEncode { .. } => Some(CANNOT_ENCODE_HINT),
         _ => None,
     }
 }
@@ -436,6 +439,21 @@ mod tests {
         assert_eq!(report.message, "cannot read '/a'");
         assert_eq!(report.details, ["bad?[31m"]);
         assert!(report.failed);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_encoded_names_its_line_and_gets_a_hint() {
+        let error = Error::CannotEncode {
+            path: "~/.env".to_owned(),
+            source: Box::new(Error::UnparseableLine { line: 3 }),
+        };
+        let report = Report::from_error(&error);
+        assert_eq!(report.message, "cannot encrypt the values of '~/.env'");
+        assert_eq!(
+            report.details,
+            ["line 3 is not a NAME=value assignment, comment or blank line"]
+        );
+        assert_eq!(report.hint, Some(CANNOT_ENCODE_HINT));
     }
 
     #[test]
