@@ -1,4 +1,5 @@
-//! Process inputs: the home directory, the clock and extra environment for `git`.
+//! Process inputs: the home directory, the clock, extra environment for `git` and the path of the
+//! running executable.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,8 @@ pub struct Env {
     pub clock: Clock,
     /// Variables set on every `git` command in addition to the inherited environment.
     pub git_env: Vec<(OsString, OsString)>,
+    /// The path of the running kumo executable; `None` when the system cannot tell.
+    pub current_exe: Option<PathBuf>,
 }
 
 impl Env {
@@ -81,6 +84,7 @@ mod tests {
             home: PathBuf::from("/h"),
             clock: Clock::Fixed(time),
             git_env: Vec::new(),
+            current_exe: None,
         };
         assert_eq!(env.now(), time);
     }

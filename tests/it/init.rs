@@ -1,7 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 
 use kumo::Error;
-use kumo::config::Config;
+use kumo::config::{Appearance, Config};
 use kumo::ops::init::name_machine;
 use kumo::state::State;
 use kumo::sync::Ctx;
@@ -54,6 +54,7 @@ fn an_empty_remote_is_initialized_and_pushed() {
     assert!(state.recorded.is_empty());
     let config = Config::load(&ctx.paths().config).unwrap().unwrap();
     assert_eq!(config.machine.as_str(), "Test A");
+    assert_eq!(config.theme, None);
     assert_eq!(ctx.machine_name().as_str(), "Test A");
     let mode =
         |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -62,6 +63,21 @@ fn an_empty_remote_is_initialized_and_pushed() {
         assert_eq!(mode(file), 0o600, "{}", file.display());
     }
     assert_eq!(a.leftover_init_dirs(), 0);
+}
+
+#[test]
+fn the_first_run_stores_the_theme_it_was_given() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let ctx = a.first_run_with_theme(&remote, Appearance::Dark);
+    let config = Config::load(&ctx.paths().config).unwrap().unwrap();
+    assert_eq!(config.machine.as_str(), "Test A");
+    assert_eq!(config.theme, Some(Appearance::Dark));
+
+    let b = Machine::new("Test B");
+    let ctx = b.first_run_with_theme(&remote, Appearance::Terminal);
+    let config = Config::load(&ctx.paths().config).unwrap().unwrap();
+    assert_eq!(config.theme, Some(Appearance::Terminal));
 }
 
 #[test]
@@ -208,6 +224,7 @@ fn a_bad_url_leaves_nothing() {
         test_kdf(),
         missing.to_str().unwrap(),
         "Test A".parse().unwrap(),
+        None,
     ) else {
         panic!("the first run succeeded");
     };

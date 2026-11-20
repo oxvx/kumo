@@ -14,6 +14,7 @@ mod init;
 mod local;
 mod recovery;
 mod session;
+mod settings;
 mod support;
 mod sync;
 

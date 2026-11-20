@@ -22,6 +22,21 @@ const TOO_LONG: &str = "is longer than 64 characters";
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub machine: MachineName,
+    /// The colors of the screens; `None` when none has been chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<Appearance>,
+}
+
+/// The colors kumo draws its screens in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    /// Fixed colors for a dark terminal background.
+    Dark,
+    /// Fixed colors for a light terminal background.
+    Light,
+    /// The terminal's own default colors, its six normal accent colors and text modifiers.
+    Terminal,
 }
 
 impl Config {
@@ -115,6 +130,7 @@ mod tests {
     fn config(machine: &str) -> Config {
         Config {
             machine: machine.parse().unwrap(),
+            theme: None,
         }
     }
 
@@ -169,12 +185,47 @@ mod tests {
     }
 
     #[test]
+    fn round_trips_its_exact_text_with_a_theme() {
+        let with_theme = Config {
+            theme: Some(Appearance::Light),
+            ..config("a")
+        };
+        let text = with_theme.to_toml().unwrap();
+        assert_eq!(text, "machine = \"a\"\ntheme = \"light\"\n");
+        assert_eq!(Config::from_toml(text.as_bytes()).unwrap(), with_theme);
+    }
+
+    #[test]
+    fn reads_each_theme_name() {
+        for (name, appearance) in [
+            ("dark", Appearance::Dark),
+            ("light", Appearance::Light),
+            ("terminal", Appearance::Terminal),
+        ] {
+            let text = format!("machine = \"a\"\ntheme = \"{name}\"\n");
+            assert_eq!(
+                Config::from_toml(text.as_bytes()).unwrap().theme,
+                Some(appearance)
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_without_a_theme_has_none() {
+        let config = Config::from_toml(b"machine = \"a\"\n").unwrap();
+        assert_eq!(config.theme, None);
+    }
+
+    #[test]
     fn rejects_invalid_config_text() {
         for bad in [
             &b""[..],
             b"machine = \"a\"\nextra = 1\n",
             b"machine = \"\"\n",
             b"machine = \"\xff\"\n",
+            b"machine = \"a\"\ntheme = \"blue\"\n",
+            b"machine = \"a\"\ntheme = 1\n",
+            b"machine = \"a\"\ntheme = \"Light\"\n",
         ] {
             assert!(
                 matches!(

@@ -14,6 +14,7 @@ fn machine_files_round_trip_under_the_lock() {
         home: home.path().to_path_buf(),
         clock: Clock::Fixed(now),
         git_env: Vec::new(),
+        current_exe: None,
     };
     let paths = env.paths();
     std::fs::create_dir_all(paths.data_repo.join(".git")).unwrap();
@@ -26,6 +27,7 @@ fn machine_files_round_trip_under_the_lock() {
 
     let config = Config {
         machine: "Test Machine".parse().unwrap(),
+        theme: None,
     };
     config.save(&paths.config).unwrap();
 
@@ -52,6 +54,7 @@ fn machine_files_need_the_machine_dir() {
 
     let config = Config {
         machine: "Test Machine".parse().unwrap(),
+        theme: None,
     };
     assert!(matches!(
         config.save(&paths.config),

@@ -3,3 +3,4 @@
 pub mod convert;
 pub mod files;
 pub mod init;
+pub mod settings;

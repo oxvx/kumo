@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant, SystemTime};
 
+use kumo::config::Appearance;
 use kumo::crypto::kdf::KdfParams;
 use kumo::crypto::{ContentHash, SecretString};
 use kumo::data::entry::{Encryption, EntryId};
@@ -479,6 +480,7 @@ impl Machine {
             home: home.path().to_path_buf(),
             clock: Clock::Fixed(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
             git_env: git_env(home.path(), email.map(|email| (name, email))),
+            current_exe: None,
         };
         Self {
             home,
@@ -487,18 +489,32 @@ impl Machine {
         }
     }
 
-    /// [`first_run`] against `remote` with this machine's name and [`test_kdf`].
+    /// [`first_run`] against `remote` with this machine's name, [`test_kdf`] and no theme.
     pub fn try_first_run(&self, remote: &Remote) -> kumo::Result<Ctx> {
+        self.try_first_run_with_theme(remote, None)
+    }
+
+    /// [`first_run`] against `remote` with this machine's name, [`test_kdf`] and `theme`.
+    pub fn try_first_run_with_theme(
+        &self,
+        remote: &Remote,
+        theme: Option<Appearance>,
+    ) -> kumo::Result<Ctx> {
         first_run(
             &self.env,
             test_kdf(),
             remote.url(),
             self.name.parse().unwrap(),
+            theme,
         )
     }
 
     pub fn first_run(&self, remote: &Remote) -> Ctx {
         self.try_first_run(remote).unwrap()
+    }
+
+    pub fn first_run_with_theme(&self, remote: &Remote, theme: Appearance) -> Ctx {
+        self.try_first_run_with_theme(remote, Some(theme)).unwrap()
     }
 
     /// How many `.kumo-init-*` items are in the home directory.

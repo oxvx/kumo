@@ -168,7 +168,7 @@ impl Worker {
         match job {
             Job::Open => self.open(),
             Job::FirstRun { url, machine_name } => {
-                match first_run(&self.env, self.kdf, &url, machine_name) {
+                match first_run(&self.env, self.kdf, &url, machine_name, None) {
                     Ok(ctx) => {
                         self.ctx = Some(ctx);
                         Outcome::Opened {
@@ -406,6 +406,7 @@ mod tests {
             home: home.path().to_path_buf(),
             clock: Clock::Fixed(UNIX_EPOCH),
             git_env: isolated.map(|(k, v)| (k.into(), v.into())).to_vec(),
+            current_exe: None,
         };
         let (events_tx, events) = mpsc::channel();
         let worker = spawn(env, KdfParams::default(), events_tx);

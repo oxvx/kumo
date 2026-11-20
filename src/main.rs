@@ -50,12 +50,13 @@ fn appearance(kumo_theme: Option<&OsStr>) -> Appearance {
 }
 
 /// The process inputs, or `None` when `HOME` is not an absolute path.
-fn env_from(home: Option<OsString>) -> Option<Env> {
+fn env_from(home: Option<OsString>, current_exe: Option<PathBuf>) -> Option<Env> {
     let home = PathBuf::from(home?);
     home.is_absolute().then(|| Env {
         home,
         clock: Clock::System,
         git_env: Vec::new(),
+        current_exe,
     })
 }
 
@@ -66,7 +67,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Cli::Run) => {
-            let Some(env) = env_from(std::env::var_os("HOME")) else {
+            let Some(env) = env_from(std::env::var_os("HOME"), std::env::current_exe().ok()) else {
                 eprintln!("kumo: HOME must be an absolute path");
                 return ExitCode::FAILURE;
             };
@@ -135,10 +136,14 @@ mod tests {
     #[test]
     fn home_must_be_absolute() {
         for bad in [None, Some(""), Some("relative")] {
-            assert!(env_from(bad.map(OsString::from)).is_none(), "{bad:?}");
+            assert!(env_from(bad.map(OsString::from), None).is_none(), "{bad:?}");
         }
-        let env = env_from(Some(OsString::from("/abs"))).unwrap();
+        let exe = PathBuf::from("/bin/kumo");
+        let env = env_from(Some(OsString::from("/abs")), Some(exe.clone())).unwrap();
         assert_eq!(env.home, PathBuf::from("/abs"));
         assert_eq!(env.clock, Clock::System);
+        assert_eq!(env.current_exe, Some(exe));
+        let env = env_from(Some(OsString::from("/abs")), None).unwrap();
+        assert_eq!(env.current_exe, None);
     }
 }

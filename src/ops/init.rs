@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::config::{Config, MachineName};
+use crate::config::{Appearance, Config, MachineName};
 use crate::crypto::kdf::KdfParams;
 use crate::data::manifest::Manifest;
 use crate::data::{ATTRIBUTES_CONTENTS, ATTRIBUTES_FILE, MANIFEST_FILE};
@@ -16,15 +16,21 @@ use crate::sync::Ctx;
 use crate::sync::commit::{INIT_SUBJECT, commit_message};
 use crate::{Error, Result};
 
-/// Clones `url` into the data repository and names this machine `machine_name`. The returned
-/// [`Ctx`] holds the lock.
+/// Clones `url` into the data repository, names this machine `machine_name` and saves `theme`.
+/// The returned [`Ctx`] holds the lock.
 ///
 /// Everything happens in a temporary directory next to the data repository, which is renamed into
 /// place only at the end: when this returns an error before the rename, nothing is left in the
 /// home directory. A remote with no branches is initialized and pushed. Otherwise its `HEAD` must
 /// be a branch with a `kumo.toml` in a format this build reads, and the state starts at that
 /// commit with nothing recorded.
-pub fn first_run(env: &Env, kdf: KdfParams, url: &str, machine_name: MachineName) -> Result<Ctx> {
+pub fn first_run(
+    env: &Env,
+    kdf: KdfParams,
+    url: &str,
+    machine_name: MachineName,
+    theme: Option<Appearance>,
+) -> Result<Ctx> {
     let paths = env.paths();
     ensure_absent(&paths.data_repo)?;
     let pending = PendingDir::create(&env.home, ".kumo-init-")?;
@@ -49,6 +55,7 @@ pub fn first_run(env: &Env, kdf: KdfParams, url: &str, machine_name: MachineName
     };
     Config {
         machine: machine_name.clone(),
+        theme,
     }
     .save(&pending_paths.config)?;
     state.save(&pending_paths.state)?;
@@ -61,12 +68,18 @@ pub fn first_run(env: &Env, kdf: KdfParams, url: &str, machine_name: MachineName
 }
 
 /// Saves `machine_name` as the name of this machine in the existing data repository of `env`,
-/// holding its lock while writing.
+/// holding its lock while writing. Keeps the theme of a `config.toml` that loads; a file that does
+/// not load is replaced without a theme.
 pub fn name_machine(env: &Env, machine_name: MachineName) -> Result<()> {
     let paths = env.paths();
     let _lock = Lock::acquire(&paths.lock)?;
+    let theme = Config::load(&paths.config)
+        .ok()
+        .flatten()
+        .and_then(|config| config.theme);
     Config {
         machine: machine_name,
+        theme,
     }
     .save(&paths.config)
 }

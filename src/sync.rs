@@ -239,6 +239,11 @@ impl Ctx {
         &self.machine_name
     }
 
+    /// Uses `name` from now on; the caller saves it in config.toml first.
+    pub(crate) fn set_machine_name(&mut self, name: MachineName) {
+        self.machine_name = name;
+    }
+
     pub fn kdf(&self) -> KdfParams {
         self.kdf
     }
