@@ -1,11 +1,10 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use kumo::crypto::kdf::KdfParams;
 use kumo::env::{Clock, Env};
-use kumo::tui::Appearance;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -40,15 +39,6 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Cli, UnknownArg> {
     }
 }
 
-/// Light when `KUMO_THEME` is `light`, otherwise dark.
-fn appearance(kumo_theme: Option<&OsStr>) -> Appearance {
-    if kumo_theme == Some(OsStr::new("light")) {
-        Appearance::Light
-    } else {
-        Appearance::Dark
-    }
-}
-
 /// The process inputs, or `None` when `HOME` is not an absolute path.
 fn env_from(home: Option<OsString>, current_exe: Option<PathBuf>) -> Option<Env> {
     let home = PathBuf::from(home?);
@@ -72,8 +62,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             };
             let hostname = gethostname::gethostname().to_string_lossy().into_owned();
-            let appearance = appearance(std::env::var_os("KUMO_THEME").as_deref());
-            match kumo::tui::run(&env, KdfParams::default(), &hostname, appearance) {
+            match kumo::tui::run(&env, KdfParams::default(), &hostname) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("kumo: {e}");
@@ -123,14 +112,6 @@ mod tests {
             UnknownArg("\u{1b}[2J".to_owned()).to_string(),
             "unknown argument '\\u{1b}[2J'"
         );
-    }
-
-    #[test]
-    fn only_light_chooses_the_light_theme() {
-        assert_eq!(appearance(Some(OsStr::new("light"))), Appearance::Light);
-        for other in [None, Some("dark"), Some("Light"), Some("")] {
-            assert_eq!(appearance(other.map(OsStr::new)), Appearance::Dark);
-        }
     }
 
     #[test]

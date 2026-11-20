@@ -1,5 +1,6 @@
 //! Text the screens and notes show, kept in one place.
 
+use crate::config::Appearance;
 use crate::fs::home::HomePath;
 use crate::ops::files::Refusal;
 use crate::sync::{Choice, ConflictKind};
@@ -35,6 +36,18 @@ pub(crate) fn choice_label(kind: ConflictKind, choice: Choice) -> &'static str {
         ConflictKind::Home => SYNCED_LABEL,
     };
     choice.pick(MINE_LABEL, theirs)
+}
+
+/// The themes in the order the theme pickers list them.
+pub(crate) const THEMES: [Appearance; 3] =
+    [Appearance::Dark, Appearance::Light, Appearance::Terminal];
+
+pub(crate) fn theme_label(appearance: Appearance) -> &'static str {
+    match appearance {
+        Appearance::Dark => "Dark",
+        Appearance::Light => "Light",
+        Appearance::Terminal => "Terminal",
+    }
 }
 
 /// `1 file`, `2 files`.

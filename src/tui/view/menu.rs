@@ -22,6 +22,7 @@ pub(super) fn page(selected: MenuItem, theme: &Theme) -> Page {
             ("Enter", "choose"),
             ("s", "Sync"),
             ("f", "Files"),
+            ("o", "Settings"),
             ("q", "Quit"),
         ],
         ..Page::default()

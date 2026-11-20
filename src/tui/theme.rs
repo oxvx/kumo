@@ -1,14 +1,19 @@
-//! Colors of the screens, as one [`Theme`] for each appearance, in Tailwind CSS palette values.
+//! Colors of the screens, as one [`Theme`] for each appearance: Tailwind CSS palette values for
+//! Dark and Light, and the terminal's own colors for Terminal.
 
 use ratatui::style::{Color, Modifier, Style};
 
-use crate::tui::Appearance;
+use crate::config::Appearance;
+
+/// The appearance used when none is stored.
+pub(crate) const DEFAULT: Appearance = Appearance::Terminal;
 
 /// The theme for `appearance`.
 pub(crate) fn of(appearance: Appearance) -> &'static Theme {
     match appearance {
         Appearance::Dark => &DARK,
         Appearance::Light => &LIGHT,
+        Appearance::Terminal => &TERMINAL,
     }
 }
 
@@ -39,9 +44,9 @@ pub(crate) struct Theme {
     pub(crate) count: Style,
     /// What is not yet done or not protected: commits not pushed, an addition without encryption.
     pub(crate) pending: Style,
-    /// The background of an added line of a diff.
+    /// The style of an added line of a diff, under its mark.
     pub(crate) added: Style,
-    /// The background of a removed line of a diff.
+    /// The style of a removed line of a diff, under its mark.
     pub(crate) removed: Style,
     /// The mark of an addition: the line number and `+` of an added line of a diff, and what
     /// applying will do to a file marked to add.
@@ -153,14 +158,150 @@ pub(crate) const LIGHT: Theme = Theme {
     warning: Style::new().fg(LIGHT_GOLD),
 };
 
+/// For any terminal: its default colors, its six normal accent colors and text modifiers. A
+/// colored style is never bold, and text is never yellow: yellow is only a background.
+pub(crate) const TERMINAL: Theme = Theme {
+    cloud: Style::new().bg(Color::Yellow),
+    name: Style::new().add_modifier(Modifier::BOLD),
+    title: Style::new().add_modifier(Modifier::BOLD),
+    bullet: Style::new().add_modifier(Modifier::BOLD),
+    selected: Style::new().add_modifier(Modifier::REVERSED.union(Modifier::BOLD)),
+    key: Style::new().add_modifier(Modifier::BOLD),
+    text: Style::new(),
+    rule: Style::new().add_modifier(Modifier::DIM),
+    dimmed: Style::new().add_modifier(Modifier::DIM),
+    value: Style::new().fg(Color::Cyan),
+    count: Style::new(),
+    pending: Style::new().fg(Color::Magenta),
+    added: Style::new(),
+    removed: Style::new(),
+    added_mark: Style::new().fg(Color::Green),
+    removed_mark: Style::new().fg(Color::Red),
+    done: Style::new().fg(Color::Green),
+    error: Style::new().fg(Color::Red),
+    hint: Style::new(),
+    warning: Style::new().fg(Color::Magenta),
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Every style of `theme` with its field name.
+    fn styles(theme: &Theme) -> Vec<(&'static str, Style)> {
+        let Theme {
+            cloud,
+            name,
+            title,
+            bullet,
+            selected,
+            key,
+            text,
+            rule,
+            dimmed,
+            value,
+            count,
+            pending,
+            added,
+            removed,
+            added_mark,
+            removed_mark,
+            done,
+            error,
+            hint,
+            warning,
+        } = *theme;
+        vec![
+            ("cloud", cloud),
+            ("name", name),
+            ("title", title),
+            ("bullet", bullet),
+            ("selected", selected),
+            ("key", key),
+            ("text", text),
+            ("rule", rule),
+            ("dimmed", dimmed),
+            ("value", value),
+            ("count", count),
+            ("pending", pending),
+            ("added", added),
+            ("removed", removed),
+            ("added_mark", added_mark),
+            ("removed_mark", removed_mark),
+            ("done", done),
+            ("error", error),
+            ("hint", hint),
+            ("warning", warning),
+        ]
+    }
+
+    fn is_default(color: Option<Color>) -> bool {
+        matches!(color, None | Some(Color::Reset))
+    }
+
     #[test]
     fn each_appearance_has_its_theme() {
-        assert_eq!(of(Appearance::Dark).added.bg, DARK.added.bg);
-        assert_eq!(of(Appearance::Light).added.bg, LIGHT.added.bg);
-        assert_ne!(DARK.text.fg, LIGHT.text.fg);
+        assert_eq!(styles(of(Appearance::Dark)), styles(&DARK));
+        assert_eq!(styles(of(Appearance::Light)), styles(&LIGHT));
+        assert_eq!(styles(of(Appearance::Terminal)), styles(&TERMINAL));
+        assert_eq!(styles(of(DEFAULT)), styles(&TERMINAL));
+        assert_ne!(styles(&DARK), styles(&LIGHT));
+        assert_ne!(styles(&DARK), styles(&TERMINAL));
+        assert_ne!(styles(&LIGHT), styles(&TERMINAL));
+    }
+
+    #[test]
+    fn terminal_uses_only_named_colors() {
+        for (field, style) in styles(&TERMINAL) {
+            for color in [style.fg, style.bg, style.underline_color]
+                .into_iter()
+                .flatten()
+            {
+                assert!(
+                    matches!(
+                        color,
+                        Color::Reset
+                            | Color::Red
+                            | Color::Green
+                            | Color::Yellow
+                            | Color::Blue
+                            | Color::Magenta
+                            | Color::Cyan
+                    ),
+                    "{field}: {color:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_text_is_never_yellow() {
+        for (field, style) in styles(&TERMINAL) {
+            assert_ne!(style.fg, Some(Color::Yellow), "{field}");
+        }
+    }
+
+    #[test]
+    fn terminal_text_has_no_background() {
+        for (field, style) in styles(&TERMINAL) {
+            if field != "cloud" {
+                assert!(is_default(style.bg), "{field}: {:?}", style.bg);
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_never_bolds_a_color() {
+        for (field, style) in styles(&TERMINAL) {
+            if style.add_modifier.contains(Modifier::BOLD) {
+                assert!(is_default(style.fg), "{field}: {:?}", style.fg);
+                assert!(is_default(style.bg), "{field}: {:?}", style.bg);
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_selection_is_reversed() {
+        assert!(TERMINAL.selected.add_modifier.contains(Modifier::REVERSED));
     }
 }

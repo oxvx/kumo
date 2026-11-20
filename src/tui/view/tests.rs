@@ -3,6 +3,7 @@ use std::time::Duration;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::KeyCode;
+use ratatui::style::Color;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::*;
@@ -11,9 +12,10 @@ use crate::data::entry::Encryption;
 use crate::ops::files::{FileState, Group, Refusal};
 use crate::sync::ConflictKind;
 use crate::tui::Event;
-use crate::tui::app::{DiffKind, DiffLine, MenuItem, Note};
+use crate::tui::app::{DiffKind, DiffLine, MenuItem, Note, SettingsInfo};
 use crate::tui::testing::{self, addable, done, file_row, file_rows, listing, on_menu};
 use crate::tui::theme;
+use crate::tui::wording::{THEMES, theme_label};
 use crate::tui::worker::{FromWorker, Outcome, Question};
 
 /// The theme every test draws in.
@@ -98,10 +100,13 @@ fn the_menu_shows_the_selected_description_and_the_status_line() {
     assert_eq!(lines.len(), usize::from(LIVE_ROWS));
     assert_eq!(lines[0], "");
     assert!(lines[1].starts_with('─'), "{lines:#?}");
-    assert_eq!(lines[2], "›  Sync    Files    Quit");
+    assert_eq!(lines[2], "›  Sync    Files    Settings    Quit");
     assert!(lines[3].starts_with('─'), "{lines:#?}");
     assert_eq!(lines[4], MenuItem::Sync.description());
-    assert!(lines[5].contains("Enter choose"), "{lines:#?}");
+    assert_eq!(
+        lines[5],
+        "←/→ move · Enter choose · s Sync · f Files · o Settings · q Quit"
+    );
     assert_eq!(
         lines[6],
         format!("kumo {VERSION} · Work Mac · 3 files · last sync 5 min ago · 2 commits not pushed")
@@ -147,7 +152,7 @@ fn a_passphrase_is_drawn_masked() {
 
 /// An app asking for the machine name, prefilled with `Mac`.
 fn naming() -> App {
-    let mut app = App::new("Mac".to_owned());
+    let mut app = testing::app("Mac");
     app.start();
     app.update(done(Outcome::Failed(Error::MachineNotSet), None));
     app
@@ -203,7 +208,7 @@ fn the_second_passphrase_is_typed_on_the_second_row() {
 
 #[test]
 fn busy_shows_its_label_and_stopped_shows_its_keys() {
-    let mut app = App::new("Mac".to_owned());
+    let mut app = testing::app("Mac");
     app.start();
     let lines = rendered(&app);
     assert_eq!(lines[2], "Opening the data repository…");
@@ -758,14 +763,31 @@ fn nothing_panics_on_a_short_terminal() {
     press(&mut encryption_menu, KeyCode::Char('e'));
     let mut picker = env_listing();
     open_picker(&mut picker);
+    let theme_picker = picking_theme();
+    let settings = in_settings();
+    let mut renaming = in_settings();
+    press(&mut renaming, KeyCode::Enter);
+    let mut settings_theme = in_settings();
+    press(&mut settings_theme, KeyCode::Down);
+    press(&mut settings_theme, KeyCode::Enter);
     for rows in 1..=8 {
-        for app in [&menu, &list, &path_field, &encryption_menu, &picker] {
+        for app in [
+            &menu,
+            &list,
+            &path_field,
+            &encryption_menu,
+            &picker,
+            &theme_picker,
+            &settings,
+            &renaming,
+            &settings_theme,
+        ] {
             drawn_rows(app, rows);
         }
     }
     assert_eq!(
         text(drawn_rows(&menu, 6).backend().buffer())[2],
-        "›  Sync    Files    Quit"
+        "›  Sync    Files    Settings    Quit"
     );
 }
 
@@ -1007,6 +1029,105 @@ fn a_taller_live_area_scrolls_the_notes_up_and_a_shorter_one_keeps_its_top() {
     assert_eq!(terminal.get_frame().area().y, 11);
 }
 
+/// An app on the theme picker of the first run, its cursor on the default theme.
+fn picking_theme() -> App {
+    let mut app = testing::app("Mac");
+    app.start();
+    app.update(done(Outcome::NoDataRepo, None));
+    app
+}
+
+/// Whether a drawn cell has the colors and modifiers of `expected`, a theme style that may leave
+/// a color unset.
+fn drawn_as(cell: Style, expected: Style) -> bool {
+    let color = |c: Option<Color>| c.unwrap_or(Color::Reset);
+    color(cell.fg) == color(expected.fg)
+        && color(cell.bg) == color(expected.bg)
+        && cell.add_modifier == expected.add_modifier
+}
+
+#[test]
+fn the_theme_picker_shows_each_theme_in_its_own_colors() {
+    let app = picking_theme();
+    let terminal = drawn_rows(&app, live_rows(app.screen()));
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    assert_eq!(lines.len(), 11, "{lines:#?}");
+    assert_eq!(lines[2], "Theme");
+    assert_eq!(
+        lines[3],
+        "   Dark       12 + added  12 - removed  text  dimmed"
+    );
+    assert_eq!(
+        lines[4],
+        "   Light      12 + added  12 - removed  text  dimmed"
+    );
+    assert_eq!(
+        lines[5],
+        " › Terminal   12 + added  12 - removed  text  dimmed"
+    );
+    assert!(lines[6].starts_with('─'), "{lines:#?}");
+    assert_eq!(lines[7], "Your terminal's own colors.");
+    assert_eq!(lines[8], "↑/↓ move · Enter select · Esc quit");
+    assert_eq!(lines[9], format!("kumo {VERSION} · not set up"));
+    assert_eq!(lines[10], "");
+    for word in ["choose", "Path", "changes"] {
+        assert!(!shows(&lines, word), "{word}: {lines:#?}");
+    }
+
+    let style = |y: usize, part| buffer[(cell_x(&lines[y], part), cells(y))].style();
+    for (y, choice) in (3..).zip(THEMES) {
+        let own = theme::of(choice);
+        let line = &lines[y];
+        let dimmed = " dimmed ";
+        let cloud_x = cell_x(line, dimmed.trim_end()) + u16::try_from(dimmed.len()).unwrap();
+        let cloud = buffer[(cloud_x, cells(y))].style();
+        assert!(drawn_as(
+            style(y, "+ added"),
+            own.added_mark.patch(own.added)
+        ));
+        assert!(drawn_as(
+            style(y, "- removed"),
+            own.removed_mark.patch(own.removed)
+        ));
+        assert!(drawn_as(style(y, "text"), own.text), "{choice:?}");
+        assert!(drawn_as(style(y, "dimmed"), own.dimmed), "{choice:?}");
+        assert!(drawn_as(cloud, own.cloud), "{choice:?}");
+        assert!(drawn_as(style(y, theme_label(choice)), THEME.title));
+    }
+    assert!(drawn_as(style(5, "›"), THEME.bullet));
+    assert!(drawn_as(style(2, "Theme"), THEME.title));
+}
+
+#[test]
+fn the_theme_picker_describes_the_theme_under_the_cursor() {
+    let mut app = picking_theme();
+    press(&mut app, KeyCode::Up);
+    let lines = text(drawn_rows(&app, THEME_LIVE_ROWS).backend().buffer());
+    assert_eq!(
+        lines[4],
+        " › Light      12 + added  12 - removed  text  dimmed"
+    );
+    assert_eq!(lines[7], "Colors for a light terminal background.");
+    press(&mut app, KeyCode::Up);
+    let lines = text(drawn_rows(&app, THEME_LIVE_ROWS).backend().buffer());
+    assert_eq!(lines[7], "Colors for a dark terminal background.");
+}
+
+#[test]
+fn the_theme_picker_keeps_the_pointer_and_labels_on_a_narrow_terminal() {
+    let app = picking_theme();
+    let mut terminal = Terminal::new(TestBackend::new(40, THEME_LIVE_ROWS)).unwrap();
+    terminal
+        .draw(|frame| draw(frame, &app, now(), THEME))
+        .unwrap();
+    let lines = text(terminal.backend().buffer());
+    assert!(lines[3].starts_with("   Dark "), "{lines:#?}");
+    assert!(lines[4].starts_with("   Light "), "{lines:#?}");
+    assert!(lines[5].starts_with(" › Terminal "), "{lines:#?}");
+    assert!(lines[6].starts_with('─'), "{lines:#?}");
+}
+
 #[test]
 fn a_warning_is_marked_in_the_warning_color() {
     let mut terminal = inline_terminal(WIDTH, 2);
@@ -1015,4 +1136,152 @@ fn a_warning_is_marked_in_the_warning_color() {
     let lines = text(buffer);
     assert_eq!(lines[0], "  ! careful");
     assert_eq!(buffer[(2, 0)].style().fg, THEME.warning.fg);
+}
+
+/// An app on Settings of a Mac named `Work Mac` whose kumo program is `exe`.
+fn in_settings_with(exe: Option<&str>) -> App {
+    let info = SettingsInfo {
+        data_repo: "/h/.kumo".into(),
+        config: "/h/.kumo/.git/kumo/config.toml".into(),
+        exe: exe.map(Into::into),
+    };
+    let mut app = App::new("Mac".to_owned(), theme::DEFAULT, info);
+    app.start();
+    let opened = Outcome::Opened {
+        merge_undone: false,
+    };
+    app.update(done(opened, Some(status(None, None))));
+    press(&mut app, KeyCode::Char('o'));
+    assert!(matches!(app.screen(), Screen::Settings(_)));
+    app
+}
+
+/// An app on Settings of a Mac named `Work Mac` whose kumo program could not be found.
+fn in_settings() -> App {
+    in_settings_with(None)
+}
+
+fn settings_lines(app: &App) -> Vec<String> {
+    text(drawn_rows(app, SETTINGS_LIVE_ROWS).backend().buffer())
+}
+
+#[test]
+fn settings_shows_the_name_the_theme_and_the_paths() {
+    let mut app = in_settings();
+    let lines = settings_lines(&app);
+    assert_eq!(lines.len(), 13, "{lines:#?}");
+    assert_eq!(lines[2], "› Machine name     Work Mac");
+    assert_eq!(lines[3], "  Theme            Terminal");
+    assert_eq!(lines[4], "");
+    assert_eq!(lines[5], "  Data repository  /h/.kumo");
+    assert_eq!(
+        lines[6],
+        "  Config file      /h/.kumo/.git/kumo/config.toml"
+    );
+    assert_eq!(lines[7], "  kumo program     unknown");
+    assert!(lines[8].starts_with('─'), "{lines:#?}");
+    assert_eq!(lines[9], "Written into every commit this Mac makes.");
+    assert_eq!(lines[10], "↑/↓ move · Enter edit · Esc back");
+    assert!(lines[11].starts_with(&format!("kumo {VERSION} · Work Mac")));
+
+    let terminal = drawn_rows(&app, SETTINGS_LIVE_ROWS);
+    let buffer = terminal.backend().buffer();
+    assert!(drawn_as(buffer[(0, 2)].style(), THEME.bullet));
+    assert!(drawn_as(
+        buffer[(cell_x(&lines[2], "Work Mac"), 2)].style(),
+        THEME.value
+    ));
+    assert!(drawn_as(
+        buffer[(cell_x(&lines[3], "Terminal"), 3)].style(),
+        THEME.value
+    ));
+
+    press(&mut app, KeyCode::Down);
+    let lines = settings_lines(&app);
+    assert_eq!(lines[2], "  Machine name     Work Mac");
+    assert_eq!(lines[3], "› Theme            Terminal");
+    assert_eq!(lines[9], "The colors kumo draws with on this Mac.");
+}
+
+#[test]
+fn settings_escapes_control_characters_in_the_paths() {
+    let app = in_settings_with(Some("/opt/kumo\u{7}/kumo"));
+    assert_eq!(
+        settings_lines(&app)[7],
+        "  kumo program     /opt/kumo\\u{7}/kumo"
+    );
+}
+
+#[test]
+fn settings_shows_the_save_in_place_of_the_keys() {
+    let mut app = in_settings();
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.screen(), Screen::Settings(_)));
+    assert_eq!(live_rows(app.screen()), SETTINGS_LIVE_ROWS);
+    let lines = settings_lines(&app);
+    assert_eq!(lines[3], "› Theme            Light");
+    assert_eq!(lines[10], "Saving the theme…");
+}
+
+#[test]
+fn the_rename_field_takes_the_machine_name_row() {
+    let mut app = in_settings();
+    press(&mut app, KeyCode::Enter);
+    let lines = settings_lines(&app);
+    assert_eq!(lines[2], "  Machine name   › Work Mac");
+    assert_eq!(lines[3], "  Theme            Terminal");
+    assert_eq!(lines[7], "  kumo program     unknown");
+    assert_eq!(lines[9], "Written into every commit this Mac makes.");
+    assert_eq!(lines[10], "Enter save · Esc cancel");
+    let mut terminal = Terminal::new(TestBackend::new(WIDTH, SETTINGS_LIVE_ROWS)).unwrap();
+    terminal
+        .draw(|frame| draw(frame, &app, now(), THEME))
+        .unwrap();
+    terminal.backend_mut().assert_cursor_position((27, 2));
+}
+
+#[test]
+fn the_theme_picker_of_settings_marks_the_theme_in_use_now() {
+    let mut app = in_settings();
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Up);
+    let lines = settings_lines(&app);
+    assert_eq!(lines[2], "Theme");
+    assert_eq!(
+        lines[3],
+        "   Dark       12 + added  12 - removed  text  dimmed"
+    );
+    assert_eq!(
+        lines[4],
+        " › Light      12 + added  12 - removed  text  dimmed"
+    );
+    assert_eq!(
+        lines[5],
+        "   Terminal   12 + added  12 - removed  text  dimmed     now"
+    );
+    assert!(lines[6].starts_with('─'), "{lines:#?}");
+    assert_eq!(lines[7], "Colors for a light terminal background.");
+    assert_eq!(lines[10], "↑/↓ move · Enter select · Esc back");
+}
+
+#[test]
+fn settings_keeps_its_height_and_waits_on_no_word_of_the_setup_script() {
+    let settings = in_settings();
+    let mut renaming = in_settings();
+    press(&mut renaming, KeyCode::Enter);
+    let mut picking = in_settings();
+    press(&mut picking, KeyCode::Down);
+    press(&mut picking, KeyCode::Enter);
+    for app in [&settings, &renaming, &picking] {
+        assert_eq!(live_rows(app.screen()), SETTINGS_LIVE_ROWS);
+        let lines = settings_lines(app);
+        for word in ["choose", "Path", "changes"] {
+            assert!(!shows(&lines, word), "{word}: {lines:#?}");
+        }
+    }
+    assert_eq!(SETTINGS_LIVE_ROWS, 13);
 }

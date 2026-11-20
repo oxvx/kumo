@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
 use crate::Error;
-use crate::config::MachineName;
+use crate::config::{Appearance, MachineName};
 use crate::crypto::SecretString;
 use crate::crypto::kdf::KdfParams;
 use crate::data::entry::{Encryption, EntryId};
@@ -15,6 +15,7 @@ use crate::fs::home::HomePath;
 use crate::ops::convert::{self, Converted, Inspection};
 use crate::ops::files::{Applied, Changes, FileRow, apply, list_files};
 use crate::ops::init::{first_run, name_machine};
+use crate::ops::settings;
 use crate::sync::{
     Choice, Conflict, Ctx, Prompts, RepoStatus, Session, SyncOutcome, SyncPlan, run_sync, status,
 };
@@ -28,9 +29,14 @@ pub(crate) enum Job {
     FirstRun {
         url: String,
         machine_name: MachineName,
+        theme: Appearance,
     },
     /// Saves the machine name, then opens the data repository.
     NameMachine(MachineName),
+    /// Saves a new name for this machine in the open data repository.
+    Rename(MachineName),
+    /// Saves the theme in the open data repository.
+    SetTheme(Appearance),
     Sync,
     /// Lists the files kumo offers and tracks, with these typed paths too.
     ListFiles(Vec<HomePath>),
@@ -87,6 +93,8 @@ pub(crate) enum Outcome {
     FilesApplied(Applied),
     Inspected(Inspection),
     Converted(Converted),
+    /// A setting of this machine is saved.
+    Saved,
     /// The user cancelled a question of a job that asks before it reads or changes the files.
     Cancelled,
     Failed(Error),
@@ -167,21 +175,31 @@ impl Worker {
     fn handle(&mut self, job: Job) -> Outcome {
         match job {
             Job::Open => self.open(),
-            Job::FirstRun { url, machine_name } => {
-                match first_run(&self.env, self.kdf, &url, machine_name, None) {
-                    Ok(ctx) => {
-                        self.ctx = Some(ctx);
-                        Outcome::Opened {
-                            merge_undone: false,
-                        }
+            Job::FirstRun {
+                url,
+                machine_name,
+                theme,
+            } => match first_run(&self.env, self.kdf, &url, machine_name, Some(theme)) {
+                Ok(ctx) => {
+                    self.ctx = Some(ctx);
+                    Outcome::Opened {
+                        merge_undone: false,
                     }
-                    Err(e) => Outcome::Failed(e),
                 }
-            }
+                Err(e) => Outcome::Failed(e),
+            },
             Job::NameMachine(machine_name) => match name_machine(&self.env, machine_name) {
                 Ok(()) => self.open(),
                 Err(e) => Outcome::Failed(e),
             },
+            Job::Rename(name) => {
+                let ctx = self.ctx.as_mut().expect(OPEN_FIRST);
+                saved(settings::rename(ctx, name))
+            }
+            Job::SetTheme(theme) => {
+                let ctx = self.ctx.as_ref().expect(OPEN_FIRST);
+                saved(settings::set_theme(ctx, theme))
+            }
             Job::Sync => {
                 let ctx = self.ctx.as_ref().expect(OPEN_FIRST);
                 match run_sync(ctx, &mut self.session, &mut self.prompts) {
@@ -231,8 +249,15 @@ impl Worker {
     }
 }
 
-/// The drawing thread sends sync and file jobs only after the data repository is open.
+/// The drawing thread sends sync, file and settings jobs only after the data repository is open.
 const OPEN_FIRST: &str = "the data repository is open";
+
+fn saved(result: crate::Result<()>) -> Outcome {
+    match result {
+        Ok(()) => Outcome::Saved,
+        Err(e) => Outcome::Failed(e),
+    }
+}
 
 /// The outcome of a job whose engine call returns `None` when the user cancels: `done` of what it
 /// returns otherwise.
@@ -293,11 +318,13 @@ impl Prompts for ChannelPrompts {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::UNIX_EPOCH;
 
     use secrecy::ExposeSecret;
 
     use super::*;
+    use crate::config::Config;
     use crate::env::Clock;
     use crate::sync::ConflictKind;
     use crate::tui::testing;
@@ -395,19 +422,30 @@ mod tests {
         }
     }
 
-    #[test]
-    fn open_reports_a_missing_or_broken_data_repository() {
-        let home = tempfile::tempdir().unwrap();
+    /// An environment at `home` whose git ignores the user's and the system's config and commits
+    /// as a test identity.
+    fn test_env(home: &Path) -> Env {
         let isolated = [
             ("GIT_CONFIG_GLOBAL", "/dev/null"),
             ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "user.name"),
+            ("GIT_CONFIG_VALUE_0", "Test"),
+            ("GIT_CONFIG_KEY_1", "user.email"),
+            ("GIT_CONFIG_VALUE_1", "test@example.com"),
         ];
-        let env = Env {
-            home: home.path().to_path_buf(),
+        Env {
+            home: home.to_path_buf(),
             clock: Clock::Fixed(UNIX_EPOCH),
             git_env: isolated.map(|(k, v)| (k.into(), v.into())).to_vec(),
             current_exe: None,
-        };
+        }
+    }
+
+    #[test]
+    fn open_reports_a_missing_or_broken_data_repository() {
+        let home = tempfile::tempdir().unwrap();
+        let env = test_env(home.path());
         let (events_tx, events) = mpsc::channel();
         let worker = spawn(env, KdfParams::default(), events_tx);
 
@@ -421,6 +459,57 @@ mod tests {
         assert!(matches!(
             next_done(&events).outcome,
             Outcome::Failed(Error::Io { .. })
+        ));
+        worker.shut_down();
+    }
+
+    #[test]
+    fn settings_are_saved_on_the_open_data_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let remote = dir.path().join("remote.git");
+        let created = std::process::Command::new("git")
+            .args(["init", "--quiet", "--bare", "-b", "main"])
+            .arg(&remote)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(created.success());
+        let env = test_env(&home);
+        let config = env.paths().config;
+        let (events_tx, events) = mpsc::channel();
+        let worker = spawn(env, KdfParams::default(), events_tx);
+
+        worker.send(Job::FirstRun {
+            url: remote.to_str().unwrap().to_owned(),
+            machine_name: "Test A".parse().unwrap(),
+            theme: Appearance::Light,
+        });
+        let done = next_done(&events);
+        assert!(matches!(done.outcome, Outcome::Opened { .. }), "{done:?}");
+        let saved = Config::load(&config).unwrap().unwrap();
+        assert_eq!(saved.theme, Some(Appearance::Light));
+
+        worker.send(Job::Rename("Renamed".parse().unwrap()));
+        let done = next_done(&events);
+        assert!(matches!(done.outcome, Outcome::Saved), "{done:?}");
+        assert_eq!(done.status.unwrap().machine_name.as_str(), "Renamed");
+
+        worker.send(Job::SetTheme(Appearance::Dark));
+        let done = next_done(&events);
+        assert!(matches!(done.outcome, Outcome::Saved), "{done:?}");
+        assert_eq!(done.status.unwrap().machine_name.as_str(), "Renamed");
+        let saved = Config::load(&config).unwrap().unwrap();
+        assert_eq!(saved.machine.as_str(), "Renamed");
+        assert_eq!(saved.theme, Some(Appearance::Dark));
+
+        std::fs::remove_file(&config).unwrap();
+        worker.send(Job::SetTheme(Appearance::Light));
+        assert!(matches!(
+            next_done(&events).outcome,
+            Outcome::Failed(Error::MachineNotSet)
         ));
         worker.shut_down();
     }

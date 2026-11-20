@@ -5,7 +5,8 @@ use crate::data::entry::Encryption;
 use crate::ops::files::{Group, Refusal};
 use crate::sync::{ConflictKind, SyncOutcome, SyncPlan};
 use crate::tui::testing::{self, addable, ch, ctrl, file_row, file_rows, key, listing, tracked_id};
-use crate::tui::wording::CONVERT_QUESTION;
+use crate::tui::theme;
+use crate::tui::wording::{CONVERT_QUESTION, THEMES};
 
 fn typed(app: &mut App, text: &str) {
     for c in text.chars() {
@@ -40,34 +41,96 @@ fn asking(question: Question) -> App {
 
 #[test]
 fn starts_by_opening_the_data_repository() {
-    let mut app = App::new("Mac".to_owned());
+    let mut app = testing::app("Mac");
     assert!(matches!(app.start(), Effect::Run(Job::Open)));
     assert!(matches!(app.screen(), Screen::Busy(_)));
 }
 
+/// Keeps the theme the first-run theme picker starts on, leaving the app on the first-run form
+/// with no notes left.
+fn picked_theme(app: &mut App) {
+    app.update(done(Outcome::NoDataRepo));
+    assert!(matches!(app.screen(), Screen::FirstRunTheme(_)));
+    assert!(app.update(key(KeyCode::Enter)).is_none());
+    assert!(matches!(app.screen(), Screen::FirstRun(_)));
+    app.take_notes();
+}
+
 #[test]
-fn a_missing_data_repository_asks_for_the_remote() {
-    let mut app = App::new("Mac".to_owned());
+fn a_missing_data_repository_asks_for_the_theme_then_the_remote() {
+    let mut app = testing::app("Mac");
     app.start();
     app.take_notes();
     app.update(done(Outcome::NoDataRepo));
+    assert!(matches!(
+        app.screen(),
+        Screen::FirstRunTheme(theme::DEFAULT)
+    ));
+    assert_eq!(app.take_notes(), [Note::Heading("Set up kumo on this Mac")]);
+    app.update(key(KeyCode::Enter));
     let Screen::FirstRun(form) = app.screen() else {
         panic!("{:?}", app.screen());
     };
     assert_eq!(form.machine_name.text(), "Mac");
     assert_eq!(form.focus, FirstRunField::Url);
+    let notes = app.take_notes();
     assert_eq!(
-        app.take_notes()[0],
-        Note::Heading("Set up kumo on this Mac")
+        notes[0],
+        Note::entered("Theme", theme_label(theme::DEFAULT))
     );
+    assert!(matches!(notes[..], [_, Note::Info(_)]), "{notes:?}");
+}
+
+#[test]
+fn the_first_run_starts_with_a_theme_that_applies_at_once() {
+    let mut app = testing::app("Mac");
+    app.start();
+    app.update(done(Outcome::NoDataRepo));
+    app.take_notes();
+    let cursor = |app: &App| match app.screen() {
+        Screen::FirstRunTheme(cursor) => *cursor,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(cursor(&app), theme::DEFAULT);
+    assert!(app.update(key(KeyCode::Down)).is_none());
+    assert_eq!(cursor(&app), *THEMES.last().unwrap());
+    assert!(app.update(key(KeyCode::Up)).is_none());
+    assert_eq!(cursor(&app), Appearance::Light);
+    assert_eq!(app.appearance(), Appearance::Light);
+    app.update(ch('k'));
+    app.update(ch('k'));
+    assert_eq!(cursor(&app), Appearance::Dark);
+    assert_eq!(app.appearance(), Appearance::Dark);
+    app.update(ch('j'));
+    assert_eq!(app.appearance(), Appearance::Light);
+    app.update(ch('x'));
+    assert_eq!(cursor(&app), Appearance::Light);
+    assert_eq!(app.take_notes(), Vec::<Note>::new());
+
+    assert!(app.update(key(KeyCode::Enter)).is_none());
+    assert!(matches!(app.screen(), Screen::FirstRun(_)));
+    assert_eq!(app.take_notes()[0], Note::entered("Theme", "Light"));
+    typed(&mut app, "/tmp/remote.git");
+    app.update(key(KeyCode::Enter));
+    match app.update(key(KeyCode::Enter)) {
+        Some(Effect::Run(Job::FirstRun { theme, .. })) => assert_eq!(theme, Appearance::Light),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn esc_on_the_first_run_theme_quits() {
+    let mut app = testing::app("Mac");
+    app.start();
+    app.update(done(Outcome::NoDataRepo));
+    assert!(matches!(app.update(key(KeyCode::Esc)), Some(Effect::Quit)));
 }
 
 #[test]
 fn the_first_run_needs_a_url_and_a_valid_name() {
-    let mut app = App::new(String::new());
+    let mut app = testing::app("");
     app.start();
-    app.update(done(Outcome::NoDataRepo));
-    app.take_notes();
+    picked_theme(&mut app);
     assert!(app.update(key(KeyCode::Enter)).is_none());
     assert_eq!(
         app.take_notes(),
@@ -91,9 +154,14 @@ fn the_first_run_needs_a_url_and_a_valid_name() {
 
     typed(&mut app, "Work Mac");
     match app.update(key(KeyCode::Enter)) {
-        Some(Effect::Run(Job::FirstRun { url, machine_name })) => {
+        Some(Effect::Run(Job::FirstRun {
+            url,
+            machine_name,
+            theme,
+        })) => {
             assert_eq!(url, "/tmp/remote.git");
             assert_eq!(machine_name.as_str(), "Work Mac");
+            assert_eq!(theme, theme::DEFAULT);
         }
         other => panic!("{other:?}"),
     }
@@ -114,7 +182,7 @@ fn the_first_run_needs_a_url_and_a_valid_name() {
 
 #[test]
 fn a_missing_machine_name_is_asked_again() {
-    let mut app = App::new("Mac".to_owned());
+    let mut app = testing::app("Mac");
     app.start();
     app.update(done(Outcome::Failed(Error::MachineNotSet)));
     assert!(matches!(app.screen(), Screen::NameMachine { .. }));
@@ -128,10 +196,9 @@ fn a_missing_machine_name_is_asked_again() {
 
 #[test]
 fn the_remote_url_is_noted_without_credentials() {
-    let mut app = App::new("Mac".to_owned());
+    let mut app = testing::app("Mac");
     app.start();
-    app.update(done(Outcome::NoDataRepo));
-    app.take_notes();
+    picked_theme(&mut app);
     typed(&mut app, "https://me:token@example.com/me/dots.git");
     app.update(key(KeyCode::Enter));
     app.update(key(KeyCode::Enter));
@@ -143,7 +210,7 @@ fn the_remote_url_is_noted_without_credentials() {
 
 #[test]
 fn a_failed_open_stops_until_r() {
-    let mut app = App::new("Mac".to_owned());
+    let mut app = testing::app("Mac");
     app.start();
     app.take_notes();
     let locked = Error::Locked {
@@ -164,6 +231,9 @@ fn the_menu_moves_and_chooses() {
     let mut app = opened();
     app.update(key(KeyCode::Left));
     assert!(matches!(app.screen(), Screen::Menu(MenuItem::Quit)));
+    app.update(key(KeyCode::Left));
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Settings)));
+    app.update(key(KeyCode::Right));
     app.update(key(KeyCode::Right));
     app.update(key(KeyCode::Right));
     assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
@@ -1665,7 +1735,7 @@ fn esc_or_ctrl_c_cancels_a_conflict_question() {
 
 #[test]
 fn an_undone_merge_is_noted_when_opening() {
-    let mut app = App::new("Mac".to_owned());
+    let mut app = testing::app("Mac");
     app.start();
     app.take_notes();
     app.update(done(Outcome::Opened { merge_undone: true }));
@@ -1675,6 +1745,252 @@ fn an_undone_merge_is_noted_when_opening() {
             "An unfinished merge from an earlier sync was undone.".to_owned()
         )]
     );
+}
+
+/// An app on Settings of a Mac named `Mac`, with the cursor on the machine name and no notes left.
+fn in_settings() -> App {
+    let status = RepoStatus {
+        machine_name: "Mac".parse().unwrap(),
+        tracked: 0,
+        last_sync: None,
+        unpushed: None,
+    };
+    let mut app = testing::on_menu(Some(status));
+    assert!(app.update(ch('o')).is_none());
+    assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
+    assert_eq!(app.take_notes(), [Note::Banner]);
+    app
+}
+
+/// The item under the cursor while Settings is on the screen.
+fn on_settings(app: &App) -> Option<SettingsItem> {
+    match app.screen() {
+        Screen::Settings(item) => Some(*item),
+        _ => None,
+    }
+}
+
+/// The theme under the cursor of the theme picker of Settings.
+fn settings_theme_cursor(app: &App) -> Appearance {
+    match app.screen() {
+        Screen::SettingsTheme(cursor) => *cursor,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn o_opens_settings_without_a_note() {
+    let mut app = opened();
+    assert!(app.update(ch('o')).is_none());
+    assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
+    assert_eq!(app.take_notes(), []);
+    assert!(app.running_label().is_none());
+}
+
+#[test]
+fn esc_backs_out_of_each_settings_page_to_its_item_then_the_menu() {
+    let mut app = in_settings();
+    app.update(key(KeyCode::Up));
+    assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
+    app.update(key(KeyCode::Down));
+    assert_eq!(on_settings(&app), Some(SettingsItem::Theme));
+    app.update(ch('j'));
+    assert_eq!(on_settings(&app), Some(SettingsItem::Theme));
+    app.update(key(KeyCode::Enter));
+    assert!(matches!(app.screen(), Screen::SettingsTheme(_)));
+    app.update(key(KeyCode::Esc));
+    assert_eq!(on_settings(&app), Some(SettingsItem::Theme));
+    app.update(ch('k'));
+    assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
+    app.update(key(KeyCode::Enter));
+    assert!(matches!(app.screen(), Screen::Rename(_)));
+    app.update(key(KeyCode::Esc));
+    assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
+    assert!(app.update(key(KeyCode::Esc)).is_none());
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Settings)));
+    assert_eq!(app.take_notes(), []);
+}
+
+#[test]
+fn settings_renames_this_mac() {
+    let mut app = in_settings();
+    app.update(key(KeyCode::Enter));
+    let Screen::Rename(input) = app.screen() else {
+        panic!("{:?}", app.screen());
+    };
+    assert_eq!(input.text(), "Mac");
+    typed(&mut app, " Pro");
+    assert!(app.update(key(KeyCode::Esc)).is_none());
+    assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
+    assert_eq!(app.take_notes(), []);
+
+    app.update(key(KeyCode::Enter));
+    assert!(app.update(key(KeyCode::Enter)).is_none());
+    assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
+    assert_eq!(app.take_notes(), []);
+    assert!(app.running_label().is_none());
+
+    app.update(key(KeyCode::Enter));
+    typed(&mut app, " ");
+    assert!(app.update(key(KeyCode::Enter)).is_none());
+    let Screen::Rename(input) = app.screen() else {
+        panic!("{:?}", app.screen());
+    };
+    assert_eq!(input.text(), "Mac ");
+    let notes = app.take_notes();
+    assert_eq!(notes[0], Note::Heading("Settings"));
+    assert!(matches!(notes[1], Note::Failed(_)), "{notes:?}");
+
+    app.update(key(KeyCode::Backspace));
+    typed(&mut app, " Pro");
+    match app.update(key(KeyCode::Enter)) {
+        Some(Effect::Run(Job::Rename(name))) => assert_eq!(name.as_str(), "Mac Pro"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
+    assert_eq!(app.running_label(), Some("Saving the machine name…"));
+    assert_eq!(app.take_notes(), [Note::entered("Machine name", "Mac Pro")]);
+    assert!(app.update(done(Outcome::Saved)).is_none());
+    assert_eq!(app.take_notes(), [Note::Done("Saved.".to_owned())]);
+    assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
+    assert!(app.running_label().is_none());
+    assert_eq!(app.status().unwrap().machine_name.as_str(), "Mac Pro");
+
+    app.update(key(KeyCode::Enter));
+    typed(&mut app, "2");
+    assert!(matches!(
+        app.update(key(KeyCode::Enter)),
+        Some(Effect::Run(Job::Rename(_)))
+    ));
+    app.update(done(Outcome::Failed(Error::MachineNotSet)));
+    assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
+    assert_eq!(app.status().unwrap().machine_name.as_str(), "Mac Pro");
+    let notes = app.take_notes();
+    assert_eq!(notes[0], Note::entered("Machine name", "Mac Pro2"));
+    assert!(matches!(notes[1], Note::Failed(_)), "{notes:?}");
+}
+
+#[test]
+fn settings_theme_applies_and_reverts_when_saving_fails() {
+    let mut app = in_settings();
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Enter));
+    assert_eq!(settings_theme_cursor(&app), theme::DEFAULT);
+    assert!(app.update(key(KeyCode::Enter)).is_none());
+    assert_eq!(on_settings(&app), Some(SettingsItem::Theme));
+    assert_eq!(app.take_notes(), []);
+
+    app.update(key(KeyCode::Enter));
+    app.update(ch('k'));
+    app.update(key(KeyCode::Up));
+    assert_eq!(settings_theme_cursor(&app), Appearance::Dark);
+    app.update(ch('j'));
+    assert_eq!(settings_theme_cursor(&app), Appearance::Light);
+    assert_eq!(app.appearance(), theme::DEFAULT);
+    assert_eq!(app.take_notes(), []);
+
+    match app.update(key(KeyCode::Enter)) {
+        Some(Effect::Run(Job::SetTheme(theme))) => assert_eq!(theme, Appearance::Light),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(app.appearance(), Appearance::Light);
+    assert_eq!(on_settings(&app), Some(SettingsItem::Theme));
+    assert_eq!(app.running_label(), Some("Saving the theme…"));
+    assert_eq!(
+        app.take_notes(),
+        [Note::Heading("Settings"), Note::entered("Theme", "Light")]
+    );
+    app.update(done(Outcome::Failed(Error::MachineNotSet)));
+    assert_eq!(app.appearance(), theme::DEFAULT);
+    assert_eq!(on_settings(&app), Some(SettingsItem::Theme));
+    assert!(matches!(app.take_notes()[..], [Note::Failed(_), ..]));
+
+    app.update(key(KeyCode::Enter));
+    app.update(key(KeyCode::Up));
+    assert!(matches!(
+        app.update(key(KeyCode::Enter)),
+        Some(Effect::Run(Job::SetTheme(Appearance::Light)))
+    ));
+    app.update(done(Outcome::Saved));
+    assert_eq!(app.appearance(), Appearance::Light);
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::entered("Theme", "Light"),
+            Note::Done("Saved.".to_owned())
+        ]
+    );
+    assert_eq!(on_settings(&app), Some(SettingsItem::Theme));
+}
+
+#[test]
+fn moved_in_stays_at_either_end_and_ignores_other_keys() {
+    let last = THEMES.len() - 1;
+    assert_eq!(moved_in(&THEMES, THEMES[0], KeyCode::Down), Some(THEMES[1]));
+    assert_eq!(
+        moved_in(&THEMES, THEMES[1], KeyCode::Char('k')),
+        Some(THEMES[0])
+    );
+    assert_eq!(moved_in(&THEMES, THEMES[0], KeyCode::Up), Some(THEMES[0]));
+    let at_end = moved_in(&THEMES, THEMES[last], KeyCode::Char('j'));
+    assert_eq!(at_end, Some(THEMES[last]));
+    assert_eq!(moved_in(&THEMES, THEMES[0], KeyCode::Char('x')), None);
+    assert_eq!(moved_in(&THEMES, THEMES[0], KeyCode::Enter), None);
+}
+
+#[test]
+fn keys_are_ignored_while_settings_save() {
+    let mut app = in_settings();
+    app.update(key(KeyCode::Enter));
+    typed(&mut app, "2");
+    app.update(key(KeyCode::Enter));
+    app.take_notes();
+    for event in [key(KeyCode::Down), key(KeyCode::Enter), key(KeyCode::Esc)] {
+        assert!(app.update(event).is_none());
+        assert!(matches!(
+            app.screen(),
+            Screen::Settings(SettingsItem::MachineName)
+        ));
+    }
+    assert_eq!(app.take_notes(), []);
+    assert!(app.update(ctrl('c')).is_none());
+    assert!(matches!(
+        app.update(done(Outcome::Saved)),
+        Some(Effect::Quit)
+    ));
+}
+
+#[test]
+fn the_settings_heading_is_noted_once_each_time_settings_is_chosen() {
+    let mut app = in_settings();
+    let rename = |app: &mut App, suffix: &str| {
+        app.update(key(KeyCode::Enter));
+        typed(app, suffix);
+        app.update(key(KeyCode::Enter));
+        app.update(done(Outcome::Saved));
+    };
+    rename(&mut app, "2");
+    rename(&mut app, "3");
+    let headings = |notes: Vec<Note>| {
+        notes
+            .iter()
+            .filter(|note| **note == Note::Heading("Settings"))
+            .count()
+    };
+    assert_eq!(headings(app.take_notes()), 1);
+    app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Enter));
+    assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
+    assert_eq!(app.take_notes(), []);
+    rename(&mut app, "4");
+    assert_eq!(headings(app.take_notes()), 1);
+}
+
+#[test]
+fn the_settings_info_is_kept() {
+    let app = testing::app("Mac");
+    assert_eq!(app.info().data_repo, PathBuf::from("/h/.kumo"));
+    assert!(app.info().exe.is_none());
 }
 
 #[test]

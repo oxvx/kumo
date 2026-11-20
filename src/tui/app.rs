@@ -6,6 +6,9 @@ mod convert;
 mod diff;
 mod files;
 mod report;
+mod settings;
+
+use std::path::PathBuf;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -15,9 +18,10 @@ pub(crate) use files::{
     EncryptionChoice, FileList, Item, LIST_LINES, ListLine, Panel, ValuePicker, window,
 };
 pub(crate) use report::Report;
+pub(crate) use settings::SettingsItem;
 
 use crate::Error;
-use crate::config::MachineName;
+use crate::config::{Appearance, MachineName};
 use crate::data::entry::Encryption;
 use crate::fs::home::HomePath;
 use crate::git::parse::redact_urls;
@@ -25,7 +29,9 @@ use crate::ops::files::FileState;
 use crate::sync::{Choice, ConflictKind, RepoStatus, SyncOutcome};
 use crate::tui::Event;
 use crate::tui::input::{Edit, SecretInput, TextInput};
-use crate::tui::wording::{APPLY_QUESTION, SYNC_QUESTION, SYNCING, choice_label, masked};
+use crate::tui::wording::{
+    APPLY_QUESTION, SYNC_QUESTION, SYNCING, THEMES, choice_label, masked, theme_label,
+};
 use crate::tui::worker::{Answer, Done, FromWorker, Job, Outcome, Question};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -100,6 +106,12 @@ enum Task {
     /// Changes the encryption of one tracked file of the list, which comes back when the user
     /// cancels or the change fails.
     Convert(Box<FileList>),
+    /// Saves the new name of this Mac.
+    Rename(MachineName),
+    /// Saves the theme already in use; `previous` is used again when the save fails.
+    SetTheme {
+        previous: Appearance,
+    },
 }
 
 impl Task {
@@ -107,7 +119,8 @@ impl Task {
         match self {
             Self::Open => "Opening the data repository…",
             Self::FirstRun(_) => "Cloning the remote…",
-            Self::NameMachine => "Saving the machine name…",
+            Self::NameMachine | Self::Rename(_) => "Saving the machine name…",
+            Self::SetTheme { .. } => "Saving the theme…",
             Self::Sync => SYNCING,
             Self::OpenFiles | Self::ReadFiles { .. } => "Reading your files…",
             Self::ApplyFiles(_) => "Applying the changes…",
@@ -121,16 +134,18 @@ impl Task {
 pub(crate) enum MenuItem {
     Sync,
     Files,
+    Settings,
     Quit,
 }
 
 impl MenuItem {
-    pub(crate) const ALL: [Self; 3] = [Self::Sync, Self::Files, Self::Quit];
+    pub(crate) const ALL: [Self; 4] = [Self::Sync, Self::Files, Self::Settings, Self::Quit];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Sync => "Sync",
             Self::Files => "Files",
+            Self::Settings => "Settings",
             Self::Quit => "Quit",
         }
     }
@@ -139,6 +154,7 @@ impl MenuItem {
         match self {
             Self::Sync => "Send and receive files with your other Macs",
             Self::Files => "Choose the files kumo syncs",
+            Self::Settings => "Rename this Mac, change colors and see where kumo keeps its files",
             Self::Quit => "Leave kumo",
         }
     }
@@ -227,6 +243,9 @@ pub(crate) enum Screen {
     /// The worker is running a step; the label says which.
     Busy(&'static str),
     Ask(Ask),
+    /// The theme picker that starts the first run, with the cursor on this theme, which is the
+    /// theme in use.
+    FirstRunTheme(Appearance),
     FirstRun(FirstRunForm),
     NameMachine(TextInput),
     Menu(MenuItem),
@@ -239,9 +258,25 @@ pub(crate) enum Screen {
     ChooseValues(Box<Converting>),
     /// Asks whether to change the encryption of the tracked file read to this encryption.
     ConfirmConvert(Box<Converting>, Encryption),
+    /// The settings of this Mac, with the cursor on this item. Keys other than Ctrl-C are ignored
+    /// while a setting is saved.
+    Settings(SettingsItem),
+    /// The new name of this Mac being typed.
+    Rename(TextInput),
+    /// The theme picker of Settings, with the cursor on this theme.
+    SettingsTheme(Appearance),
     /// Opening the data repository or saving the machine name failed. `r` opens it again; `q` or
     /// Esc quits.
     Stopped,
+}
+
+/// Where this machine keeps kumo's files, shown in Settings.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct SettingsInfo {
+    pub(crate) data_repo: PathBuf,
+    pub(crate) config: PathBuf,
+    /// The running kumo program, when it could be found.
+    pub(crate) exe: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -249,30 +284,50 @@ pub(crate) struct App {
     screen: Screen,
     task: Option<Task>,
     status: Option<RepoStatus>,
+    /// The theme the screens are drawn in.
+    appearance: Appearance,
+    info: SettingsInfo,
     /// Ctrl-C was pressed while the worker was busy.
     quitting: bool,
     machine_suggestion: String,
     notes: Vec<Note>,
     /// The "Files" heading is noted since Files was last chosen in the menu.
     files_heading_noted: bool,
+    /// The "Settings" heading is noted since Settings was last chosen in the menu.
+    settings_heading_noted: bool,
 }
 
 impl App {
     /// `machine_suggestion` fills the machine name field of the first-run and name screens.
-    pub(crate) fn new(machine_suggestion: String) -> Self {
+    pub(crate) fn new(
+        machine_suggestion: String,
+        appearance: Appearance,
+        info: SettingsInfo,
+    ) -> Self {
         Self {
             screen: Screen::Busy(""),
             task: None,
             status: None,
+            appearance,
+            info,
             quitting: false,
             machine_suggestion,
             notes: vec![Note::Banner],
             files_heading_noted: false,
+            settings_heading_noted: false,
         }
     }
 
     pub(crate) fn screen(&self) -> &Screen {
         &self.screen
+    }
+
+    pub(crate) fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+
+    pub(crate) fn info(&self) -> &SettingsInfo {
+        &self.info
     }
 
     pub(crate) fn status(&self) -> Option<&RepoStatus> {
@@ -401,15 +456,7 @@ impl App {
         match (task, outcome) {
             (Task::Open | Task::NameMachine, Outcome::NoDataRepo) => {
                 self.note(Note::Heading("Set up kumo on this Mac"));
-                self.note(Note::Info(
-                    "kumo clones the remote into ~/.kumo. An empty remote is set up for kumo."
-                        .to_owned(),
-                ));
-                Screen::FirstRun(FirstRunForm {
-                    url: TextInput::default(),
-                    machine_name: TextInput::new(&self.machine_suggestion),
-                    focus: FirstRunField::Url,
-                })
+                Screen::FirstRunTheme(self.appearance)
             }
             (Task::FirstRun(_), Outcome::Opened { .. }) => {
                 self.note(Note::Done("Cloned into ~/.kumo.".to_owned()));
@@ -449,6 +496,26 @@ impl App {
             (Task::Sync, Outcome::Failed(e)) => {
                 self.note_report(Report::from_error(&e));
                 Screen::Menu(MenuItem::Sync)
+            }
+            (Task::Rename(name), Outcome::Saved) => {
+                if let Some(status) = &mut self.status {
+                    status.machine_name = name;
+                }
+                self.note(Note::Done("Saved.".to_owned()));
+                Screen::Settings(SettingsItem::MachineName)
+            }
+            (Task::SetTheme { .. }, Outcome::Saved) => {
+                self.note(Note::Done("Saved.".to_owned()));
+                Screen::Settings(SettingsItem::Theme)
+            }
+            (Task::Rename(_), Outcome::Failed(e)) => {
+                self.note_report(Report::from_error(&e));
+                Screen::Settings(SettingsItem::MachineName)
+            }
+            (Task::SetTheme { previous }, Outcome::Failed(e)) => {
+                self.appearance = previous;
+                self.note_report(Report::from_error(&e));
+                Screen::Settings(SettingsItem::Theme)
             }
             (task, outcome) => unreachable!("{task:?} cannot end with {outcome:?}"),
         }
@@ -536,6 +603,7 @@ impl App {
         let (screen, effect) = match self.take_screen() {
             Screen::Busy(label) => (Screen::Busy(label), None),
             Screen::Ask(ask) => self.on_ask_key(ask, key),
+            Screen::FirstRunTheme(cursor) => self.on_first_run_theme_key(cursor, key),
             Screen::FirstRun(form) => self.on_first_run_key(form, key),
             Screen::NameMachine(input) => self.on_name_key(input, key),
             Screen::Menu(item) => self.on_menu_key(item, key),
@@ -545,6 +613,9 @@ impl App {
             Screen::ConfirmConvert(converting, to) => {
                 self.on_confirm_convert_key(converting, to, key)
             }
+            Screen::Settings(item) => self.on_settings_key(item, key),
+            Screen::Rename(input) => self.on_rename_key(input, key),
+            Screen::SettingsTheme(cursor) => self.on_settings_theme_key(cursor, key),
             Screen::Stopped => match key.code {
                 KeyCode::Char('r') => self.begin(Task::Open, Job::Open),
                 KeyCode::Char('q') | KeyCode::Esc => (Screen::Stopped, Some(Effect::Quit)),
@@ -566,6 +637,7 @@ impl App {
             KeyCode::Enter => item,
             KeyCode::Char('s') => MenuItem::Sync,
             KeyCode::Char('f') => MenuItem::Files,
+            KeyCode::Char('o') => MenuItem::Settings,
             KeyCode::Char('q') => MenuItem::Quit,
             _ => return (Screen::Menu(item), None),
         };
@@ -577,6 +649,10 @@ impl App {
             MenuItem::Files => {
                 self.files_heading_noted = false;
                 self.begin(Task::OpenFiles, Job::ListFiles(Vec::new()))
+            }
+            MenuItem::Settings => {
+                self.settings_heading_noted = false;
+                (Screen::Settings(SettingsItem::MachineName), None)
             }
             MenuItem::Quit => (Screen::Menu(chosen), Some(Effect::Quit)),
         }
@@ -705,6 +781,35 @@ impl App {
         self.note(note);
     }
 
+    /// Moves the cursor and uses the theme under it at once; Enter goes on to the first-run form.
+    fn on_first_run_theme_key(
+        &mut self,
+        cursor: Appearance,
+        key: KeyEvent,
+    ) -> (Screen, Option<Effect>) {
+        if let Some(moved) = moved_in(&THEMES, cursor, key.code) {
+            self.appearance = moved;
+            return (Screen::FirstRunTheme(moved), None);
+        }
+        match key.code {
+            KeyCode::Enter => {
+                self.note(Note::entered("Theme", theme_label(cursor)));
+                self.note(Note::Info(
+                    "kumo clones the remote into ~/.kumo. An empty remote is set up for kumo."
+                        .to_owned(),
+                ));
+                let form = FirstRunForm {
+                    url: TextInput::default(),
+                    machine_name: TextInput::new(&self.machine_suggestion),
+                    focus: FirstRunField::Url,
+                };
+                (Screen::FirstRun(form), None)
+            }
+            KeyCode::Esc => (Screen::FirstRunTheme(cursor), Some(Effect::Quit)),
+            _ => (Screen::FirstRunTheme(cursor), None),
+        }
+    }
+
     fn on_first_run_key(
         &mut self,
         mut form: FirstRunForm,
@@ -739,7 +844,12 @@ impl App {
                     let url = form.url.text().trim().to_owned();
                     self.note(Note::entered("Remote URL", redact_urls(&url)));
                     self.note(Note::entered("Machine name", machine_name.to_string()));
-                    return self.begin(Task::FirstRun(form), Job::FirstRun { url, machine_name });
+                    let job = Job::FirstRun {
+                        url,
+                        machine_name,
+                        theme: self.appearance,
+                    };
+                    return self.begin(Task::FirstRun(form), job);
                 }
                 Err(e) => self.note_report(Report::from_error(&e)),
             },
@@ -854,6 +964,18 @@ fn on_panel_list_key(list: &mut FileList, code: KeyCode) -> bool {
         _ => return false,
     }
     true
+}
+
+/// The item of `items` before `cursor` for Up or `k`, the one after it for Down or `j`, staying at
+/// either end; `None` for any other key. `items` is not empty.
+fn moved_in<T: Copy + PartialEq>(items: &[T], cursor: T, code: KeyCode) -> Option<T> {
+    let at = items.iter().position(|&item| item == cursor).unwrap_or(0);
+    let to = match code {
+        KeyCode::Up | KeyCode::Char('k') => at.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => (at + 1).min(items.len() - 1),
+        _ => return None,
+    };
+    Some(items[to])
 }
 
 /// `hostname` without a trailing `.local`, or an empty string when that is not a valid machine

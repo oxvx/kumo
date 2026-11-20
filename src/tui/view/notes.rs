@@ -8,6 +8,7 @@ use ratatui::widgets::{Paragraph, Widget};
 
 use crate::tui::app::{DiffKind, DiffLine, Note, VERSION};
 use crate::tui::theme::Theme;
+use crate::tui::view::FIELD_SEPARATOR;
 
 /// Rows printed with one [`Terminal::insert_before`].
 const ROWS_AT_ONCE: usize = 1_000;
@@ -70,8 +71,8 @@ fn indented(text: &str, first: &str, rest: &str, style: Style) -> Vec<Line<'stat
     lines
 }
 
-/// The lines of a diff after a column of line numbers, removed and added lines on their own
-/// backgrounds with their numbers and signs in the matching mark style.
+/// The lines of a diff after a column of line numbers, removed and added lines in their own styles
+/// with their numbers and signs in the matching mark style.
 fn diff_lines(lines: &[DiffLine], theme: &Theme) -> Vec<Line<'static>> {
     let width = lines
         .iter()
@@ -140,7 +141,7 @@ pub(super) fn lines(note: &Note, theme: &Theme) -> Vec<Line<'static>> {
             ]),
         ],
         Note::Entered { label, value } => vec![Line::from(vec![
-            Span::styled(format!("  {label} › "), theme.text),
+            Span::styled(format!("  {label}{FIELD_SEPARATOR}"), theme.text),
             Span::styled(value.clone(), theme.value),
         ])],
         Note::Done(text) => indented(text, "  ✓ ", "    ", theme.done),

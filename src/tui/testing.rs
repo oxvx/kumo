@@ -10,7 +10,8 @@ use crate::ops::files::{FileRow, FileState, Group, Scan, Variable, Variables};
 use crate::sync::safety::SecretWarning;
 use crate::sync::{Choice, Conflict, ConflictKind, RepoStatus, Resolved, SyncPlan, Version};
 use crate::tui::Event;
-use crate::tui::app::{App, Note};
+use crate::tui::app::{App, Note, SettingsInfo};
+use crate::tui::theme;
 use crate::tui::worker::{Done, FromWorker, Outcome};
 
 pub(crate) fn key(code: KeyCode) -> Event {
@@ -178,9 +179,19 @@ pub(crate) fn done(outcome: Outcome, status: Option<RepoStatus>) -> Event {
     Event::Worker(FromWorker::Done(Done { outcome, status }))
 }
 
+/// A new app offering `machine_suggestion`, in the default theme.
+pub(crate) fn app(machine_suggestion: &str) -> App {
+    let info = SettingsInfo {
+        data_repo: "/h/.kumo".into(),
+        config: "/h/.kumo/.git/kumo/config.toml".into(),
+        exe: None,
+    };
+    App::new(machine_suggestion.to_owned(), theme::DEFAULT, info)
+}
+
 /// An app whose data repository is open with `status`, on the menu.
 pub(crate) fn on_menu(status: Option<RepoStatus>) -> App {
-    let mut app = App::new("Mac".to_owned());
+    let mut app = app("Mac");
     app.start();
     let opened = Outcome::Opened {
         merge_undone: false,

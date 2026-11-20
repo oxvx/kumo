@@ -6,6 +6,7 @@ mod busy;
 mod files;
 mod menu;
 mod notes;
+mod settings;
 mod setup;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,7 +25,7 @@ use crate::sync::RepoStatus;
 use crate::tui::app::{App, FileList, LIST_LINES, Screen, VERSION};
 use crate::tui::input::TextInput;
 use crate::tui::theme::Theme;
-use crate::tui::wording::count;
+use crate::tui::wording::{THEMES, count};
 
 /// Rows a [`Page`] can show besides its rule: its rows and its description together.
 const PAGE_ROWS: u16 = 2;
@@ -36,10 +37,43 @@ pub(crate) const LIVE_ROWS: u16 = 1 + 1 + (PAGE_ROWS + 1) + 1 + 1 + 1;
 /// Rows of the live area while it shows the Files list.
 pub(crate) const FILES_LIVE_ROWS: u16 = LIVE_ROWS - PAGE_ROWS + LIST_LINES;
 
+/// Rows of the live area while it shows the theme picker of the first run, with the description.
+pub(crate) const THEME_LIVE_ROWS: u16 = LIVE_ROWS - PAGE_ROWS + THEME_PICKER_ROWS + 1;
+
+/// Rows of the live area while it shows Settings, the new name or the theme picker of Settings:
+/// the more of the Settings rows and the theme picker rows, then the description.
+pub(crate) const SETTINGS_LIVE_ROWS: u16 = {
+    let rows = if SETTINGS_ROWS > THEME_PICKER_ROWS {
+        SETTINGS_ROWS
+    } else {
+        THEME_PICKER_ROWS
+    };
+    LIVE_ROWS - PAGE_ROWS + rows + 1
+};
+
+/// Rows of a theme picker: a title and a row for each theme.
+const THEME_PICKER_ROWS: u16 = 1 + THEME_ROWS;
+
+/// Rows of Settings: the machine name, the theme, a blank row and the three paths.
+const SETTINGS_ROWS: u16 = 2 + 1 + 3;
+
+/// One row for each theme.
+const THEME_ROWS: u16 = {
+    assert!(THEMES.len() <= u16::MAX as usize);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the assert above bounds it"
+    )]
+    let rows = THEMES.len() as u16;
+    rows
+};
+
 /// The rows of the live area for `screen`.
 pub(crate) fn live_rows(screen: &Screen) -> u16 {
     match screen {
         Screen::Files(_) | Screen::ChooseValues(_) => FILES_LIVE_ROWS,
+        Screen::FirstRunTheme(_) => THEME_LIVE_ROWS,
+        Screen::Settings(_) | Screen::Rename(_) | Screen::SettingsTheme(_) => SETTINGS_LIVE_ROWS,
         _ => LIVE_ROWS,
     }
 }
@@ -94,6 +128,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme)
     let page = match app.screen() {
         Screen::Busy(label) => busy::page(label),
         Screen::Ask(ask) => ask::page(ask, theme),
+        Screen::FirstRunTheme(cursor) => settings::first_run_theme_page(*cursor, theme),
         Screen::FirstRun(form) => setup::page(form, theme),
         Screen::NameMachine(input) => setup::name_page(input, theme),
         Screen::Menu(item) => menu::page(*item, theme),
@@ -101,6 +136,11 @@ pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme)
         Screen::ChooseValues(converting) => list_page(&converting.list),
         Screen::ConfirmFiles(_) => files::confirm_page(theme),
         Screen::ConfirmConvert(..) => files::convert_page(theme),
+        Screen::Settings(item) => settings::page(app, *item, theme),
+        Screen::Rename(input) => settings::rename_page(app, input, theme),
+        Screen::SettingsTheme(cursor) => {
+            settings::settings_theme_page(*cursor, app.appearance(), theme)
+        }
         Screen::Stopped => busy::stopped_page(),
     };
     debug_assert!(
@@ -150,6 +190,9 @@ fn keys_line(keys: &[Key], theme: &Theme) -> Line<'static> {
     separated(parts, theme)
 }
 
+/// What [`Page::field`] puts between its label and its text.
+const FIELD_SEPARATOR: &str = " › ";
+
 /// What the live area shows: its rows, a rule below them, then its description. A page without
 /// rows keeps one empty row above the rule. Rows are not wrapped; a row with the cursor beyond the
 /// right edge is shifted left by whole characters until the cursor shows. Rows below the area are
@@ -178,7 +221,7 @@ impl Page {
     /// A field showing `before` and `after` after `label`, with the cursor between them when
     /// `focused`.
     fn field(&mut self, label: &str, before: &str, after: &str, focused: bool, theme: &Theme) {
-        let label = format!("{label} › ");
+        let label = format!("{label}{FIELD_SEPARATOR}");
         if focused {
             let column = Span::raw(&label).width() + Span::raw(before).width();
             self.cursor = Some((column, self.rows.len()));

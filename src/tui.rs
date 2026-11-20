@@ -22,7 +22,8 @@ use ratatui::{DefaultTerminal, Terminal, TerminalOptions, Viewport};
 
 use crate::crypto::kdf::KdfParams;
 use crate::env::Env;
-use crate::tui::app::{App, Effect};
+use crate::ops::settings;
+use crate::tui::app::{App, Effect, SettingsInfo};
 use crate::tui::worker::FromWorker;
 
 /// How long to wait for a key before checking the worker's channel again.
@@ -36,17 +37,10 @@ pub(crate) enum Event {
     Worker(FromWorker),
 }
 
-/// The terminal background the colors are chosen for.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Appearance {
-    Dark,
-    Light,
-}
-
-/// Runs kumo in the terminal until the user quits, in colors for `appearance`. `kdf` is used only
-/// to create a new data key, and `hostname` is offered as the name of this machine. Fails before
-/// touching anything when stdin or stdout is not a terminal.
-pub fn run(env: &Env, kdf: KdfParams, hostname: &str, appearance: Appearance) -> io::Result<()> {
+/// Runs kumo in the terminal until the user quits. `kdf` is used only to create a new data key, and
+/// `hostname` is offered as the name of this machine. Fails before touching anything when stdin or
+/// stdout is not a terminal.
+pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("stdin and stdout must be a terminal"));
     }
@@ -57,13 +51,20 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, appearance: Appearance) ->
         viewport: Viewport::Inline(view::LIVE_ROWS),
     };
     let mut terminal = Terminal::with_options(CrosstermBackend::new(io::stdout()), options)?;
+    let appearance = settings::stored_theme(env).unwrap_or(theme::DEFAULT);
+    let paths = env.paths();
+    let info = SettingsInfo {
+        data_repo: paths.data_repo,
+        config: paths.config,
+        exe: env.current_exe.clone(),
+    };
     let (events_tx, events) = mpsc::channel();
     let worker = worker::spawn(env.clone(), kdf, events_tx);
-    let mut app = App::new(app::suggested_machine_name(hostname));
+    let mut app = App::new(app::suggested_machine_name(hostname), appearance, info);
     let mut effect = Some(app.start());
-    let theme = theme::of(appearance);
     let mut rows = view::LIVE_ROWS;
     loop {
+        let theme = theme::of(app.appearance());
         let wanted = view::live_rows(app.screen());
         let quitting = matches!(effect, Some(Effect::Quit | Effect::ForceQuit));
         if wanted != rows && !quitting {
