@@ -444,7 +444,10 @@ fn an_entry_changed_here_and_removed_there() {
             )]
         );
         match choice {
-            Choice::Theirs => assert_eq!(plan.forget, [home_path(".zshrc")]),
+            Choice::Theirs => {
+                assert_eq!(plan.forget, [home_path(".zshrc")]);
+                assert!(plan.forget_edited.is_empty(), "a resolved forget");
+            }
             Choice::Mine => {
                 let plan = sync_confirming(&w.a_ctx);
                 assert_eq!(plan.receive, [home_path(".zshrc")]);

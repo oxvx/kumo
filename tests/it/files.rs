@@ -9,8 +9,8 @@ use kumo::ops::files::{
 use kumo::sync::{Ctx, Session, status, tracked_entries};
 
 use crate::support::{
-    Answer, ScriptedPrompts, World, add, dotenv_values, home_path, new_pass, pass, snapshot,
-    started, sync_confirming, sync_plan,
+    Answer, ScriptedPrompts, World, add, dotenv_values, home_path, new_pass, pass,
+    pass_and_confirm, snapshot, started, sync_confirming, sync_plan,
 };
 
 /// [`apply`] with a new session and scripted answers.
@@ -382,9 +382,67 @@ fn a_file_no_longer_tracked_on_one_machine_is_forgotten_on_the_other() {
 
     let plan = sync_plan(&w.b_ctx, [Answer::Confirm(true)]);
     assert_eq!(plan.forget, [home_path(".zshrc")]);
+    assert_eq!(plan.forget_edited, [home_path(".zshrc")].into());
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"edited on b\n");
     assert!(w.b.state().recorded.is_empty());
     assert!(tracked_entries(&w.b_ctx).unwrap().is_empty());
+}
+
+#[test]
+fn a_file_forgotten_unchanged_or_missing_is_not_marked_as_edited() {
+    for remove in [false, true] {
+        let w = World::new();
+        let changes = Changes {
+            untrack: vec![w.zshrc],
+            add: Vec::new(),
+        };
+        apply_files(&w.a_ctx, &changes, []).unwrap();
+        sync_plan(&w.a_ctx, [Answer::Confirm(true)]);
+        if remove {
+            std::fs::remove_file(w.b.home().join(".zshrc")).unwrap();
+        }
+
+        let plan = sync_plan(&w.b_ctx, [Answer::Confirm(true)]);
+        assert_eq!(plan.forget, [home_path(".zshrc")]);
+        assert!(plan.forget_edited.is_empty(), "removed: {remove}");
+    }
+}
+
+#[test]
+fn a_file_forgotten_and_added_again_under_its_path_is_not_marked_as_edited() {
+    let w = World::new();
+    w.a.write_home(".zshrc", b"zsh 2\n", 0o600);
+    let changes = Changes {
+        untrack: vec![w.zshrc],
+        add: vec![adding(".zshrc", Encryption::File)],
+    };
+    apply_files(&w.a_ctx, &changes, [pass()]).unwrap();
+    sync_confirming(&w.a_ctx);
+    w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
+
+    let plan = sync_plan(&w.b_ctx, pass_and_confirm());
+    assert_eq!(plan.forget, [home_path(".zshrc")]);
+    assert!(plan.forget_edited.is_empty());
+    assert_eq!(w.b.state().recorded.len(), 1);
+}
+
+#[test]
+fn a_forgotten_file_that_cannot_be_read_is_not_marked_and_does_not_stop_the_sync() {
+    let w = World::new();
+    let changes = Changes {
+        untrack: vec![w.zshrc],
+        add: Vec::new(),
+    };
+    apply_files(&w.a_ctx, &changes, []).unwrap();
+    sync_plan(&w.a_ctx, [Answer::Confirm(true)]);
+    let path = w.b.home().join(".zshrc");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    let plan = sync_plan(&w.b_ctx, [Answer::Confirm(true)]);
+    assert_eq!(plan.forget, [home_path(".zshrc")]);
+    assert!(plan.forget_edited.is_empty());
+    assert!(w.b.state().recorded.is_empty());
 }
 
 #[test]

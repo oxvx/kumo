@@ -8,7 +8,10 @@ use crate::crypto::sealed::SealedKey;
 use crate::crypto::{ContentHash, StoreKeys};
 use crate::data::codec;
 use crate::data::entry::{Entry, EntryId};
-use crate::fs::home::{HomeFile, HomePath, backup_path, check_backup_target, check_write_target};
+use crate::fs::home::{
+    HomeFile, HomePath, backup_path, check_backup_target, check_write_target,
+    read_home_file_if_present,
+};
 use crate::git::{CommitId, Divergence, Git, MergeOutcome};
 use crate::state::State;
 use crate::sync::apply::{self, HashRecord, HomeActions, HomeWrite};
@@ -75,6 +78,7 @@ pub fn run_sync(
         }
     }
     let mut actions = Actions::collect(&sides, &predicted, &state)?;
+    mark_edited_forgets(&mut actions, &predicted, &state, home, data_repo);
     let answered = ask_conflicts(
         &mut actions,
         prompts,
@@ -379,7 +383,8 @@ struct Actions<'a> {
 }
 
 impl<'a> Actions<'a> {
-    /// Judges every entry of the predicted merge, which `predicted` holds decoded.
+    /// Judges every entry of the predicted merge, which `predicted` holds decoded, and forgets the
+    /// recorded entries the merge removes without a conflict.
     fn collect(sides: &Sides, predicted: &'a Part, state: &State) -> Result<Self> {
         let mut actions = Self::default();
         for (id, entry) in &predicted.entries {
@@ -546,6 +551,33 @@ impl<'a> Actions<'a> {
             with_entry_file,
         });
         Ok(())
+    }
+}
+
+/// Adds to [`SyncPlan::forget_edited`] the path of each entry in `actions.home.forget` whose home
+/// file, under `home`, differs from the content `state` records, unless an entry of `predicted`
+/// has the same path ignoring ASCII case. Call it before any conflict is asked about, while
+/// `actions.home.forget` holds only the entries forgotten without a question.
+fn mark_edited_forgets(
+    actions: &mut Actions<'_>,
+    predicted: &Part,
+    state: &State,
+    home: &Path,
+    data_repo: &Path,
+) {
+    for id in &actions.home.forget {
+        let recorded = &state.recorded[id];
+        let path = &recorded.path;
+        let synced = |entry: &Entry| entry.path.folded() == path.folded();
+        if predicted.entries.values().any(synced) {
+            continue;
+        }
+        // A home file that cannot be read stays unmarked.
+        if let Ok(Some(file)) = read_home_file_if_present(path, home, data_repo)
+            && ContentHash::of(&file.bytes) != recorded.hash
+        {
+            actions.plan.forget_edited.insert(path.clone());
+        }
     }
 }
 

@@ -12,7 +12,9 @@ use crate::ops::convert::{Converted, Inspection};
 use crate::ops::files::{Applied, FileState, Scan, Variable, Variables};
 use crate::sync::safety::SecretWarning;
 use crate::sync::{Conflict, ConflictKind, Resolved, SyncOutcome, SyncPlan};
-use crate::tui::wording::{choice_label, count, refusal_sentence, values_encrypted};
+use crate::tui::wording::{
+    FORGET_EDITED_NOTE, choice_label, count, refusal_sentence, values_encrypted,
+};
 
 /// The cells the kind of each line of a plan takes, so the paths after it line up.
 const PLAN_LABEL_CELLS: usize = 8;
@@ -175,8 +177,9 @@ impl Report {
     }
 }
 
-/// The counts and paths of `plan` when it moves or resolves any file, the resolved entries last,
-/// then the commits it pushes and pulls when there are any, or that the remote has none.
+/// The counts and paths of `plan` when it moves or resolves any file, with a note on each forgotten
+/// file edited on this Mac and the resolved entries last, then the commits it pushes and pulls when
+/// there are any, or that the remote has none.
 pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
     let mut notes = Vec::new();
     let [send, receive, forget] = unresolved(plan);
@@ -196,7 +199,11 @@ pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
         notes.push(Note::Info(counts.join(" · ")));
         for (kind, paths) in [("send", send), ("receive", receive), ("forget", forget)] {
             for path in paths {
-                notes.push(Note::Detail(format!("{kind:<PLAN_LABEL_CELLS$}{path}")));
+                let edited = kind == "forget" && plan.forget_edited.contains(path);
+                let note = if edited { FORGET_EDITED_NOTE } else { "" };
+                notes.push(Note::Detail(format!(
+                    "{kind:<PLAN_LABEL_CELLS$}{path}{note}"
+                )));
             }
         }
         for resolved in &plan.resolved {

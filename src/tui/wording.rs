@@ -38,6 +38,10 @@ pub(crate) fn choice_label(kind: ConflictKind, choice: Choice) -> &'static str {
     choice.pick(MINE_LABEL, theirs)
 }
 
+/// What follows the path on a confirmation's forget line when the home file differs from the
+/// content of the last sync.
+pub(crate) const FORGET_EDITED_NOTE: &str = "; this Mac's changes since the last sync are not sent";
+
 /// The themes in the order the theme pickers list them.
 pub(crate) const THEMES: [Appearance; 3] =
     [Appearance::Dark, Appearance::Light, Appearance::Terminal];

@@ -9,6 +9,7 @@ mod run;
 pub mod safety;
 mod status;
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use secrecy::ExposeSecret;
@@ -140,6 +141,10 @@ pub struct SyncPlan {
     pub receive: Vec<HomePath>,
     /// Recorded entries the merge removes. Their home files stay.
     pub forget: Vec<HomePath>,
+    /// The paths in `forget` of entries forgotten without a question whose home files read and
+    /// differ from the content recorded at the last sync, and that no entry of the predicted merge
+    /// has, ignoring ASCII case.
+    pub forget_edited: BTreeSet<HomePath>,
     /// The conflicting entries, in the order they were asked about.
     pub resolved: Vec<Resolved>,
     /// The commits the sync pushes to the remote branch (`ahead`), counting the commit of the sent

@@ -1737,6 +1737,57 @@ fn a_plan_in_step_with_the_remote_notes_no_commits() {
 }
 
 #[test]
+fn only_the_forget_line_of_a_path_gets_the_note() {
+    let path: crate::fs::home::HomePath = "~/.a".parse().unwrap();
+    let plan = SyncPlan {
+        receive: vec![path.clone()],
+        forget: vec![path.clone()],
+        forget_edited: [path].into(),
+        ..SyncPlan::default()
+    };
+    let mut app = asking(Question::Confirm(plan));
+    let notes = app.take_notes();
+    assert_eq!(
+        notes[2..4],
+        [
+            Note::Detail("receive ~/.a".to_owned()),
+            Note::Detail(
+                "forget  ~/.a; this Mac's changes since the last sync are not sent".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_plan_notes_the_forgotten_files_changed_on_this_mac() {
+    let plan = SyncPlan {
+        receive: vec!["~/.c".parse().unwrap()],
+        forget: vec!["~/.a".parse().unwrap(), "~/.b".parse().unwrap()],
+        forget_edited: ["~/.b".parse().unwrap()].into(),
+        divergence: Some(crate::git::Divergence {
+            ahead: 0,
+            behind: 1,
+        }),
+        ..SyncPlan::default()
+    };
+    let mut app = asking(Question::Confirm(plan));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Heading("Sync"),
+            Note::Info("0 send · 1 receive · 2 forget".to_owned()),
+            Note::Detail("receive ~/.c".to_owned()),
+            Note::Detail("forget  ~/.a".to_owned()),
+            Note::Detail(
+                "forget  ~/.b; this Mac's changes since the last sync are not sent".to_owned()
+            ),
+            Note::Info("0 commits to push · 1 commit to pull".to_owned()),
+            Note::Hint("Forgotten entries are no longer synced; their files stay."),
+        ]
+    );
+}
+
+#[test]
 fn a_plan_without_remote_commits_says_so() {
     let mut app = asking(Question::Confirm(SyncPlan::default()));
     assert_eq!(
