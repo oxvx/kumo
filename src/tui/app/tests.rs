@@ -4,7 +4,10 @@ use super::*;
 use crate::data::entry::Encryption;
 use crate::ops::files::{Group, Refusal};
 use crate::sync::{ConflictKind, SyncOutcome, SyncPlan};
-use crate::tui::testing::{self, addable, ch, ctrl, file_row, file_rows, key, listing, tracked_id};
+use crate::tui::input::{MAX_TEXT_CHARS, SECRET_BYTES};
+use crate::tui::testing::{
+    self, addable, ch, ctrl, file_row, file_rows, key, listing, paste, tracked_id,
+};
 use crate::tui::theme;
 use crate::tui::wording::{CONVERT_QUESTION, THEMES};
 
@@ -178,6 +181,113 @@ fn the_first_run_needs_a_url_and_a_valid_name() {
     };
     assert_eq!(form.url.text(), "/tmp/remote.git ");
     assert!(matches!(app.take_notes()[0], Note::Failed(_)));
+}
+
+/// The first-run form on the screen of `app`.
+fn first_run_form(app: &App) -> &FirstRunForm {
+    match app.screen() {
+        Screen::FirstRun(form) => form,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_paste_goes_into_the_focused_first_run_field() {
+    let mut app = testing::app("Mac");
+    app.start();
+    picked_theme(&mut app);
+    assert!(app.update(paste("/tmp/remote.git")).is_none());
+    assert_eq!(first_run_form(&app).url.text(), "/tmp/remote.git");
+    assert_eq!(first_run_form(&app).machine_name.text(), "Mac");
+    app.update(key(KeyCode::Tab));
+    assert!(app.update(paste(" Pro")).is_none());
+    assert_eq!(first_run_form(&app).machine_name.text(), "Mac Pro");
+    assert_eq!(first_run_form(&app).url.text(), "/tmp/remote.git");
+    assert_eq!(app.take_notes(), []);
+}
+
+#[test]
+fn a_paste_cut_at_the_limit_of_a_field_is_noted_without_its_text() {
+    let mut app = testing::app("Mac");
+    app.start();
+    picked_theme(&mut app);
+    let long = "x".repeat(MAX_TEXT_CHARS + 1);
+    assert!(app.update(paste(&long)).is_none());
+    assert_eq!(
+        first_run_form(&app).url.text().chars().count(),
+        MAX_TEXT_CHARS
+    );
+    assert_eq!(app.take_notes(), [Note::Warning(text_paste_cut())]);
+    assert_eq!(
+        text_paste_cut(),
+        "Only part of the paste was kept: a field holds up to 1024 characters."
+    );
+}
+
+#[test]
+fn esc_on_the_first_run_form_clears_the_field_then_quits() {
+    let mut app = testing::app("Mac");
+    app.start();
+    picked_theme(&mut app);
+    typed(&mut app, "/tmp/remote.git");
+    assert!(app.update(key(KeyCode::Esc)).is_none());
+    assert_eq!(first_run_form(&app).url.text(), "");
+    assert_eq!(first_run_form(&app).machine_name.text(), "Mac");
+    typed(&mut app, "/tmp/remote.git");
+    app.update(key(KeyCode::Tab));
+    assert!(app.update(key(KeyCode::Esc)).is_none());
+    let form = first_run_form(&app);
+    assert_eq!(form.machine_name.text(), "");
+    assert_eq!(form.url.text(), "/tmp/remote.git");
+    assert_eq!(form.focus, FirstRunField::MachineName);
+    assert!(matches!(app.update(key(KeyCode::Esc)), Some(Effect::Quit)));
+    assert_eq!(app.take_notes(), []);
+}
+
+#[test]
+fn esc_on_an_untouched_first_run_form_quits() {
+    let mut app = testing::app("Mac");
+    app.start();
+    picked_theme(&mut app);
+    assert!(matches!(app.update(key(KeyCode::Esc)), Some(Effect::Quit)));
+}
+
+/// An app asking for the machine name, prefilled with `Mac`.
+fn naming() -> App {
+    let mut app = testing::app("Mac");
+    app.start();
+    app.update(done(Outcome::Failed(Error::MachineNotSet)));
+    app
+}
+
+/// The machine name being typed on the screen of `app`.
+fn name_input(app: &App) -> &TextInput {
+    match app.screen() {
+        Screen::NameMachine(input) | Screen::Rename(input) => input,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_paste_goes_into_the_machine_name() {
+    let mut app = naming();
+    app.update(key(KeyCode::Home));
+    assert!(app.update(paste("Work\n")).is_none());
+    assert_eq!(name_input(&app).text(), "WorkMac");
+    match app.update(key(KeyCode::Enter)) {
+        Some(Effect::Run(Job::NameMachine(name))) => assert_eq!(name.as_str(), "WorkMac"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn esc_on_the_name_screen_clears_the_name_then_quits() {
+    let mut app = naming();
+    app.take_notes();
+    assert!(app.update(key(KeyCode::Esc)).is_none());
+    assert_eq!(name_input(&app).text(), "");
+    assert!(matches!(app.update(key(KeyCode::Esc)), Some(Effect::Quit)));
+    assert_eq!(app.take_notes(), []);
 }
 
 #[test]
@@ -721,6 +831,50 @@ fn esc_closes_the_path_field_then_leaves_the_list() {
     app.update(key(KeyCode::Esc));
     assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
     assert_eq!(app.take_notes(), []);
+}
+
+#[test]
+fn a_paste_goes_into_the_path_field_only_while_it_is_open() {
+    let mut app = listing(file_rows());
+    app.update(paste(" "));
+    let list = files_list(&app);
+    assert!(list.path_field().is_none());
+    assert!(!list.any_marked());
+    assert_eq!(list.cursor(), 0);
+
+    app.update(ch('G'));
+    app.update(key(KeyCode::Enter));
+    assert!(app.update(paste(".a\n")).is_none());
+    assert_eq!(files_list(&app).path_field().unwrap().text(), "~/.a");
+    match app.update(key(KeyCode::Enter)) {
+        Some(Effect::Run(Job::ListFiles(typed_paths))) => {
+            assert_eq!(typed_paths, ["~/.a".parse::<HomePath>().unwrap()]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_paste_is_ignored_by_the_path_field_while_a_job_runs() {
+    let mut app = listing(file_rows());
+    app.update(ch('G'));
+    app.update(key(KeyCode::Enter));
+    app.task = Some(Task::ReadFiles { typed: None });
+    assert!(app.update(paste(".a")).is_none());
+    assert_eq!(files_list(&app).path_field().unwrap().text(), "~/");
+    assert_eq!(app.take_notes(), []);
+}
+
+#[test]
+fn a_paste_cut_in_the_path_field_is_noted_under_the_files_heading() {
+    let mut app = listing(file_rows());
+    app.update(ch('G'));
+    app.update(key(KeyCode::Enter));
+    app.update(paste(&"x".repeat(MAX_TEXT_CHARS)));
+    assert_eq!(
+        app.take_notes(),
+        [Note::Heading("Files"), Note::Warning(text_paste_cut())]
+    );
 }
 
 #[test]
@@ -1415,6 +1569,107 @@ fn a_passphrase_is_answered_as_a_secret_and_noted_masked() {
 }
 
 #[test]
+fn a_pasted_passphrase_is_answered_as_a_secret_on_one_line() {
+    let mut app = asking(Question::Passphrase { retry: false });
+    app.take_notes();
+    typed(&mut app, "a");
+    assert!(app.update(paste("se\tcret\n")).is_none());
+    assert!(matches!(app.screen(), Screen::Ask(Ask::Passphrase { .. })));
+    match app.update(key(KeyCode::Enter)) {
+        Some(Effect::Answer(Answer::Passphrase(Some(p)))) => {
+            assert_eq!(p.expose_secret(), "asecret");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(app.take_notes(), [Note::entered("Passphrase", "•••••••")]);
+}
+
+#[test]
+fn a_pasted_new_passphrase_goes_into_the_entry_being_typed() {
+    let mut app = asking(Question::NewPassphrase);
+    app.update(paste("same\n"));
+    assert!(app.update(key(KeyCode::Enter)).is_none());
+    app.update(paste("same"));
+    match app.update(key(KeyCode::Enter)) {
+        Some(Effect::Answer(Answer::NewPassphrase(Some(p)))) => {
+            assert_eq!(p.expose_secret(), "same");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn debug_output_never_shows_a_paste_or_a_passphrase() {
+    assert_eq!(format!("{:?}", paste("hunter2")), "Paste(7 chars)");
+    let mut app = asking(Question::Passphrase { retry: false });
+    typed(&mut app, "hunter2");
+    let screen = format!("{:?}", app.screen());
+    assert!(!screen.contains("hunter2"), "{screen}");
+}
+
+#[test]
+fn a_pasted_passphrase_cut_at_the_buffer_is_noted_without_its_text() {
+    let long = format!("{}tail", "s".repeat(SECRET_BYTES));
+    let mut app = asking(Question::NewPassphrase);
+    app.take_notes();
+    app.update(paste(&long));
+    let notes = app.take_notes();
+    assert_eq!(notes, [Note::Warning(secret_paste_cut())]);
+    assert_eq!(
+        secret_paste_cut(),
+        "Only part of the paste was kept: a passphrase holds up to 256 bytes."
+    );
+    app.update(key(KeyCode::Enter));
+    app.update(paste(&long));
+    assert_eq!(app.take_notes(), [Note::Warning(secret_paste_cut())]);
+    match app.update(key(KeyCode::Enter)) {
+        Some(Effect::Answer(Answer::NewPassphrase(Some(p)))) => {
+            assert_eq!(p.expose_secret(), &long[..SECRET_BYTES]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_paste_is_ignored_where_nothing_is_typed() {
+    let mut app = testing::app("Mac");
+    app.start();
+    assert!(app.update(paste("x")).is_none());
+    assert!(matches!(app.screen(), Screen::Busy(_)));
+    app.update(done(Outcome::NoDataRepo));
+    app.take_notes();
+    assert!(app.update(paste("j")).is_none());
+    assert!(matches!(
+        app.screen(),
+        Screen::FirstRunTheme(theme::DEFAULT)
+    ));
+    assert_eq!(app.appearance(), theme::DEFAULT);
+
+    let mut app = opened();
+    assert!(app.update(paste("q")).is_none());
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+
+    let mut app = asking(Question::Confirm(SyncPlan::default()));
+    app.take_notes();
+    assert!(app.update(paste("y")).is_none());
+    assert!(matches!(app.screen(), Screen::Ask(Ask::Confirm)));
+    assert_eq!(app.take_notes(), []);
+
+    let mut app = in_settings();
+    assert!(app.update(paste("j")).is_none());
+    assert!(matches!(
+        app.screen(),
+        Screen::Settings(SettingsItem::MachineName)
+    ));
+
+    let mut app = testing::app("Mac");
+    app.start();
+    app.update(done(Outcome::Failed(Error::NotADataRepo)));
+    assert!(app.update(paste("r")).is_none());
+    assert!(matches!(app.screen(), Screen::Stopped));
+}
+
+#[test]
 fn a_retry_notes_the_wrong_passphrase() {
     let mut app = asking(Question::Passphrase { retry: true });
     assert!(matches!(
@@ -1868,6 +2123,31 @@ fn settings_renames_this_mac() {
     let notes = app.take_notes();
     assert_eq!(notes[0], Note::entered("Machine name", "Mac Pro2"));
     assert!(matches!(notes[1], Note::Failed(_)), "{notes:?}");
+}
+
+#[test]
+fn a_paste_goes_into_the_new_name_in_settings() {
+    let mut app = in_settings();
+    app.update(key(KeyCode::Enter));
+    assert!(app.update(paste(" Pro\r\n")).is_none());
+    assert_eq!(name_input(&app).text(), "Mac Pro");
+    match app.update(key(KeyCode::Enter)) {
+        Some(Effect::Run(Job::Rename(name))) => assert_eq!(name.as_str(), "Mac Pro"),
+        other => panic!("{other:?}"),
+    }
+    assert!(app.update(paste("x")).is_none());
+    assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
+}
+
+#[test]
+fn a_paste_cut_in_the_new_name_is_noted_under_the_settings_heading() {
+    let mut app = in_settings();
+    app.update(key(KeyCode::Enter));
+    app.update(paste(&"x".repeat(MAX_TEXT_CHARS)));
+    assert_eq!(
+        app.take_notes(),
+        [Note::Heading("Settings"), Note::Warning(text_paste_cut())]
+    );
 }
 
 #[test]

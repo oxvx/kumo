@@ -6,10 +6,10 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::crypto::SecretString;
 
 /// Longest text a [`TextInput`] accepts, in characters.
-const MAX_TEXT_CHARS: usize = 1024;
+pub(crate) const MAX_TEXT_CHARS: usize = 1024;
 
 /// Bytes a [`SecretInput`] reserves. Input that does not fit is refused.
-const SECRET_BYTES: usize = 256;
+pub(crate) const SECRET_BYTES: usize = 256;
 
 /// What a key did to a field.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -17,6 +17,20 @@ pub(crate) enum Edit {
     Changed,
     Submit,
     Ignored,
+}
+
+/// What a paste did to a field.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Pasted {
+    /// Every accepted character of the paste is in the field.
+    Whole,
+    /// The field reached its limit before the end of the paste; the rest is left out.
+    Cut,
+}
+
+/// Whether a field takes `c`, typed or pasted.
+fn accepts(c: char) -> bool {
+    !c.is_control()
 }
 
 /// A line of text and a cursor, counted in characters.
@@ -39,6 +53,10 @@ impl TextInput {
         &self.text
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
     /// The text before the cursor and the text after it.
     pub(crate) fn split_at_cursor(&self) -> (&str, &str) {
         self.text.split_at(self.byte_index(self.cursor))
@@ -53,7 +71,7 @@ impl TextInput {
                 self.text.clear();
                 self.cursor = 0;
             }
-            KeyCode::Char(c) if !ctrl && !c.is_control() && len < MAX_TEXT_CHARS => {
+            KeyCode::Char(c) if !ctrl && accepts(c) && self.room() > 0 => {
                 let at = self.byte_index(self.cursor);
                 self.text.insert(at, c);
                 self.cursor += 1;
@@ -76,6 +94,26 @@ impl TextInput {
         Edit::Changed
     }
 
+    /// Inserts `text` at the cursor without its control characters, line breaks included, up to
+    /// [`MAX_TEXT_CHARS`] in all.
+    pub(crate) fn paste(&mut self, text: &str) -> Pasted {
+        let mut accepted = text.chars().filter(|&c| accepts(c));
+        let pasted: String = accepted.by_ref().take(self.room()).collect();
+        let at = self.byte_index(self.cursor);
+        self.text.insert_str(at, &pasted);
+        self.cursor += pasted.chars().count();
+        if accepted.next().is_some() {
+            Pasted::Cut
+        } else {
+            Pasted::Whole
+        }
+    }
+
+    /// How many more characters the field takes.
+    fn room(&self) -> usize {
+        MAX_TEXT_CHARS.saturating_sub(self.text.chars().count())
+    }
+
     /// The byte offset of character `chars`, or the end of the text.
     fn byte_index(&self, chars: usize) -> usize {
         self.text
@@ -88,9 +126,17 @@ impl TextInput {
 /// A passphrase being typed. Only characters are appended or removed at the end; the text is
 /// wiped when cleared or dropped. A character that would not fit in the capacity reserved at the
 /// start is refused, so the text is never moved to a new allocation.
-#[derive(Debug)]
 pub(crate) struct SecretInput {
     text: Zeroizing<String>,
+}
+
+/// Shows the number of characters, never the text.
+impl std::fmt::Debug for SecretInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretInput")
+            .field("chars", &self.chars())
+            .finish()
+    }
 }
 
 impl Default for SecretInput {
@@ -132,19 +178,30 @@ impl SecretInput {
         match key.code {
             KeyCode::Enter => return Edit::Submit,
             KeyCode::Char('u') if ctrl => self.clear(),
-            KeyCode::Char(c)
-                if !ctrl
-                    && !c.is_control()
-                    && self.text.len() + c.len_utf8() <= self.text.capacity() =>
-            {
-                self.text.push(c);
-            }
+            KeyCode::Char(c) if !ctrl && accepts(c) && self.fits(c) => self.text.push(c),
             KeyCode::Backspace if !self.text.is_empty() => {
                 self.text.pop();
             }
             _ => return Edit::Ignored,
         }
         Edit::Changed
+    }
+
+    /// Appends `text` without its control characters, line breaks included, one character at a
+    /// time until a character does not fit.
+    pub(crate) fn paste(&mut self, text: &str) -> Pasted {
+        for c in text.chars().filter(|&c| accepts(c)) {
+            if !self.fits(c) {
+                return Pasted::Cut;
+            }
+            self.text.push(c);
+        }
+        Pasted::Whole
+    }
+
+    /// Whether `c` fits in the capacity reserved at the start.
+    fn fits(&self, c: char) -> bool {
+        self.text.len() + c.len_utf8() <= self.text.capacity()
     }
 }
 
@@ -191,6 +248,56 @@ mod tests {
         assert_eq!(input.handle(key(KeyCode::Tab)), Edit::Ignored);
         assert_eq!(input.handle(key(KeyCode::Enter)), Edit::Submit);
         assert_eq!(input.text(), "");
+    }
+
+    #[test]
+    fn a_paste_is_inserted_at_the_cursor_in_characters() {
+        let mut input = TextInput::new("가나");
+        input.handle(key(KeyCode::Left));
+        assert_eq!(input.paste("다x"), Pasted::Whole);
+        assert_eq!(input.split_at_cursor(), ("가다x", "나"));
+        input.handle(key(KeyCode::Home));
+        assert_eq!(input.paste("~/"), Pasted::Whole);
+        assert_eq!(input.split_at_cursor(), ("~/", "가다x나"));
+    }
+
+    #[test]
+    fn a_paste_drops_control_characters_and_line_breaks() {
+        let mut input = TextInput::default();
+        assert_eq!(input.paste("/tmp/\tre\u{1b}mote\r\n.git\n"), Pasted::Whole);
+        assert_eq!(input.split_at_cursor(), ("/tmp/remote.git", ""));
+        assert_eq!(input.paste("\r\n\u{7f}"), Pasted::Whole);
+        assert_eq!(input.paste(""), Pasted::Whole);
+        assert_eq!(input.text(), "/tmp/remote.git");
+    }
+
+    #[test]
+    fn a_paste_is_cut_at_the_longest_text() {
+        let mut input = TextInput::new(&"a".repeat(MAX_TEXT_CHARS - 2));
+        input.handle(key(KeyCode::Home));
+        assert_eq!(input.paste("가나\n"), Pasted::Whole);
+        assert_eq!(input.split_at_cursor().0, "가나");
+        input.handle(key(KeyCode::Backspace));
+        assert_eq!(input.paste("다라"), Pasted::Cut);
+        assert_eq!(input.text().chars().count(), MAX_TEXT_CHARS);
+        assert_eq!(input.split_at_cursor().0, "가다");
+        assert_eq!(input.paste("x"), Pasted::Cut);
+        assert_eq!(input.paste("\r\n"), Pasted::Whole);
+        assert_eq!(input.handle(key(KeyCode::Char('x'))), Edit::Ignored);
+    }
+
+    #[test]
+    fn a_pasted_secret_drops_control_characters_and_is_cut_at_the_buffer() {
+        let mut input = SecretInput::default();
+        let capacity = input.text.capacity();
+        assert_eq!(input.paste("pa\tss\r\n"), Pasted::Whole);
+        assert_eq!(*input.text, "pass");
+        let long = "가".repeat(capacity);
+        assert_eq!(input.paste(&long), Pasted::Cut);
+        assert_eq!(input.text.capacity(), capacity);
+        assert_eq!(input.text.len(), 4 + (capacity - 4) / 3 * 3);
+        assert_eq!(input.paste("가"), Pasted::Cut);
+        assert_eq!(input.paste("\n"), Pasted::Whole);
     }
 
     #[test]

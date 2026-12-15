@@ -16,9 +16,13 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::event::{self, Event as TerminalEvent, KeyEvent, KeyEventKind};
-use ratatui::crossterm::terminal;
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event as TerminalEvent, KeyEvent,
+    KeyEventKind,
+};
+use ratatui::crossterm::{execute, terminal};
 use ratatui::{DefaultTerminal, Terminal, TerminalOptions, Viewport};
+use zeroize::Zeroizing;
 
 use crate::crypto::kdf::KdfParams;
 use crate::env::Env;
@@ -30,11 +34,24 @@ use crate::tui::worker::FromWorker;
 const KEY_WAIT: Duration = Duration::from_millis(50);
 
 /// Everything the drawing thread waits for.
-#[derive(Debug)]
 pub(crate) enum Event {
     Key(KeyEvent),
+    /// Text pasted in the terminal, which may be a passphrase.
+    Paste(Zeroizing<String>),
     Resize,
     Worker(FromWorker),
+}
+
+/// Shows the length of a paste, never its text.
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Key(key) => f.debug_tuple("Key").field(key).finish(),
+            Self::Paste(text) => write!(f, "Paste({} chars)", text.chars().count()),
+            Self::Resize => f.write_str("Resize"),
+            Self::Worker(event) => f.debug_tuple("Worker").field(event).finish(),
+        }
+    }
 }
 
 /// Runs kumo in the terminal until the user quits. `kdf` is used only to create a new data key, and
@@ -47,6 +64,7 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
     restore_on_panic();
     terminal::enable_raw_mode()?;
     let _restore = RestoreTerminal;
+    execute!(io::stdout(), EnableBracketedPaste)?;
     let options = TerminalOptions {
         viewport: Viewport::Inline(view::LIVE_ROWS),
     };
@@ -104,24 +122,31 @@ fn clear_live_area(terminal: &mut DefaultTerminal) -> io::Result<()> {
     terminal.set_cursor_position(below)
 }
 
-/// Turns raw mode off before a panic is reported.
+/// Turns raw mode and bracketed paste off before a panic is reported.
 fn restore_on_panic() {
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = terminal::disable_raw_mode();
+        restore_terminal();
         report(info);
     }));
+}
+
+/// Turns raw mode and bracketed paste off, whether or not they were on.
+fn restore_terminal() {
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
+    let _ = terminal::disable_raw_mode();
 }
 
 struct RestoreTerminal;
 
 impl Drop for RestoreTerminal {
     fn drop(&mut self) {
-        let _ = terminal::disable_raw_mode();
+        restore_terminal();
     }
 }
 
-/// The next message from the worker, key press or resize. Keys are read on the drawing thread.
+/// The next message from the worker, key press, paste or resize. Keys are read on the drawing
+/// thread.
 fn next_event(worker_events: &Receiver<Event>) -> io::Result<Event> {
     loop {
         match worker_events.try_recv() {
@@ -136,6 +161,7 @@ fn next_event(worker_events: &Receiver<Event>) -> io::Result<Event> {
                 TerminalEvent::Key(key) if key.kind == KeyEventKind::Press => {
                     return Ok(Event::Key(key));
                 }
+                TerminalEvent::Paste(text) => return Ok(Event::Paste(Zeroizing::new(text))),
                 TerminalEvent::Resize(..) => return Ok(Event::Resize),
                 _ => {}
             }

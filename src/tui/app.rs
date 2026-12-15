@@ -28,9 +28,10 @@ use crate::git::parse::redact_urls;
 use crate::ops::files::FileState;
 use crate::sync::{Choice, ConflictKind, RepoStatus, SyncOutcome};
 use crate::tui::Event;
-use crate::tui::input::{Edit, SecretInput, TextInput};
+use crate::tui::input::{Edit, Pasted, SecretInput, TextInput};
 use crate::tui::wording::{
-    APPLY_QUESTION, SYNC_QUESTION, SYNCING, THEMES, choice_label, masked, theme_label,
+    APPLY_QUESTION, SYNC_QUESTION, SYNCING, THEMES, choice_label, masked, secret_paste_cut,
+    text_paste_cut, theme_label,
 };
 use crate::tui::worker::{Answer, Done, FromWorker, Job, Outcome, Question};
 
@@ -185,6 +186,23 @@ pub(crate) struct FirstRunForm {
     pub(crate) url: TextInput,
     pub(crate) machine_name: TextInput,
     pub(crate) focus: FirstRunField,
+}
+
+impl FirstRunForm {
+    /// The field with the focus.
+    pub(crate) fn focused(&self) -> &TextInput {
+        match self.focus {
+            FirstRunField::Url => &self.url,
+            FirstRunField::MachineName => &self.machine_name,
+        }
+    }
+
+    fn focused_mut(&mut self) -> &mut TextInput {
+        match self.focus {
+            FirstRunField::Url => &mut self.url,
+            FirstRunField::MachineName => &mut self.machine_name,
+        }
+    }
 }
 
 /// A question from the engine being answered.
@@ -352,6 +370,10 @@ impl App {
     pub(crate) fn update(&mut self, event: Event) -> Option<Effect> {
         match event {
             Event::Key(key) => self.on_key(key),
+            Event::Paste(text) => {
+                self.on_paste(&text);
+                None
+            }
             Event::Worker(FromWorker::Ask(question)) => self.on_question(&question),
             Event::Worker(FromWorker::Done(done)) => self.on_done(done),
             Event::Resize => None,
@@ -626,6 +648,42 @@ impl App {
         effect
     }
 
+    /// Pastes `text` into the field being typed in: a field of the first-run form, the machine
+    /// name, the new name in Settings, the path field of the Files list while no job runs, or a
+    /// passphrase. Ignored on every other screen. A paste cut at the limit of the field is noted
+    /// with the limit, never with the text.
+    fn on_paste(&mut self, text: &str) {
+        let idle = self.task.is_none();
+        let (pasted, cut_note): (Pasted, fn() -> String) = match &mut self.screen {
+            Screen::FirstRun(form) => (form.focused_mut().paste(text), text_paste_cut),
+            Screen::NameMachine(input) | Screen::Rename(input) => {
+                (input.paste(text), text_paste_cut)
+            }
+            Screen::Files(list) if idle => match list.path_field_mut() {
+                Some(field) => (field.paste(text), text_paste_cut),
+                None => return,
+            },
+            Screen::Ask(Ask::Passphrase { input }) => (input.paste(text), secret_paste_cut),
+            Screen::Ask(Ask::NewPassphrase {
+                first,
+                second,
+                confirming,
+            }) => {
+                let typing = if *confirming { second } else { first };
+                (typing.paste(text), secret_paste_cut)
+            }
+            _ => return,
+        };
+        if pasted == Pasted::Cut {
+            match self.screen {
+                Screen::Files(_) => self.note_files_heading(),
+                Screen::Rename(_) => self.note_settings_heading(),
+                _ => {}
+            }
+            self.note(Note::Warning(cut_note()));
+        }
+    }
+
     fn on_menu_key(&mut self, item: MenuItem, key: KeyEvent) -> (Screen, Option<Effect>) {
         let chosen = match key.code {
             KeyCode::Left | KeyCode::Up | KeyCode::Char('h' | 'k') => {
@@ -810,6 +868,7 @@ impl App {
         }
     }
 
+    /// Edits the field with the focus; Esc clears that field, or quits when it is empty.
     fn on_first_run_key(
         &mut self,
         mut form: FirstRunForm,
@@ -820,18 +879,20 @@ impl App {
             FirstRunField::MachineName => FirstRunField::Url,
         };
         match key.code {
-            KeyCode::Esc => return (Screen::FirstRun(form), Some(Effect::Quit)),
+            KeyCode::Esc if form.focused().is_empty() => {
+                return (Screen::FirstRun(form), Some(Effect::Quit));
+            }
+            KeyCode::Esc => {
+                *form.focused_mut() = TextInput::default();
+                return (Screen::FirstRun(form), None);
+            }
             KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down => {
                 form.focus = other;
                 return (Screen::FirstRun(form), None);
             }
             _ => {}
         }
-        let input = match form.focus {
-            FirstRunField::Url => &mut form.url,
-            FirstRunField::MachineName => &mut form.machine_name,
-        };
-        match input.handle(key) {
+        match form.focused_mut().handle(key) {
             Edit::Submit if form.url.text().trim().is_empty() => {
                 self.note(Note::Failed("Enter the remote URL.".to_owned()));
                 form.focus = FirstRunField::Url;
@@ -858,9 +919,14 @@ impl App {
         (Screen::FirstRun(form), None)
     }
 
+    /// Edits the machine name; Esc clears it, or quits when it is empty.
     fn on_name_key(&mut self, mut input: TextInput, key: KeyEvent) -> (Screen, Option<Effect>) {
-        if key.code == KeyCode::Esc {
-            return (Screen::NameMachine(input), Some(Effect::Quit));
+        match key.code {
+            KeyCode::Esc if input.is_empty() => {
+                return (Screen::NameMachine(input), Some(Effect::Quit));
+            }
+            KeyCode::Esc => return (Screen::NameMachine(TextInput::default()), None),
+            _ => {}
         }
         if input.handle(key) == Edit::Submit {
             match input.text().parse::<MachineName>() {

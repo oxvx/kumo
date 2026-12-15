@@ -510,6 +510,11 @@ impl FileList {
         self.path_field.as_ref()
     }
 
+    /// The field a path is being typed in, for editing.
+    pub(crate) fn path_field_mut(&mut self) -> Option<&mut TextInput> {
+        self.path_field.as_mut()
+    }
+
     /// Paths typed in that the list shows too.
     pub(crate) fn typed_paths(&self) -> &[HomePath] {
         &self.typed_paths

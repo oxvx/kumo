@@ -207,6 +207,30 @@ fn the_second_passphrase_is_typed_on_the_second_row() {
 }
 
 #[test]
+fn esc_says_clear_while_the_field_has_text_and_quit_while_it_is_empty() {
+    let mut app = naming();
+    assert!(shows(&rendered(&app), "Enter save · Esc clear"));
+    press(&mut app, KeyCode::Esc);
+    assert!(shows(&rendered(&app), "Enter save · Esc quit"));
+
+    let mut app = testing::app("Mac");
+    app.start();
+    app.update(done(Outcome::NoDataRepo, None));
+    press(&mut app, KeyCode::Enter);
+    let lines = rendered(&app);
+    assert!(
+        shows(&lines, "Tab next field · Enter continue · Esc quit"),
+        "{lines:#?}"
+    );
+    press(&mut app, KeyCode::Tab);
+    let lines = rendered(&app);
+    assert!(
+        shows(&lines, "Tab next field · Enter continue · Esc clear"),
+        "{lines:#?}"
+    );
+}
+
+#[test]
 fn busy_shows_its_label_and_stopped_shows_its_keys() {
     let mut app = testing::app("Mac");
     app.start();

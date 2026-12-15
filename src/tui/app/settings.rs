@@ -120,7 +120,7 @@ impl App {
     }
 
     /// Notes the "Settings" heading unless it is noted since Settings was last chosen in the menu.
-    fn note_settings_heading(&mut self) {
+    pub(super) fn note_settings_heading(&mut self) {
         if !self.settings_heading_noted {
             self.note(Note::Heading("Settings"));
             self.settings_heading_noted = true;

@@ -4,7 +4,7 @@ use crate::config::Appearance;
 use crate::fs::home::HomePath;
 use crate::ops::files::Refusal;
 use crate::sync::{Choice, ConflictKind};
-use crate::tui::input::SecretInput;
+use crate::tui::input::{MAX_TEXT_CHARS, SECRET_BYTES, SecretInput};
 
 /// The question asked before a sync moves any file.
 pub(crate) const SYNC_QUESTION: &str = "Sync these changes?";
@@ -61,6 +61,16 @@ pub(crate) fn count(n: impl TryInto<u64>, noun: &str) -> String {
 /// `1 value encrypted`, `2 values encrypted`.
 pub(crate) fn values_encrypted(n: usize) -> String {
     format!("{} encrypted", count(n, "value"))
+}
+
+/// The note after a paste into a text field was cut at its limit.
+pub(crate) fn text_paste_cut() -> String {
+    format!("Only part of the paste was kept: a field holds up to {MAX_TEXT_CHARS} characters.")
+}
+
+/// The note after a paste into a passphrase was cut at its limit.
+pub(crate) fn secret_paste_cut() -> String {
+    format!("Only part of the paste was kept: a passphrase holds up to {SECRET_BYTES} bytes.")
 }
 
 /// One `•` for each character of `input`.

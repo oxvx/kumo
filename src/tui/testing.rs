@@ -1,6 +1,7 @@
 //! Helpers the tests of the terminal interface share.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use zeroize::Zeroizing;
 
 use crate::data::entry::{Encryption, Entry, EntryId};
 use crate::data::syntax::{Secrets, Syntax};
@@ -24,6 +25,11 @@ pub(crate) fn ch(c: char) -> Event {
 
 pub(crate) fn ctrl(c: char) -> Event {
     Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+}
+
+/// `text` pasted in the terminal.
+pub(crate) fn paste(text: &str) -> Event {
+    Event::Paste(Zeroizing::new(text.to_owned()))
 }
 
 /// The id of the tracked `~/.zshrc` of [`file_rows`].
