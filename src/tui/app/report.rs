@@ -176,7 +176,7 @@ impl Report {
 }
 
 /// The counts and paths of `plan` when it moves or resolves any file, the resolved entries last,
-/// then its commits when the two sides differ, or that the remote has none.
+/// then the commits it pushes and pulls when there are any, or that the remote has none.
 pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
     let mut notes = Vec::new();
     let [send, receive, forget] = unresolved(plan);

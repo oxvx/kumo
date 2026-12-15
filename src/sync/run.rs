@@ -9,7 +9,7 @@ use crate::crypto::{ContentHash, StoreKeys};
 use crate::data::codec;
 use crate::data::entry::{Entry, EntryId};
 use crate::fs::home::{HomeFile, HomePath, backup_path, check_backup_target, check_write_target};
-use crate::git::{CommitId, Git, MergeOutcome};
+use crate::git::{CommitId, Divergence, Git, MergeOutcome};
 use crate::state::State;
 use crate::sync::apply::{self, HashRecord, HomeActions, HomeWrite};
 use crate::sync::commit::{
@@ -29,10 +29,10 @@ use crate::{Error, Result};
 /// anything changes; cancelling any question changes nothing. A backup of a home file whose path
 /// is the path of a synced entry is refused before anything changes. Nothing is asked when already
 /// up to date. Confirmation is asked when there is anything to send, receive, forget or resolve,
-/// when the commits differ, or when the remote branch has no commits. When every home file is
-/// applied without error, [`State::base_commit`] moves to `HEAD`. A home file to send that its
-/// entry's encryption cannot encode is refused as soon as the send is decided, before any later
-/// question. Until the last question is answered, only undoing a merge an earlier run left
+/// when it pushes or pulls a commit, or when the remote branch has no commits. When every home
+/// file is applied without error, [`State::base_commit`] moves to `HEAD`. A home file to send that
+/// its entry's encryption cannot encode is refused as soon as the send is decided, before any
+/// later question. Until the last question is answered, only undoing a merge an earlier run left
 /// unfinished and fetching change the data repository; then [`StartingHead::clean`] refuses a git
 /// operation started meanwhile and, with [`Error::HeadMoved`], a `HEAD` moved meanwhile, before
 /// anything else changes.
@@ -97,7 +97,8 @@ pub fn run_sync(
         data_repo,
     )?;
     if let Some(upstream) = &sides.upstream {
-        actions.plan.divergence = Some(git.divergence(upstream)?);
+        let sends = !actions.to_send.is_empty();
+        actions.plan.divergence = Some(planned_divergence(git.divergence(upstream)?, sends));
     }
     if actions.plan.needs_confirmation() && !prompts.confirm(&actions.plan) {
         return Ok(SyncOutcome::Cancelled);
@@ -548,6 +549,19 @@ impl<'a> Actions<'a> {
     }
 }
 
+/// The commits the sync pushes and pulls, from `current`, `HEAD...<upstream>` before anything is
+/// committed, and whether it commits home files to send. Sending makes one commit, and a merge
+/// commit follows when both sides then have commits the other lacks; otherwise [`merge_upstream`]
+/// fast-forwards or does nothing.
+fn planned_divergence(current: Divergence, sends: bool) -> Divergence {
+    let ahead = current.ahead + u32::from(sends);
+    let merge = u32::from(ahead > 0 && current.behind > 0);
+    Divergence {
+        ahead: ahead + merge,
+        behind: current.behind,
+    }
+}
+
 /// Encodes and commits `sends` with `repo_write`, recording them in `state`.
 fn commit_sends(
     mut repo_write: RepoWrite<'_>,
@@ -679,6 +693,27 @@ mod tests {
     fn key() -> SealedKey {
         let passphrase = SecretString::from("p");
         SealedKey::create(&passphrase, test_kdf()).unwrap().0
+    }
+
+    #[test]
+    fn the_planned_commits_count_the_send_and_the_merge() {
+        let commits = |ahead, behind| Divergence { ahead, behind };
+        for (current, sends, planned) in [
+            (commits(0, 0), false, commits(0, 0)),
+            (commits(0, 0), true, commits(1, 0)),
+            (commits(0, 2), false, commits(0, 2)),
+            (commits(0, 1), true, commits(2, 1)),
+            (commits(3, 0), false, commits(3, 0)),
+            (commits(3, 0), true, commits(4, 0)),
+            (commits(1, 2), false, commits(2, 2)),
+            (commits(1, 2), true, commits(3, 2)),
+        ] {
+            assert_eq!(
+                planned_divergence(current, sends),
+                planned,
+                "{current:?}, sends: {sends}"
+            );
+        }
     }
 
     #[test]

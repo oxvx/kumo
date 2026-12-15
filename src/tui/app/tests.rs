@@ -1718,7 +1718,7 @@ fn a_plan_that_only_pushes_notes_only_the_commits() {
 #[test]
 fn a_plan_in_step_with_the_remote_notes_no_commits() {
     let plan = SyncPlan {
-        send: vec!["~/.a".parse().unwrap()],
+        receive: vec!["~/.a".parse().unwrap()],
         divergence: Some(crate::git::Divergence {
             ahead: 0,
             behind: 0,
@@ -1730,8 +1730,8 @@ fn a_plan_in_step_with_the_remote_notes_no_commits() {
         app.take_notes(),
         [
             Note::Heading("Sync"),
-            Note::Info("1 send · 0 receive · 0 forget".to_owned()),
-            Note::Detail("send    ~/.a".to_owned()),
+            Note::Info("0 send · 1 receive · 0 forget".to_owned()),
+            Note::Detail("receive ~/.a".to_owned()),
         ]
     );
 }

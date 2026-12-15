@@ -15,7 +15,7 @@ use kumo::data::entry::{Encryption, EntryId};
 use kumo::data::syntax::{Secrets, Syntax};
 use kumo::env::{Clock, Env};
 use kumo::fs::home::HomePath;
-use kumo::git::{CommitId, Git};
+use kumo::git::{CommitId, Divergence, Git};
 use kumo::ops::files::{Changes, NewFile, apply};
 use kumo::ops::init::{first_run, name_machine};
 use kumo::state::State;
@@ -431,6 +431,40 @@ pub fn resolving(rel: &'static str, choice: Choice) -> [Answer; 3] {
 /// [`sync_plan`] answering the passphrase and confirming.
 pub fn sync_confirming(ctx: &Ctx) -> SyncPlan {
     sync_plan(ctx, pass_and_confirm())
+}
+
+/// [`sync_plan`] on `m` that checks the commits the plan counts against what the sync did: the
+/// commits to push against the commits `main` on `remote` moved by, and the commits to pull
+/// against the commits of `main` that `HEAD` lacked before the sync, all of which `HEAD` holds
+/// after it. Both must be `expected`. Returns the plan.
+pub fn sync_counting(
+    m: &Machine,
+    ctx: &Ctx,
+    remote: &Remote,
+    expected: Divergence,
+    answers: impl IntoIterator<Item = Answer>,
+) -> SyncPlan {
+    let head = m.git().head().unwrap().unwrap();
+    let tip = remote.branch_tip("main");
+    let plan = sync_plan(ctx, answers);
+    let pushed_to = remote.branch_tip("main");
+    let count = |from: &CommitId, to: &CommitId| -> u32 {
+        let range = format!("{}..{}", from.as_str(), to.as_str());
+        m.run_git(&["rev-list", "--count", &range])
+            .trim_end()
+            .parse()
+            .unwrap()
+    };
+    m.run_git(&["merge-base", "--is-ancestor", tip.as_str(), "HEAD"]);
+    let done = commits(count(&tip, &pushed_to), count(&head, &tip));
+    assert_eq!(plan.divergence, Some(expected), "planned commits");
+    assert_eq!(done, expected, "commits done");
+    plan
+}
+
+/// The commits a plan counts: `ahead` to push and `behind` to pull.
+pub fn commits(ahead: u32, behind: u32) -> Divergence {
+    Divergence { ahead, behind }
 }
 
 /// Answers the question for a new passphrase with [`PASSPHRASE`].

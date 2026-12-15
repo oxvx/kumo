@@ -1,11 +1,10 @@
 use kumo::Error;
 use kumo::crypto::ContentHash;
-use kumo::git::Divergence;
 use kumo::sync::{SyncOutcome, SyncPlan, status};
 
 use crate::support::{
-    Answer, Machine, Remote, World, expect_unchanged, home_path, new_pass, pass, started,
-    sync_confirming, sync_plan, try_sync,
+    Answer, Machine, Remote, World, commits, expect_unchanged, home_path, new_pass, pass,
+    pass_and_confirm, started, sync_confirming, sync_counting, sync_plan, try_sync,
 };
 
 #[test]
@@ -27,15 +26,8 @@ fn the_first_sync_after_adding_asks_to_push() {
     let (remote, a, ctx) = started();
     let before = remote.branch_tip("main");
     a.add(&ctx, ".zshrc", b"z\n", 0o600, new_pass());
-    let plan = sync_confirming(&ctx);
+    let plan = sync_counting(&a, &ctx, &remote, commits(1, 0), pass_and_confirm());
     assert!(plan.send.is_empty() && plan.receive.is_empty() && plan.forget.is_empty());
-    assert_eq!(
-        plan.divergence,
-        Some(Divergence {
-            ahead: 1,
-            behind: 0
-        })
-    );
     let head = a.git().head().unwrap().unwrap();
     assert_ne!(head, before);
     assert_eq!(remote.branch_tip("main"), head);
@@ -66,22 +58,15 @@ fn the_status_counts_entries_and_unpushed_commits() {
 fn changes_flow_both_ways() {
     let w = World::new();
     w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
-    let plan = sync_confirming(&w.b_ctx);
+    let plan = sync_counting(&w.b, &w.b_ctx, &w.remote, commits(1, 0), pass_and_confirm());
     assert_eq!(plan.send, [home_path(".zshrc")]);
-    assert_eq!(
-        plan.divergence,
-        Some(Divergence {
-            ahead: 0,
-            behind: 0
-        })
-    );
     assert_eq!(w.b.last_subject(), "Update ~/.zshrc");
     assert_eq!(
         w.remote.branch_tip("main"),
         w.b.git().head().unwrap().unwrap()
     );
 
-    let plan = sync_confirming(&w.a_ctx);
+    let plan = sync_counting(&w.a, &w.a_ctx, &w.remote, commits(0, 1), pass_and_confirm());
     assert_eq!(plan.receive, [home_path(".zshrc")]);
     assert_eq!(w.a.read_home(".zshrc").unwrap(), b"zsh 2\n");
     assert_eq!(w.a.home_mode(".zshrc"), 0o640, "the entry's mode is used");
@@ -121,19 +106,35 @@ fn a_merge_commit_names_the_remote_branch() {
     w.a.add(&w.a_ctx, ".a", b"a\n", 0o600, pass());
     sync_confirming(&w.a_ctx);
     w.b.add(&w.b_ctx, ".b", b"b\n", 0o600, pass());
-    let plan = sync_confirming(&w.b_ctx);
+    // The commit that adds `~/.b` and the merge.
+    let plan = sync_counting(&w.b, &w.b_ctx, &w.remote, commits(2, 1), pass_and_confirm());
     assert_eq!(plan.receive, [home_path(".a")]);
-    assert_eq!(
-        plan.divergence,
-        Some(Divergence {
-            ahead: 1,
-            behind: 1
-        })
-    );
     assert_eq!(w.b.last_subject(), "Merge origin/main");
     assert_eq!(w.b.read_home(".a").unwrap(), b"a\n");
-    sync_confirming(&w.a_ctx);
+    sync_counting(&w.a, &w.a_ctx, &w.remote, commits(0, 2), pass_and_confirm());
     assert_eq!(w.a.read_home(".b").unwrap(), b"b\n");
+}
+
+#[test]
+fn a_file_sent_while_the_remote_moved_counts_its_commit_and_the_merge() {
+    let w = World::new();
+    w.a.add(&w.a_ctx, ".a", b"a\n", 0o600, pass());
+    sync_confirming(&w.a_ctx);
+    w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
+    // The commit that sends `~/.zshrc` and the merge.
+    let plan = sync_counting(&w.b, &w.b_ctx, &w.remote, commits(2, 1), pass_and_confirm());
+    assert_eq!(plan.send, [home_path(".zshrc")]);
+    assert_eq!(w.b.last_subject(), "Merge origin/main");
+}
+
+#[test]
+fn a_file_sent_after_a_commit_not_pushed_counts_both() {
+    let w = World::new();
+    w.b.add(&w.b_ctx, ".b", b"b\n", 0o600, pass());
+    w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
+    // The commit that adds `~/.b` and the one that sends `~/.zshrc`.
+    sync_counting(&w.b, &w.b_ctx, &w.remote, commits(2, 0), pass_and_confirm());
+    assert_eq!(w.b.last_subject(), "Update ~/.zshrc");
 }
 
 #[test]
@@ -205,10 +206,7 @@ fn an_existing_file_with_the_same_content_only_records_its_hash() {
     b.write_home(".zshrc", b"z\n", 0o600);
 
     let in_step = SyncPlan {
-        divergence: Some(Divergence {
-            ahead: 0,
-            behind: 0,
-        }),
+        divergence: Some(commits(0, 0)),
         ..SyncPlan::default()
     };
     assert_eq!(sync_plan(&b_ctx, [pass()]), in_step);
@@ -218,6 +216,21 @@ fn an_existing_file_with_the_same_content_only_records_its_hash() {
     assert_eq!(state.recorded[&id].hash, ContentHash::of(b"z\n"));
     assert_eq!(state.base_commit, b.git().head().unwrap());
     assert_eq!(try_sync(&b_ctx, []).unwrap(), SyncOutcome::UpToDate);
+}
+
+#[test]
+fn a_remote_branch_without_commits_plans_no_commit_counts_and_is_pushed() {
+    let w = World::new();
+    w.remote.run_git(&["update-ref", "-d", "refs/heads/main"]);
+    w.b.run_git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    assert_eq!(w.b.git().upstream_head().unwrap(), None);
+
+    let plan = sync_plan(&w.b_ctx, pass_and_confirm());
+    assert_eq!(plan.divergence, None);
+    assert_eq!(
+        w.remote.branch_tip("main"),
+        w.b.git().head().unwrap().unwrap()
+    );
 }
 
 #[test]

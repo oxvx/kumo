@@ -142,15 +142,16 @@ pub struct SyncPlan {
     pub forget: Vec<HomePath>,
     /// The conflicting entries, in the order they were asked about.
     pub resolved: Vec<Resolved>,
-    /// Commits on each side of the data repository and the remote branch. `None` when the remote
-    /// branch has no commits.
+    /// The commits the sync pushes to the remote branch (`ahead`), counting the commit of the sent
+    /// files and the merge commit, and the commits it takes from the remote branch (`behind`).
+    /// `None` when the remote branch has no commits.
     pub divergence: Option<Divergence>,
 }
 
 impl SyncPlan {
     /// Whether the user is asked before the sync goes ahead: when the plan sends, receives, forgets
-    /// or resolves an entry, when the commits of the two sides differ, or when the remote branch
-    /// has no commits.
+    /// or resolves an entry, when it pushes or pulls a commit, or when the remote branch has no
+    /// commits.
     fn needs_confirmation(&self) -> bool {
         !(self.send.is_empty()
             && self.receive.is_empty()

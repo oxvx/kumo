@@ -6,8 +6,8 @@ use kumo::git::CommitId;
 use kumo::sync::{Choice, ConflictKind, Resolved, SyncOutcome};
 
 use crate::support::{
-    Answer, Machine, World, assert_no_merge, expect_unchanged, home_path, new_pass, pass,
-    pass_and_confirm, resolving, started, sync_confirming, sync_plan, try_sync,
+    Answer, Machine, World, assert_no_merge, commits, expect_unchanged, home_path, new_pass, pass,
+    pass_and_confirm, resolving, started, sync_confirming, sync_counting, sync_plan, try_sync,
 };
 
 const BACKUP: &str = ".zshrc.kumo-mine";
@@ -53,7 +53,13 @@ fn agree(w: &World, bytes: &[u8]) {
 #[test]
 fn keeping_the_remote_saves_this_machines_file_aside() {
     let w = both_edited();
-    let plan = sync_plan(&w.b_ctx, resolving(".zshrc", Choice::Theirs));
+    let plan = sync_counting(
+        &w.b,
+        &w.b_ctx,
+        &w.remote,
+        commits(0, 1),
+        resolving(".zshrc", Choice::Theirs),
+    );
     assert_eq!(
         plan.resolved,
         [kept(
@@ -74,7 +80,9 @@ fn keeping_the_remote_saves_this_machines_file_aside() {
 #[test]
 fn keeping_this_machines_file_sends_it_through_a_merge() {
     let w = both_edited();
-    let plan = sync_plan(&w.b_ctx, resolving(".zshrc", Choice::Mine));
+    // The commit that sends `~/.zshrc` and the merge.
+    let answers = resolving(".zshrc", Choice::Mine);
+    let plan = sync_counting(&w.b, &w.b_ctx, &w.remote, commits(2, 1), answers);
     assert_eq!(plan.send, [home_path(".zshrc")]);
     assert_eq!(
         plan.resolved,
@@ -209,7 +217,8 @@ fn entries_committed_differently_keep_the_chosen_version() {
             Answer::Inspect(inspect, Some(choice)),
             Answer::Confirm(true),
         ];
-        let plan = sync_plan(&w.b_ctx, answers);
+        // The commit of b and the merge.
+        let plan = sync_counting(&w.b, &w.b_ctx, &w.remote, commits(2, 1), answers);
         assert_eq!(
             plan.resolved[0].backup, None,
             "the replaced file is committed"
@@ -234,7 +243,8 @@ fn a_home_file_edited_after_its_commit_is_kept_or_copied() {
             Answer::Inspect(inspect, Some(choice)),
             Answer::Confirm(true),
         ];
-        let plan = sync_plan(&w.b_ctx, answers);
+        let sent = u32::from(choice == Choice::Mine);
+        let plan = sync_counting(&w.b, &w.b_ctx, &w.remote, commits(2 + sent, 1), answers);
         sync_confirming(&w.a_ctx);
         match choice {
             Choice::Theirs => {
@@ -419,7 +429,7 @@ fn an_entry_changed_here_and_removed_there() {
             Answer::Inspect(inspect, Some(choice)),
             Answer::Confirm(true),
         ];
-        let plan = sync_plan(&w.b_ctx, answers);
+        let plan = sync_counting(&w.b, &w.b_ctx, &w.remote, commits(2, 1), answers);
         assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from b\n");
         assert_no_merge(&w.b);
         let removed = choice == Choice::Theirs;
@@ -454,7 +464,9 @@ fn a_different_file_on_the_first_sync_is_asked_about() {
         let b_ctx = b.first_run(&remote);
         b.write_home(".zshrc", b"from b\n", 0o600);
 
-        let plan = sync_plan(&b_ctx, resolving(".zshrc", choice));
+        let sent = u32::from(choice == Choice::Mine);
+        let answers = resolving(".zshrc", choice);
+        let plan = sync_counting(&b, &b_ctx, &remote, commits(sent, 0), answers);
         assert_eq!(plan.resolved[0].kind, ConflictKind::Home);
         match choice {
             Choice::Mine => {
@@ -538,7 +550,8 @@ fn remove_on_remote(w: &World) {
 fn an_entry_removed_on_the_remote_is_forgotten_and_its_file_kept() {
     let w = World::new();
     remove_on_remote(&w);
-    let plan = sync_plan(&w.b_ctx, [Answer::Confirm(true)]);
+    let answers = [Answer::Confirm(true)];
+    let plan = sync_counting(&w.b, &w.b_ctx, &w.remote, commits(0, 1), answers);
     assert_eq!(plan.forget, [home_path(".zshrc")]);
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"zsh 1\n");
     let state = w.b.state();
