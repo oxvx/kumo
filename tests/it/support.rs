@@ -41,6 +41,9 @@ pub enum Answer {
     Choose(&'static str, Option<Choice>),
     /// Passes the conflict to the closure, then answers.
     Inspect(Box<dyn FnOnce(&Conflict)>, Option<Choice>),
+    /// Runs the closure while the passphrase is asked for the first time, then answers with
+    /// [`PASSPHRASE`].
+    PassAfter(Box<dyn FnOnce()>),
 }
 
 /// Answers questions from a script. Panics on a question that is not the next one in the script,
@@ -72,6 +75,11 @@ impl Prompts for ScriptedPrompts {
             } => {
                 assert_eq!(retry, expected, "retry flag of the passphrase question");
                 reply.map(SecretString::from)
+            }
+            Answer::PassAfter(during) => {
+                assert!(!retry, "retry flag of the passphrase question");
+                during();
+                Some(SecretString::from(PASSPHRASE))
             }
             _ => panic!("asked for the passphrase"),
         }
@@ -342,6 +350,61 @@ pub fn expect_unchanged<'a>(m: &'a Machine, remote: &'a Remote) -> impl Fn() + '
         assert_eq!(remote.branch_tip("main"), tip);
         m.assert_clean();
         assert_no_merge(m);
+    }
+}
+
+/// Runs git in the data repository of a machine as the user would in a terminal, from a closure
+/// that outlives the borrow of the machine.
+#[derive(Clone)]
+pub struct UserGit {
+    repo: PathBuf,
+    env: Vec<(OsString, OsString)>,
+}
+
+/// What [`UserGit::snapshot`] records.
+#[derive(PartialEq, Eq, Debug)]
+pub struct RepoSnapshot {
+    status: String,
+    index: String,
+    head: String,
+    main: String,
+    readme: Option<Vec<u8>>,
+    operation_files: Vec<(&'static str, Option<Vec<u8>>)>,
+}
+
+impl UserGit {
+    pub fn of(m: &Machine) -> Self {
+        Self {
+            repo: m.repo(),
+            env: m.env.git_env.clone(),
+        }
+    }
+
+    /// Runs git and returns whether it succeeded.
+    pub fn run(&self, args: &[&str]) -> bool {
+        git_output(&self.repo, &self.env, args).status.success()
+    }
+
+    fn text(&self, args: &[&str]) -> String {
+        String::from_utf8(run_git(&self.repo, &self.env, args)).unwrap()
+    }
+
+    /// The status, the index with its conflict stages, `HEAD`, `main`, `README`, and the files git
+    /// keeps in `.git` while an operation is stopped halfway.
+    pub fn snapshot(&self) -> RepoSnapshot {
+        let git_dir = self.repo.join(".git");
+        let operation_files = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "rebase-merge/head-name"]
+            .into_iter()
+            .map(|name| (name, std::fs::read(git_dir.join(name)).ok()))
+            .collect();
+        RepoSnapshot {
+            status: self.text(&["status", "--porcelain=v1", "--untracked-files=all"]),
+            index: self.text(&["ls-files", "-s"]),
+            head: self.text(&["rev-parse", "HEAD"]),
+            main: self.text(&["rev-parse", "refs/heads/main"]),
+            readme: std::fs::read(self.repo.join("README")).ok(),
+            operation_files,
+        }
     }
 }
 

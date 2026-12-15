@@ -1,13 +1,17 @@
+use std::cell::RefCell;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::rc::Rc;
 
 use kumo::Error;
 use kumo::crypto::ContentHash;
+use kumo::data::entry::Encryption;
+use kumo::ops::convert::convert;
 use kumo::state::Recorded;
-use kumo::sync::SyncOutcome;
+use kumo::sync::{Session, SyncOutcome};
 
 use crate::support::{
-    Answer, World, assert_no_merge, expect_unchanged, home_path, pass, pass_and_confirm,
-    push_change, sync_confirming, try_sync,
+    Answer, Machine, RepoSnapshot, ScriptedPrompts, UserGit, World, add, assert_no_merge,
+    expect_unchanged, home_path, pass, pass_and_confirm, push_change, sync_confirming, try_sync,
 };
 
 #[test]
@@ -310,6 +314,289 @@ fn a_merge_without_kumos_marker_is_left_to_the_user() {
         assert_eq!(w.b.run_git(&["rev-parse", "MERGE_HEAD"]), merge_head);
         assert!(!w.b_ctx.paths().merge_marker.exists());
     }
+}
+
+/// Commits a README on `main` of `m`, then branch `side` that changes it; with `conflict`, `main`
+/// changes it too after `side` branches off. `main` stays checked out.
+fn user_branch(m: &Machine, conflict: bool) {
+    m.write("README", b"base\n");
+    m.run_git(&["add", "README"]);
+    m.run_git(&["commit", "--quiet", "-m", "Readme"]);
+    m.run_git(&["checkout", "--quiet", "-b", "side"]);
+    m.write("README", b"side\n");
+    m.run_git(&["commit", "--quiet", "-am", "Side"]);
+    m.run_git(&["checkout", "--quiet", "main"]);
+    if conflict {
+        m.write("README", b"main\n");
+        m.run_git(&["commit", "--quiet", "-am", "Main"]);
+    }
+}
+
+/// A closure that runs `args` with `user`, which must succeed exactly when `succeeds`, and records
+/// in `left` what git left.
+fn user_runs(
+    user: &UserGit,
+    args: &'static [&'static str],
+    succeeds: bool,
+    left: &Rc<RefCell<Option<RepoSnapshot>>>,
+) -> Box<dyn FnOnce()> {
+    let (user, left) = (user.clone(), Rc::clone(left));
+    Box::new(move || {
+        assert_eq!(user.run(args), succeeds, "git {args:?}");
+        *left.borrow_mut() = Some(user.snapshot());
+    })
+}
+
+/// While B confirms a sync that sends `~/.zshrc` (`sends`) or only receives it, B's user runs
+/// `args` on the README branches [`user_branch`] makes. The sync fails with
+/// [`Error::OperationInProgress`] of `operation` and leaves the data repository as the user left
+/// it, and the home file, the state and the remote as they were. After the user runs `abort`, the
+/// sync goes ahead.
+fn operation_started_while_confirming(
+    sends: bool,
+    conflict: bool,
+    args: &'static [&'static str],
+    succeeds: bool,
+    operation: &'static str,
+    abort: &[&str],
+) {
+    let w = World::new();
+    if sends {
+        w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
+    } else {
+        w.a.write_home(".zshrc", b"zsh 2\n", 0o600);
+        sync_confirming(&w.a_ctx);
+    }
+    user_branch(&w.b, conflict);
+    w.b.mark_last_sync();
+    let state = w.b.state();
+    let tip = w.remote.branch_tip("main");
+    let home = w.b.read_home(".zshrc");
+    let user = UserGit::of(&w.b);
+    let left = Rc::new(RefCell::new(None));
+    let during = Answer::ConfirmAfter(user_runs(&user, args, succeeds, &left), true);
+
+    let result = try_sync(&w.b_ctx, [pass(), during]);
+    assert!(
+        matches!(result, Err(Error::OperationInProgress(op)) if op == operation),
+        "{result:?}"
+    );
+    assert_eq!(Some(user.snapshot()), left.take());
+    assert_eq!(w.b.read_home(".zshrc"), home);
+    assert_eq!(w.b.state(), state);
+    assert_eq!(w.remote.branch_tip("main"), tip);
+    assert!(!w.b_ctx.paths().merge_marker.exists());
+
+    assert!(user.run(abort));
+    let plan = sync_confirming(&w.b_ctx);
+    let expected = home_path(".zshrc");
+    assert_eq!(if sends { plan.send } else { plan.receive }, [expected]);
+    assert_eq!(
+        w.remote.branch_tip("main"),
+        w.b.git().head().unwrap().unwrap()
+    );
+}
+
+const MERGE_SIDE: &[&str] = &["merge", "--quiet", "--no-commit", "--no-ff", "side"];
+const MERGE_ABORT: &[&str] = &["merge", "--abort"];
+
+#[test]
+fn a_merge_started_while_confirming_a_send_is_left_to_the_user() {
+    operation_started_while_confirming(true, false, MERGE_SIDE, true, "merge", MERGE_ABORT);
+}
+
+#[test]
+fn a_conflicted_merge_started_while_confirming_a_send_is_left_to_the_user() {
+    operation_started_while_confirming(true, true, MERGE_SIDE, false, "merge", MERGE_ABORT);
+}
+
+#[test]
+fn a_merge_started_while_confirming_a_receive_is_left_to_the_user() {
+    operation_started_while_confirming(false, false, MERGE_SIDE, true, "merge", MERGE_ABORT);
+}
+
+#[test]
+fn a_conflicted_merge_started_while_confirming_a_receive_is_left_to_the_user() {
+    operation_started_while_confirming(false, true, MERGE_SIDE, false, "merge", MERGE_ABORT);
+}
+
+#[test]
+fn a_cherry_pick_started_while_confirming_is_left_to_the_user() {
+    operation_started_while_confirming(
+        true,
+        true,
+        &["cherry-pick", "side"],
+        false,
+        "cherry-pick",
+        &["cherry-pick", "--abort"],
+    );
+}
+
+#[test]
+fn a_rebase_started_while_confirming_is_left_to_the_user() {
+    operation_started_while_confirming(
+        false,
+        true,
+        &["rebase", "--quiet", "side"],
+        false,
+        "rebase",
+        &["rebase", "--abort"],
+    );
+}
+
+#[test]
+fn a_commit_made_while_confirming_stops_the_sync() {
+    let w = World::new();
+    w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
+    w.b.mark_last_sync();
+    let state = w.b.state();
+    let tip = w.remote.branch_tip("main");
+    let user = UserGit::of(&w.b);
+    let left = Rc::new(RefCell::new(None));
+    let during = Answer::ConfirmAfter(user_runs(&user, USER_COMMIT, true, &left), true);
+
+    assert!(matches!(
+        try_sync(&w.b_ctx, [pass(), during]),
+        Err(Error::HeadMoved)
+    ));
+    assert_eq!(Some(user.snapshot()), left.take());
+    assert_eq!(w.b.last_subject(), "User");
+    assert_eq!(w.b.state(), state);
+    assert_eq!(w.remote.branch_tip("main"), tip);
+
+    let plan = sync_confirming(&w.b_ctx);
+    assert_eq!(plan.send, [home_path(".zshrc")]);
+}
+
+#[test]
+fn a_sync_cancelled_after_the_user_started_a_merge_leaves_it_alone() {
+    let w = World::new();
+    w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
+    user_branch(&w.b, true);
+    w.b.write("store/junk", b"x");
+    let state = w.b.state();
+    let user = UserGit::of(&w.b);
+    let left = Rc::new(RefCell::new(None));
+    let during = Answer::ConfirmAfter(user_runs(&user, MERGE_SIDE, false, &left), false);
+
+    assert_eq!(
+        try_sync(&w.b_ctx, [pass(), during]).unwrap(),
+        SyncOutcome::Cancelled
+    );
+    assert_eq!(Some(user.snapshot()), left.take());
+    assert_eq!(w.b.state(), state);
+    assert!(w.b.repo().join("store/junk").exists());
+}
+
+const USER_COMMIT: &[&str] = &["commit", "--quiet", "--allow-empty", "-m", "User"];
+
+/// [`add`] of `~/<rel>` with a new session and `answers`.
+fn add_with(w: &World, rel: &str, answers: impl IntoIterator<Item = Answer>) -> kumo::Result<()> {
+    add(
+        &w.b_ctx,
+        &mut Session::default(),
+        &mut ScriptedPrompts::new(answers),
+        &home_path(rel),
+    )
+    .map(drop)
+}
+
+/// [`convert`] of B's `~/.zshrc` to no encryption with a new session and `answers`.
+fn convert_zshrc(w: &World, answers: impl IntoIterator<Item = Answer>) -> kumo::Result<()> {
+    convert(
+        &w.b_ctx,
+        &mut Session::default(),
+        &mut ScriptedPrompts::new(answers),
+        w.zshrc,
+        &Encryption::None,
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_commit_made_while_adding_a_file_stops_it() {
+    let w = World::new();
+    w.b.write_home(".b", b"b\n", 0o600);
+    let state = w.b.state();
+    let user = UserGit::of(&w.b);
+    let left = Rc::new(RefCell::new(None));
+    let during = Answer::PassAfter(user_runs(&user, USER_COMMIT, true, &left));
+
+    let result = add_with(&w, ".b", [during]);
+    assert!(matches!(result, Err(Error::HeadMoved)), "{result:?}");
+    assert_eq!(Some(user.snapshot()), left.take());
+    assert_eq!(w.b.state(), state);
+    assert_eq!(w.b.last_subject(), "User");
+}
+
+#[test]
+fn a_commit_made_while_converting_stops_it() {
+    let w = World::new();
+    let state = w.b.state();
+    let user = UserGit::of(&w.b);
+    let left = Rc::new(RefCell::new(None));
+    let during = Answer::PassAfter(user_runs(&user, USER_COMMIT, true, &left));
+
+    let result = convert_zshrc(&w, [during]);
+    assert!(matches!(result, Err(Error::HeadMoved)), "{result:?}");
+    assert_eq!(Some(user.snapshot()), left.take());
+    assert_eq!(w.b.state(), state);
+    assert_eq!(w.b.last_subject(), "User");
+}
+
+#[test]
+fn cancelling_the_passphrase_of_an_add_or_a_conversion_cleans_nothing() {
+    let w = World::new();
+    w.b.write_home(".b", b"b\n", 0o600);
+    w.b.write("store/junk", b"x");
+    let cancel = || Answer::Passphrase {
+        retry: false,
+        reply: None,
+    };
+    let status = w.b.status();
+    assert!(add_with(&w, ".b", [cancel()]).is_ok());
+    assert_eq!(w.b.status(), status);
+    assert!(convert_zshrc(&w, [cancel()]).is_ok());
+    assert_eq!(w.b.status(), status);
+}
+
+#[test]
+fn a_merge_started_while_adding_a_file_is_left_to_the_user() {
+    let w = World::new();
+    user_branch(&w.b, true);
+    w.b.write_home(".b", b"b\n", 0o600);
+    let state = w.b.state();
+    let user = UserGit::of(&w.b);
+    let left = Rc::new(RefCell::new(None));
+    let during = Answer::PassAfter(user_runs(&user, MERGE_SIDE, false, &left));
+
+    let result = add_with(&w, ".b", [during]);
+    assert!(
+        matches!(result, Err(Error::OperationInProgress("merge"))),
+        "{result:?}"
+    );
+    assert_eq!(Some(user.snapshot()), left.take());
+    assert_eq!(w.b.state(), state);
+    assert!(!w.b_ctx.paths().merge_marker.exists());
+}
+
+#[test]
+fn a_merge_started_while_converting_is_left_to_the_user() {
+    let w = World::new();
+    user_branch(&w.b, false);
+    let state = w.b.state();
+    let user = UserGit::of(&w.b);
+    let left = Rc::new(RefCell::new(None));
+    let during = Answer::PassAfter(user_runs(&user, MERGE_SIDE, true, &left));
+
+    let result = convert_zshrc(&w, [during]);
+    assert!(
+        matches!(result, Err(Error::OperationInProgress("merge"))),
+        "{result:?}"
+    );
+    assert_eq!(Some(user.snapshot()), left.take());
+    assert_eq!(w.b.state(), state);
+    assert!(!w.b_ctx.paths().merge_marker.exists());
 }
 
 #[test]

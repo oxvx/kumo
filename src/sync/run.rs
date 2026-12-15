@@ -12,7 +12,9 @@ use crate::fs::home::{HomeFile, HomePath, backup_path, check_backup_target, chec
 use crate::git::{CommitId, Git, MergeOutcome};
 use crate::state::State;
 use crate::sync::apply::{self, HashRecord, HomeActions, HomeWrite};
-use crate::sync::commit::{RepoWrite, commit_message, encode_store, merge_subject, update_subject};
+use crate::sync::commit::{
+    RepoWrite, StartingHead, commit_message, encode_store, merge_subject, update_subject,
+};
 use crate::sync::detect::{self, Decision, EntryTree};
 use crate::sync::merge::MergeSession;
 use crate::sync::{
@@ -30,16 +32,19 @@ use crate::{Error, Result};
 /// when the commits differ, or when the remote branch has no commits. When every home file is
 /// applied without error, [`State::base_commit`] moves to `HEAD`. A home file to send that its
 /// entry's encryption cannot encode is refused as soon as the send is decided, before any later
-/// question.
+/// question. Until the last question is answered, only undoing a merge an earlier run left
+/// unfinished and fetching change the data repository; then [`StartingHead::clean`] refuses a git
+/// operation started meanwhile and, with [`Error::HeadMoved`], a `HEAD` moved meanwhile, before
+/// anything else changes.
 pub fn run_sync(
     ctx: &Ctx,
     session: &mut Session,
     prompts: &mut dyn Prompts,
 ) -> Result<SyncOutcome> {
-    let repo_write = RepoWrite::begin(ctx)?;
+    let start = StartingHead::read(ctx)?;
     let git = ctx.git();
     git.fetch()?;
-    let sides = Sides::read(git)?;
+    let sides = Sides::read(git, start.commit().ok_or(Error::NotADataRepo)?)?;
 
     let home = &ctx.env().home;
     let data_repo = &ctx.paths().data_repo;
@@ -50,6 +55,7 @@ pub fn run_sync(
     let mut at_upstream = Part::read(git, conflicting(&sides.upstream_tree), home, data_repo)?;
     let mut state = State::load(&ctx.paths().state)?;
     if is_up_to_date(&sides, &state, &predicted) {
+        start.clean(ctx)?;
         save_last_sync(ctx, &mut state)?;
         return Ok(SyncOutcome::UpToDate);
     }
@@ -98,9 +104,10 @@ pub fn run_sync(
     }
 
     if let Some(keys) = keys.filter(|_| !actions.to_send.is_empty()) {
+        let repo_write = RepoWrite::begin(ctx, &start)?;
         commit_sends(repo_write, keys, &actions.to_send, &mut state)?;
     } else {
-        drop(repo_write);
+        start.clean(ctx)?;
     }
     if !merge_upstream(ctx, git, &sides, &actions.choices)? {
         return Ok(SyncOutcome::NonEntryConflict);
@@ -199,16 +206,16 @@ struct Sides {
 }
 
 impl Sides {
-    fn read(git: &Git) -> Result<Self> {
-        let head = git.head()?.ok_or(Error::NotADataRepo)?;
+    /// Reads the sides of `head`, the commit of `HEAD` when the sync started.
+    fn read(git: &Git, head: &CommitId) -> Result<Self> {
         let upstream = git.upstream_head()?;
-        let head_key = sealed_key_at(git, &head)?;
-        let head_tree = detect::entry_tree(git, &head)?;
+        let head_key = sealed_key_at(git, head)?;
+        let head_tree = detect::entry_tree(git, head)?;
         let (sealed_key, merge_base_tree, upstream_tree) = match &upstream {
             Some(upstream) => {
                 let upstream_key = sealed_key_at(git, upstream)?;
                 let merge_base = git
-                    .merge_base(&head, upstream)?
+                    .merge_base(head, upstream)?
                     .ok_or(Error::UnrelatedHistories)?;
                 let merge_base_key = sealed_key_at(git, &merge_base)?;
                 (
@@ -225,7 +232,7 @@ impl Sides {
             return Err(Error::InvalidManifest(NO_SEALED_KEY));
         }
         Ok(Self {
-            head_at_start: head,
+            head_at_start: head.clone(),
             upstream,
             sealed_key,
             merge_base_tree,

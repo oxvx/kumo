@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::config::MachineName;
 use crate::data::entry::{Entry, EntryId};
-use crate::git::CommitId;
+use crate::git::{CommitId, Git};
 use crate::state::State;
 use crate::sync::Ctx;
 use crate::sync::detect;
@@ -44,8 +44,16 @@ pub fn status(ctx: &Ctx) -> Result<RepoStatus> {
 /// The entries committed at `HEAD`; none before the first commit.
 pub fn tracked_entries(ctx: &Ctx) -> Result<BTreeMap<EntryId, Entry>> {
     let git = ctx.git();
-    match git.head()? {
-        Some(head) => detect::read_entries(git, &detect::entry_tree(git, &head)?),
+    tracked_entries_at(git, git.head()?.as_ref())
+}
+
+/// The entries committed at `commit`; none when `commit` is `None`.
+pub(crate) fn tracked_entries_at(
+    git: &Git,
+    commit: Option<&CommitId>,
+) -> Result<BTreeMap<EntryId, Entry>> {
+    match commit {
+        Some(commit) => detect::read_entries(git, &detect::entry_tree(git, commit)?),
         None => Ok(BTreeMap::new()),
     }
 }
@@ -64,7 +72,16 @@ pub struct TrackedEntry {
 /// `HEAD`. [`Error::NotTracked`] before the first commit and when `HEAD` has no entry `id`.
 pub fn tracked_entry(ctx: &Ctx, id: EntryId) -> Result<TrackedEntry> {
     let git = ctx.git();
-    let head = git.head()?.ok_or(Error::NotTracked)?;
+    tracked_entry_at(git, git.head()?.as_ref(), id)
+}
+
+/// [`tracked_entry`] at `head` instead of `HEAD`; [`Error::NotTracked`] when `head` is `None`.
+pub(crate) fn tracked_entry_at(
+    git: &Git,
+    head: Option<&CommitId>,
+    id: EntryId,
+) -> Result<TrackedEntry> {
+    let head = head.ok_or(Error::NotTracked)?.clone();
     let tree = detect::entry_tree(git, &head)?;
     let blobs = tree.get(&id).ok_or(Error::NotTracked)?;
     let [entry_bytes, stored]: [Vec<u8>; 2] = git

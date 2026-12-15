@@ -175,6 +175,9 @@ pub enum Error {
     #[error("a git {0} is in progress in the data repository; finish or abort it first")]
     OperationInProgress(&'static str),
 
+    #[error("the data repository's branch or commit changed during this operation; try again")]
+    HeadMoved,
+
     #[error(
         "this Mac and the remote changed the sealed key differently; remove the entries added \
          on one Mac, or change the passphrase on one Mac only"

@@ -8,9 +8,10 @@ use crate::fs::home::HomePath;
 use crate::git::CommitId;
 use crate::ops::files::Scan;
 use crate::state::State;
-use crate::sync::commit::{RepoWrite, convert_subject, encode_store};
+use crate::sync::commit::{RepoWrite, StartingHead, convert_subject, encode_store};
 use crate::sync::{
     Ctx, NO_SEALED_KEY, Prompts, Session, TrackedEntry, sealed_key_at, tracked_entry,
+    tracked_entry_at,
 };
 use crate::{Error, Result};
 
@@ -61,7 +62,9 @@ pub fn inspect(
 /// Re-encodes entry `id`'s store at `HEAD` with `to`, in one local commit. Never reads the home
 /// file, and keeps the hash recorded for the entry.
 /// [`Error::NotTracked`] when `HEAD` has no entry `id`, and [`Error::NothingToCommit`] when its
-/// encryption is already `to`; both before any question. `None` when the user cancels.
+/// encryption is already `to`; both before any question. After the passphrase question,
+/// [`RepoWrite::begin`] refuses a git operation started meanwhile and, with [`Error::HeadMoved`],
+/// a `HEAD` moved meanwhile, before the data repository changes. `None` when the user cancels.
 pub fn convert(
     ctx: &Ctx,
     session: &mut Session,
@@ -69,12 +72,12 @@ pub fn convert(
     id: EntryId,
     to: &Encryption,
 ) -> Result<Option<Converted>> {
-    let mut repo_write = RepoWrite::begin(ctx)?;
+    let start = StartingHead::read(ctx)?;
     let TrackedEntry {
         head,
         entry: old,
         stored,
-    } = tracked_entry(ctx, id)?;
+    } = tracked_entry_at(ctx.git(), start.commit(), id)?;
     if old.encryption == *to {
         return Err(Error::NothingToCommit);
     }
@@ -89,6 +92,7 @@ pub fn convert(
     };
     let new_stored = encode_store(id, &new, keys, &content)?;
 
+    let mut repo_write = RepoWrite::begin(ctx, &start)?;
     repo_write.write_entry_file(id, &new)?;
     repo_write.write_store_file(id, &new_stored)?;
     repo_write.commit(&convert_subject(&new.path, to), &mut state)?;

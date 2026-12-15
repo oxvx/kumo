@@ -281,6 +281,74 @@ fn a_repository_rerere_setting_does_not_resolve_conflicts() {
     assert!(!p.a.repo().join(".git/rr-cache").exists());
 }
 
+/// Commits a file on a new branch `side` of A and checks A's branch out again; returns the commit.
+fn side_branch(p: &Pair) -> CommitId {
+    p.a.run_git(&["checkout", "--quiet", "-b", "side"]);
+    let side = commit_file(&p.a, &p.a_git, "side", b"side\n", "Side");
+    p.a.run_git(&["checkout", "--quiet", "-"]);
+    side
+}
+
+#[test]
+fn merges_refuse_an_operation_in_progress() {
+    let remote = Remote::new();
+    let (p, mine, theirs) = diverged(&remote, b"theirs\n", b"a\n");
+    let side = side_branch(&p);
+    p.a.run_git(&["merge", "--quiet", "--no-commit", "--no-ff", "side"]);
+    assert!(matches!(
+        p.a_git.merge(&theirs, "Merge"),
+        Err(Error::OperationInProgress("merge"))
+    ));
+    assert!(matches!(
+        p.a_git.merge_no_commit(&theirs),
+        Err(Error::OperationInProgress("merge"))
+    ));
+    assert_eq!(p.a_git.merge_head().unwrap(), Some(side));
+    assert_eq!(p.a_git.head().unwrap(), Some(mine));
+}
+
+/// Git on A's data repository whose `git` first starts merging `side` the way the user would,
+/// whenever kumo runs a merge, then runs kumo's command.
+fn racing_git(p: &Pair) -> Git {
+    let real = run_git(p.a.home(), &p.a.env.git_env, &["--exec-path"]);
+    let real = format!("{}/git", String::from_utf8(real).unwrap().trim_end());
+    let dir = p.a.home().join("racing-bin");
+    std::fs::create_dir(&dir).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *\" no-renames \"*) \
+         '{real}' -C '{repo}' merge --quiet --no-commit --no-ff side >/dev/null 2>&1 ;; esac\n\
+         exec '{real}' \"$@\"\n",
+        repo = p.a.repo().display(),
+    );
+    let wrapper = dir.join("git");
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let mut env = p.a.env.git_env.clone();
+    env.push(("PATH".into(), path.into()));
+    Git::new(&p.a.repo(), &env)
+}
+
+#[test]
+fn a_merge_started_by_the_user_just_before_kumos_is_not_taken_for_kumos() {
+    let remote = Remote::new();
+    let (p, _, theirs) = diverged(&remote, b"theirs\n", b"a\n");
+    let side = side_branch(&p);
+    let git = racing_git(&p);
+    assert!(matches!(
+        git.merge(&theirs, "Merge"),
+        Err(Error::OperationInProgress("merge"))
+    ));
+    assert_eq!(p.a_git.merge_head().unwrap(), Some(side.clone()));
+
+    p.a_git.merge_abort().unwrap();
+    assert!(matches!(
+        git.merge_no_commit(&theirs),
+        Err(Error::OperationInProgress("merge"))
+    ));
+    assert_eq!(p.a_git.merge_head().unwrap(), Some(side));
+}
+
 #[test]
 fn a_merge_that_cannot_start_leaves_no_merge() {
     let remote = Remote::new();

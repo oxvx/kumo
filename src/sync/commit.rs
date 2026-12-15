@@ -9,7 +9,7 @@ use crate::data::manifest::Manifest;
 use crate::data::{KUMO_PATHS, MANIFEST_FILE, entry_file, store_file};
 use crate::fs::atomic;
 use crate::fs::home::HomePath;
-use crate::git::CommitId;
+use crate::git::{CommitId, Git};
 use crate::state::State;
 use crate::sync::{Ctx, merge};
 use crate::{Error, Result};
@@ -75,34 +75,77 @@ pub(crate) fn encode_store(
     Ok(stored)
 }
 
+/// The branch and commit of `HEAD` when an operation read the data repository, before it asked
+/// anything. Apart from undoing a merge an earlier run left unfinished, reading it changes nothing
+/// in the work tree or the index.
+#[derive(Clone, Debug)]
+pub struct StartingHead {
+    branch: String,
+    commit: Option<CommitId>,
+}
+
+impl StartingHead {
+    /// Undoes a merge an earlier run left unfinished, refuses any other git operation in progress
+    /// and a detached `HEAD`, then reads `HEAD`.
+    pub fn read(ctx: &Ctx) -> Result<Self> {
+        let git = ctx.git();
+        merge::recover(git, &ctx.paths().merge_marker)?;
+        Ok(Self {
+            branch: git.branch()?,
+            commit: git.head()?,
+        })
+    }
+
+    /// `None` on a branch with no commits yet.
+    pub fn commit(&self) -> Option<&CommitId> {
+        self.commit.as_ref()
+    }
+
+    /// Refuses a git operation in progress, a detached `HEAD`, and, with [`Error::HeadMoved`], a
+    /// `HEAD` that is no longer this branch and commit.
+    fn check(&self, git: &Git) -> Result<()> {
+        git.refuse_operation_in_progress()?;
+        if git.branch()? != self.branch || git.head()? != self.commit {
+            return Err(Error::HeadMoved);
+        }
+        Ok(())
+    }
+
+    /// Refuses a git operation in progress, a detached `HEAD` and a `HEAD` that moved from this
+    /// one, then unstages everything and makes kumo's paths match `HEAD`. Untracked and ignored
+    /// files under them, and temporary files of atomic writes at the top of the work tree, are
+    /// deleted. Call it only after the last question of the operation.
+    pub fn clean(&self, ctx: &Ctx) -> Result<()> {
+        let git = ctx.git();
+        self.check(git)?;
+        git.restore_to_head(&KUMO_PATHS, &[TEMP_FILE_PATHSPEC])
+    }
+}
+
 /// Files being written to the data repository for one commit.
 ///
-/// Dropping it before the git commit is made cleans up as [`RepoWrite::begin`] does after its
-/// checks; when that cleanup fails, the next [`RepoWrite::begin`] repeats it.
+/// Dropping it before the git commit is made cleans up as [`StartingHead::clean`] does, only when
+/// its checks pass; a cleanup not done is done by the next [`StartingHead::clean`].
 #[derive(Debug)]
 #[must_use = "dropping a RepoWrite discards what it wrote"]
 pub struct RepoWrite<'a> {
     ctx: &'a Ctx,
-    parent: Option<CommitId>,
+    start: StartingHead,
     written: Vec<String>,
+    removed: Vec<EntryId>,
     committed: bool,
 }
 
 impl<'a> RepoWrite<'a> {
-    /// Undoes a merge an earlier run left unfinished, refuses any other git operation in progress
-    /// and a detached `HEAD`, then unstages everything and makes kumo's paths match `HEAD`.
-    /// Untracked and ignored files under them, and temporary files of atomic writes at the top of
-    /// the work tree, are deleted.
-    pub fn begin(ctx: &'a Ctx) -> Result<Self> {
-        let git = ctx.git();
-        merge::recover(git, &ctx.paths().merge_marker)?;
-        git.branch()?;
-        git.restore_to_head(&KUMO_PATHS, &[TEMP_FILE_PATHSPEC])?;
-        let parent = git.head()?;
+    /// [`StartingHead::clean`] with `start`, then an empty write. Call it only after the last
+    /// question of the operation.
+    pub fn begin(ctx: &'a Ctx, start: &StartingHead) -> Result<Self> {
+        start.clean(ctx)?;
         Ok(Self {
             ctx,
-            parent,
+            start: start.clone(),
             written: Vec::new(),
+            removed: Vec::new(),
             committed: false,
         })
     }
@@ -119,11 +162,10 @@ impl<'a> RepoWrite<'a> {
         self.write(MANIFEST_FILE.to_owned(), manifest.to_toml()?.as_bytes())
     }
 
-    /// Removes the entry file and the store file of `id` from the index and the work tree.
-    pub fn remove_entry(&mut self, id: EntryId) -> Result<()> {
-        self.ctx
-            .git()
-            .remove_paths(&[&entry_file(id), &store_file(id)])
+    /// Removes the entry file and the store file of `id` from the index and the work tree when
+    /// [`RepoWrite::commit`] runs, after its checks.
+    pub fn remove_entry(&mut self, id: EntryId) {
+        self.removed.push(id);
     }
 
     /// Writes `repo_path`, relative to the work tree.
@@ -134,18 +176,24 @@ impl<'a> RepoWrite<'a> {
         Ok(())
     }
 
-    /// Commits the written files with `subject`, then saves `state` with its base moved to the
-    /// new commit when the base was the commit this one is made on. When saving `state` fails,
-    /// the commit stays. [`Error::NothingToCommit`] when the written files match `HEAD`.
+    /// Checks again what [`StartingHead::clean`] checks, then removes the entries given to
+    /// [`RepoWrite::remove_entry`], commits them and the written files with `subject` and saves
+    /// `state` with its base moved to the new commit when the base was the commit this one is made
+    /// on. When saving `state` fails, the commit stays. [`Error::NothingToCommit`] when nothing
+    /// differs from `HEAD`.
     pub fn commit(mut self, subject: &str, state: &mut State) -> Result<CommitId> {
         let paths: Vec<&str> = self.written.iter().map(String::as_str).collect();
         let git = self.ctx.git();
+        self.start.check(git)?;
+        for id in &self.removed {
+            git.remove_paths(&[&entry_file(*id), &store_file(*id)])?;
+        }
         git.stage(&paths)?;
         let commit = git
             .commit(&commit_message(subject, self.ctx.machine_name()))?
             .ok_or(Error::NothingToCommit)?;
         self.committed = true;
-        state.advance_base(self.parent.as_ref(), commit.clone());
+        state.advance_base(self.start.commit(), commit.clone());
         state.save(&self.ctx.paths().state)?;
         Ok(commit)
     }
@@ -153,11 +201,9 @@ impl<'a> RepoWrite<'a> {
 
 impl Drop for RepoWrite<'_> {
     fn drop(&mut self) {
-        if !self.committed {
-            let _ = self
-                .ctx
-                .git()
-                .restore_to_head(&KUMO_PATHS, &[TEMP_FILE_PATHSPEC]);
+        let git = self.ctx.git();
+        if !self.committed && self.start.check(git).is_ok() {
+            let _ = git.restore_to_head(&KUMO_PATHS, &[TEMP_FILE_PATHSPEC]);
         }
     }
 }

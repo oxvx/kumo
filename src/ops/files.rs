@@ -3,19 +3,22 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
+use crate::crypto::sealed::SealedKey;
 use crate::crypto::{ContentHash, KeyId, StoreKeys};
 use crate::data::entry::{Encryption, Entry, EntryId};
 use crate::data::manifest::Manifest;
 use crate::data::syntax::dotenv::Assigned;
 use crate::data::syntax::{Syntax, Unreadable};
-use crate::data::{MANIFEST_FILE, codec, entry_file, store_file};
+use crate::data::{codec, entry_file, store_file};
 use crate::fs;
 use crate::fs::home::{FileId, HomeFile, HomePath, file_id_of, read_home_file};
 use crate::git::Git;
 use crate::state::State;
-use crate::sync::commit::{RepoWrite, encode_store, files_subject};
+use crate::sync::commit::{RepoWrite, StartingHead, encode_store, files_subject};
 use crate::sync::safety::{self, SecretWarning};
-use crate::sync::{Ctx, Prompts, Session, new_sealed_key, sealed_key_at, tracked_entries};
+use crate::sync::{
+    Ctx, Prompts, Session, new_sealed_key, sealed_key_at, tracked_entries, tracked_entries_at,
+};
 use crate::{Error, Result};
 
 /// What a file is for, in the order the list shows the groups.
@@ -298,7 +301,10 @@ fn file_state(
 /// checked against the entries that stay, against each other and against their encryption before
 /// any question. The passphrase is asked only when a file is added. The first data key is created
 /// only when the remote has none: [`Error::RemoteHasDataKey`] otherwise. A new data key is kept in
-/// `session` only once the commit and the state are saved. `None` when the user cancels.
+/// `session` only once the commit and the state are saved. Until the last question is answered,
+/// only undoing a merge an earlier run left unfinished and fetching change the data repository;
+/// then [`RepoWrite::begin`] refuses a git operation started meanwhile and, with
+/// [`Error::HeadMoved`], a `HEAD` moved meanwhile. `None` when the user cancels.
 pub fn apply(
     ctx: &Ctx,
     session: &mut Session,
@@ -308,10 +314,10 @@ pub fn apply(
     if changes.untrack.is_empty() && changes.add.is_empty() {
         return Err(Error::NothingToCommit);
     }
-    let mut repo_write = RepoWrite::begin(ctx)?;
+    let start = StartingHead::read(ctx)?;
     let data_repo = &ctx.paths().data_repo;
     let home = &ctx.env().home;
-    let entries = tracked_entries(ctx)?;
+    let entries = tracked_entries_at(ctx.git(), start.commit())?;
     let untracked = untracked_paths(&entries, &changes.untrack)?;
     let staying: Vec<&Entry> = entries
         .iter()
@@ -320,18 +326,27 @@ pub fn apply(
         .collect();
     let files = read_new_files(home, data_repo, &staying, &changes.add)?;
     let mut state = State::load(&ctx.paths().state)?;
-    let new = new_entries(data_repo, changes, &files)?;
+    let new = new_entries(data_repo, &entries, changes, &files)?;
     for NewEntry { entry, file, .. } in &new {
         codec::check_encodable(entry, &file.bytes)?;
     }
-    let Some(Encoded { stores, new_keys }) =
-        encode_new(ctx, &mut repo_write, session, prompts, &new)?
+    let Some(Encoded {
+        stores,
+        new_key,
+        new_keys,
+    }) = encode_new(ctx, &start, session, prompts, &new)?
     else {
         return Ok(None);
     };
 
+    let mut repo_write = RepoWrite::begin(ctx, &start)?;
+    if let Some(sealed_key) = new_key {
+        repo_write.write_manifest(&Manifest {
+            sealed_key: Some(sealed_key),
+        })?;
+    }
     for id in &changes.untrack {
-        repo_write.remove_entry(*id)?;
+        repo_write.remove_entry(*id);
         state.recorded.remove(id);
     }
     for (NewEntry { id, entry, file }, stored) in new.iter().zip(&stores) {
@@ -422,21 +437,23 @@ struct NewEntry<'f> {
     file: &'f HomeFile,
 }
 
-/// The stores of the entries to add, in their order, and the key id and store keys of the data key
-/// created for them; `None` when no data key was created.
+/// The stores of the entries to add, in their order, and the sealed key, key id and store keys of
+/// the data key created for them; `None` when no data key was created.
 struct Encoded {
     stores: Vec<Vec<u8>>,
+    new_key: Option<SealedKey>,
     new_keys: Option<(KeyId, StoreKeys)>,
 }
 
 /// The entries of `changes.add`, whose home files are `files`, each with a new id that is not one
-/// of `changes.untrack`.
+/// of `entries` or `changes.untrack`.
 fn new_entries<'f>(
     data_repo: &Path,
+    entries: &BTreeMap<EntryId, Entry>,
     changes: &Changes,
     files: &'f [HomeFile],
 ) -> Result<Vec<NewEntry<'f>>> {
-    let mut taken: BTreeSet<EntryId> = changes.untrack.iter().copied().collect();
+    let mut taken: BTreeSet<EntryId> = entries.keys().chain(&changes.untrack).copied().collect();
     let mut new = Vec::with_capacity(files.len());
     for (new_file, file) in changes.add.iter().zip(files) {
         let id = unused_id(data_repo, &taken)?;
@@ -451,13 +468,13 @@ fn new_entries<'f>(
     Ok(new)
 }
 
-/// The stores of `new`, encoded with the data key sealed in `kumo.toml` and unlocked with
-/// `session`, or, when there is none, with a new data key whose sealed key `repo_write` writes to
-/// `kumo.toml`. [`Error::RemoteHasDataKey`] when the upstream already has one. Asks nothing when
-/// `new` is empty. `None` when the user cancels.
+/// The stores of `new`, encoded with the data key sealed in the `kumo.toml` of `start` and
+/// unlocked with `session`, or, when there is none, with a new data key whose sealed key is
+/// returned for `kumo.toml`. [`Error::RemoteHasDataKey`] when the upstream already has one. Asks
+/// nothing when `new` is empty. `None` when the user cancels.
 fn encode_new(
     ctx: &Ctx,
-    repo_write: &mut RepoWrite<'_>,
+    start: &StartingHead,
     session: &mut Session,
     prompts: &mut dyn Prompts,
     new: &[NewEntry<'_>],
@@ -465,16 +482,21 @@ fn encode_new(
     if new.is_empty() {
         return Ok(Some(Encoded {
             stores: Vec::new(),
+            new_key: None,
             new_keys: None,
         }));
     }
-    let manifest = Manifest::load(&ctx.paths().data_repo.join(MANIFEST_FILE))?;
-    if let Some(sealed_key) = &manifest.sealed_key {
+    let sealed_key = match start.commit() {
+        Some(head) => sealed_key_at(ctx.git(), head)?,
+        None => None,
+    };
+    if let Some(sealed_key) = &sealed_key {
         let Some(keys) = session.unlock(sealed_key, prompts)? else {
             return Ok(None);
         };
         return Ok(Some(Encoded {
             stores: encode_all(new, keys)?,
+            new_key: None,
             new_keys: None,
         }));
     }
@@ -486,11 +508,9 @@ fn encode_new(
     };
     let stores = encode_all(new, &keys)?;
     let key_id = sealed_key.key_id();
-    repo_write.write_manifest(&Manifest {
-        sealed_key: Some(sealed_key),
-    })?;
     Ok(Some(Encoded {
         stores,
+        new_key: Some(sealed_key),
         new_keys: Some((key_id, keys)),
     }))
 }

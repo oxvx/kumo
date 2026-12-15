@@ -15,6 +15,7 @@ use secrecy::ExposeSecret;
 
 pub use run::run_sync;
 pub use status::{RepoStatus, TrackedEntry, status, tracked_entries, tracked_entry};
+pub(crate) use status::{tracked_entries_at, tracked_entry_at};
 
 use crate::config::{Config, MachineName};
 use crate::crypto::kdf::KdfParams;

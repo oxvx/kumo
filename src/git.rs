@@ -343,9 +343,11 @@ impl Git {
     }
 
     /// Merges `commit` into the current branch, committing with `message` unless it fast-forwards.
-    /// Renames are not detected. No merge may be in progress. A merge that cannot be committed for
-    /// lack of a committer identity is aborted.
+    /// Renames are not detected. [`Error::OperationInProgress`] when an operation is already in
+    /// progress, or when afterwards a merge of another commit is; nothing is run in the first case.
+    /// A merge of `commit` that cannot be committed for lack of a committer identity is aborted.
     pub fn merge(&self, commit: &CommitId, message: &str) -> Result<MergeOutcome> {
+        self.refuse_operation_in_progress()?;
         let args = [
             "merge",
             "--quiet",
@@ -366,7 +368,11 @@ impl Git {
         if out.status.success() {
             return Ok(MergeOutcome::Merged);
         }
-        let in_progress = self.merge_head()?.is_some();
+        let in_progress = match self.merge_head()? {
+            Some(merging) if merging == *commit => true,
+            Some(_) => return Err(Error::OperationInProgress("merge")),
+            None => false,
+        };
         if !self.has_identity()? {
             if in_progress {
                 self.merge_abort()?;
@@ -381,10 +387,13 @@ impl Git {
     }
 
     /// Starts merging `commit` into the current branch without committing, even when it could
-    /// fast-forward. Renames are not detected. No merge may be in progress. [`MergeOutcome::Merged`]
-    /// when every path merged; the merge is left in progress either way.
-    /// [`Error::GitIdentityMissing`] when git has no committer identity; no merge starts then.
+    /// fast-forward. Renames are not detected. [`MergeOutcome::Merged`] when every path merged;
+    /// the merge is left in progress either way. [`Error::OperationInProgress`] when an operation
+    /// is already in progress, or when afterwards a merge of another commit is; nothing is run in
+    /// the first case. [`Error::GitIdentityMissing`] when git has no committer identity; no merge
+    /// starts then.
     pub fn merge_no_commit(&self, commit: &CommitId) -> Result<MergeOutcome> {
+        self.refuse_operation_in_progress()?;
         let args = [
             "merge",
             "--quiet",
@@ -400,14 +409,18 @@ impl Git {
             commit.as_str(),
         ];
         let out = self.output(&args)?;
-        if self.merge_head()?.is_none() {
-            return Err(if out.status.success() {
-                Error::GitOutput { command: "merge" }
-            } else if !self.has_identity()? {
-                Error::GitIdentityMissing
-            } else {
-                failure("merge", &out)
-            });
+        match self.merge_head()? {
+            Some(merging) if merging == *commit => {}
+            Some(_) => return Err(Error::OperationInProgress("merge")),
+            None => {
+                return Err(if out.status.success() {
+                    Error::GitOutput { command: "merge" }
+                } else if !self.has_identity()? {
+                    Error::GitIdentityMissing
+                } else {
+                    failure("merge", &out)
+                });
+            }
         }
         Ok(if out.status.success() {
             MergeOutcome::Merged
@@ -459,6 +472,14 @@ impl Git {
             }
         }
         Ok(None)
+    }
+
+    /// [`Error::OperationInProgress`] when [`Git::operation_in_progress`] finds one.
+    pub fn refuse_operation_in_progress(&self) -> Result<()> {
+        match self.operation_in_progress()? {
+            Some(operation) => Err(Error::OperationInProgress(operation)),
+            None => Ok(()),
+        }
     }
 
     /// The best common ancestor of `a` and `b`. `None` when they share no history.
