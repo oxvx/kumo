@@ -859,7 +859,7 @@ fn a_paste_is_ignored_by_the_path_field_while_a_job_runs() {
     let mut app = listing(file_rows());
     app.update(ch('G'));
     app.update(key(KeyCode::Enter));
-    app.task = Some(Task::ReadFiles { typed: None });
+    app.task = Some(Task::ReadFiles(Reread::AfterFailure { esc_pressed: false }));
     assert!(app.update(paste(".a")).is_none());
     assert_eq!(files_list(&app).path_field().unwrap().text(), "~/");
     assert_eq!(app.take_notes(), []);
@@ -904,6 +904,103 @@ fn a_failed_apply_reads_the_list_again_and_keeps_the_marks() {
     assert_eq!(app.running_label(), Some("Reading your files…"));
     app.update(done(Outcome::Files(file_rows())));
     assert!(files_list(&app).items()[0].untracking());
+}
+
+/// An app listing the files again after an apply of the first file failed, with no notes left.
+fn rereading_after_a_failed_apply() -> App {
+    let mut app = listing(file_rows());
+    app.update(ch(' '));
+    app.update(key(KeyCode::Enter));
+    app.update(ch('y'));
+    app.update(done(Outcome::Failed(Error::NotTracked)));
+    app.take_notes();
+    assert_eq!(app.running_label(), Some("Reading your files…"));
+    app
+}
+
+#[test]
+fn esc_while_listing_again_after_a_failure_goes_to_the_menu_once_listed() {
+    let mut app = rereading_after_a_failed_apply();
+    assert!(app.update(key(KeyCode::Esc)).is_none());
+    assert!(matches!(app.screen(), Screen::Files(_)));
+    assert!(app.update(done(Outcome::Files(file_rows()))).is_none());
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
+    assert_eq!(app.take_notes(), []);
+
+    let mut app = rereading_after_a_failed_apply();
+    app.update(key(KeyCode::Esc));
+    app.update(key(KeyCode::Esc));
+    app.update(done(Outcome::Failed(Error::NotADataRepo)));
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
+    assert!(matches!(app.take_notes()[..], [Note::Failed(_), ..]));
+}
+
+#[test]
+fn esc_while_listing_again_after_a_failed_read_or_change_goes_to_the_menu_once_listed() {
+    let mut app = testing::listing_tracked_env(Encryption::File);
+    choose_to_convert(&mut app, [ch('j'), ch('j')]);
+    app.update(done(Outcome::Failed(Error::WrongPassphrase)));
+    let mut changing = converting();
+    changing.update(done(Outcome::Failed(Error::NothingToCommit)));
+    for mut app in [app, changing] {
+        assert_eq!(app.running_label(), Some("Reading your files…"));
+        app.take_notes();
+        assert!(app.update(key(KeyCode::Esc)).is_none());
+        assert!(app.update(done(Outcome::Files(Vec::new()))).is_none());
+        assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
+        assert_eq!(app.take_notes(), []);
+    }
+}
+
+#[test]
+fn esc_then_ctrl_c_while_listing_again_after_a_failure_quits_from_the_menu() {
+    let mut app = rereading_after_a_failed_apply();
+    assert!(app.update(key(KeyCode::Esc)).is_none());
+    assert!(app.update(ctrl('c')).is_none());
+    assert!(matches!(
+        app.update(done(Outcome::Files(file_rows()))),
+        Some(Effect::Quit)
+    ));
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
+    assert_eq!(
+        app.take_notes(),
+        [Note::Hint(
+            "kumo quits when this step ends. Press Ctrl-C again to quit now."
+        )]
+    );
+}
+
+#[test]
+fn other_keys_while_listing_again_after_a_failure_are_dropped() {
+    let mut app = rereading_after_a_failed_apply();
+    for event in [
+        ch('j'),
+        ch('G'),
+        ch(' '),
+        ch('y'),
+        ch('e'),
+        key(KeyCode::Enter),
+    ] {
+        assert!(app.update(event).is_none());
+    }
+    assert!(app.update(done(Outcome::Files(file_rows()))).is_none());
+    let list = files_list(&app);
+    assert_eq!(list.cursor(), 0);
+    assert!(list.items()[0].untracking());
+    assert!(list.panel().is_none());
+    assert_eq!(app.running_label(), None);
+
+    app.update(key(KeyCode::Esc));
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
+}
+
+#[test]
+fn esc_while_a_typed_path_is_looked_up_is_dropped() {
+    let mut app = listing(file_rows());
+    type_path(&mut app, ".a");
+    app.update(key(KeyCode::Esc));
+    app.update(done(Outcome::Files(file_rows())));
+    assert!(matches!(app.screen(), Screen::Files(_)));
 }
 
 #[test]

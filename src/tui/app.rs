@@ -90,11 +90,8 @@ enum Task {
     Sync,
     /// Lists the files for the Files list, opened from the menu.
     OpenFiles,
-    /// Lists the files again while the Files list is on the screen; `typed` is a path typed in, to
-    /// point the cursor at.
-    ReadFiles {
-        typed: Option<HomePath>,
-    },
+    /// Lists the files again while the Files list is on the screen.
+    ReadFiles(Reread),
     /// Applies the marked files of the list, which comes back when the user cancels or the apply
     /// fails.
     ApplyFiles(Box<FileList>),
@@ -115,6 +112,17 @@ enum Task {
     },
 }
 
+/// Why the files are listed again under the Files list.
+#[derive(Debug)]
+enum Reread {
+    /// A path was typed in; the cursor is pointed at it once the files are listed.
+    Typed(HomePath),
+    /// Applying the marked files, reading a file to change its encryption, or changing it failed.
+    /// `esc_pressed` is set when Esc is pressed while the files are listed; that Esc is applied
+    /// to the list once the listing ends.
+    AfterFailure { esc_pressed: bool },
+}
+
 impl Task {
     fn label(&self) -> &'static str {
         match self {
@@ -123,7 +131,7 @@ impl Task {
             Self::NameMachine | Self::Rename(_) => "Saving the machine name…",
             Self::SetTheme { .. } => "Saving the theme…",
             Self::Sync => SYNCING,
-            Self::OpenFiles | Self::ReadFiles { .. } => "Reading your files…",
+            Self::OpenFiles | Self::ReadFiles(_) => "Reading your files…",
             Self::ApplyFiles(_) => "Applying the changes…",
             Self::Inspect { .. } => "Reading the file…",
             Self::Convert(_) => "Changing the encryption…",
@@ -267,7 +275,9 @@ pub(crate) enum Screen {
     FirstRun(FirstRunForm),
     NameMachine(TextInput),
     Menu(MenuItem),
-    /// The files to mark. Keys other than Ctrl-C are ignored while the files are read again.
+    /// The files to mark. Keys other than Ctrl-C are ignored while the files are read again,
+    /// except the Esc [`App::on_files_key`] keeps while the files are listed again after a failed
+    /// apply, read or change ([`Reread::AfterFailure`]).
     Files(Box<FileList>),
     /// Asks whether to apply the marked files.
     ConfirmFiles(Box<FileList>),
@@ -459,7 +469,7 @@ impl App {
         let task = self.task.take()?;
         let (screen, effect) = match task {
             Task::OpenFiles
-            | Task::ReadFiles { .. }
+            | Task::ReadFiles(_)
             | Task::ApplyFiles(_)
             | Task::Inspect { .. }
             | Task::Convert(_) => self.on_files_done(task, done.outcome),
@@ -555,7 +565,7 @@ impl App {
                 self.note_report(Report::from_error(&e));
                 (Screen::Menu(MenuItem::Files), None)
             }
-            (Task::ReadFiles { typed }, outcome) => {
+            (Task::ReadFiles(reread), outcome) => {
                 let Screen::Files(mut list) = self.take_screen() else {
                     unreachable!("the files are read again only under the Files list")
                 };
@@ -567,19 +577,24 @@ impl App {
                                  encrypted. Press e to choose values again."
                             )));
                         }
-                        if let Some(path) = typed {
-                            self.show_typed_path(&mut list, &path);
+                        if let Reread::Typed(path) = &reread {
+                            self.show_typed_path(&mut list, path);
                         }
                     }
                     Outcome::Failed(e) => {
-                        if let Some(path) = &typed {
+                        if let Reread::Typed(path) = &reread {
                             list.forget_typed_path(path);
                         }
                         self.note_report(Report::from_error(&e));
                     }
                     outcome => unreachable!("reading the files cannot end with {outcome:?}"),
                 }
-                (Screen::Files(list), None)
+                match reread {
+                    Reread::AfterFailure { esc_pressed: true } => {
+                        self.on_files_key(list, KeyEvent::from(KeyCode::Esc))
+                    }
+                    _ => (Screen::Files(list), None),
+                }
             }
             (
                 Task::ApplyFiles(list) | Task::Inspect { list, .. } | Task::Convert(list),
@@ -611,7 +626,10 @@ impl App {
                     return (Screen::Files(list), None);
                 }
                 let job = Job::ListFiles(list.typed_paths().to_vec());
-                let effect = self.run(Task::ReadFiles { typed: None }, job);
+                let effect = self.run(
+                    Task::ReadFiles(Reread::AfterFailure { esc_pressed: false }),
+                    job,
+                );
                 (Screen::Files(list), Some(effect))
             }
             (task, outcome) => unreachable!("{task:?} cannot end with {outcome:?}"),
@@ -718,8 +736,15 @@ impl App {
 
     /// Moves, marks and applies on the list, or edits the path field or uses the panel while one
     /// is open. A typed path already in the list gets the cursor; another one is looked up first.
-    /// Keys are ignored while a typed path is being looked up.
+    /// Keys are ignored while the files are listed again, except Esc while the files are listed
+    /// again after a failed apply, read or change ([`Reread::AfterFailure`]), which is applied once
+    /// the listing ends.
     fn on_files_key(&mut self, mut list: Box<FileList>, key: KeyEvent) -> (Screen, Option<Effect>) {
+        if let Some(Task::ReadFiles(Reread::AfterFailure { esc_pressed })) = &mut self.task
+            && key.code == KeyCode::Esc
+        {
+            *esc_pressed = true;
+        }
         if self.task.is_some() {
             return (Screen::Files(list), None);
         }
@@ -755,7 +780,7 @@ impl App {
                     } else {
                         list.add_typed_path(path.clone());
                         let job = Job::ListFiles(list.typed_paths().to_vec());
-                        let effect = self.run(Task::ReadFiles { typed: Some(path) }, job);
+                        let effect = self.run(Task::ReadFiles(Reread::Typed(path)), job);
                         return (Screen::Files(list), Some(effect));
                     }
                 }
