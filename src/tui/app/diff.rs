@@ -13,6 +13,10 @@ const CONTEXT_LINES: usize = 3;
 /// Unchanged, removed and added lines shown for one file; the rest are counted.
 const MAX_LINES: usize = 200;
 
+/// Lines shown of one run of consecutive removed or added lines; the rest of the run are counted
+/// where it is cut.
+const MAX_RUN_LINES: usize = 100;
+
 /// Characters kept of one line.
 const MAX_LINE_CHARS: usize = 400;
 
@@ -111,7 +115,10 @@ fn bytes(len: usize) -> String {
 /// How `mine`, this machine's version, differs from `theirs`, the other version of a conflict of
 /// `kind`; `None` is a version that removed the entry. The changed lines with [`CONTEXT_LINES`]
 /// around them when both versions are text or forgotten, after a line naming the sides; otherwise
-/// one line for each version. The sides are named by [`choice_label`].
+/// one line for each version. Each run of removed or added lines is cut at [`MAX_RUN_LINES`] with
+/// a remark counting the rest of the run, unless [`MAX_LINES`] lines are shown before the cut.
+/// Once [`MAX_LINES`] lines are shown, the lines not shown that no such remark counts are counted
+/// in a last remark. The sides are named by [`choice_label`].
 pub(crate) fn lines(
     kind: ConflictKind,
     mine: Option<&[u8]>,
@@ -146,7 +153,8 @@ pub(crate) fn lines(
         .flatten()
         .map(|op| diff.iter_changes(op).count())
         .sum();
-    let mut shown = 0;
+    // `shown` counts the lines shown, `counted` the lines a remark at a cut run counts.
+    let (mut shown, mut counted) = (0, 0);
     'groups: for (at, group) in groups.iter().enumerate() {
         if shown == MAX_LINES {
             break;
@@ -159,29 +167,54 @@ pub(crate) fn lines(
             });
         }
         for op in group {
-            for change in diff.iter_changes(op) {
-                if shown == MAX_LINES {
-                    break 'groups;
-                }
-                shown += 1;
-                let (kind, index) = match change.tag() {
-                    ChangeTag::Equal => (DiffKind::Context, change.new_index()),
-                    ChangeTag::Delete => (DiffKind::Removed, change.old_index()),
-                    ChangeTag::Insert => (DiffKind::Added, change.new_index()),
+            let changes: Vec<_> = diff.iter_changes(op).collect();
+            for run in changes.chunk_by(|a, b| a.tag() == b.tag()) {
+                let (kind, side) = match run[0].tag() {
+                    ChangeTag::Equal => (DiffKind::Context, None),
+                    ChangeTag::Delete => (DiffKind::Removed, Some(ours)),
+                    ChangeTag::Insert => (DiffKind::Added, Some(other)),
                 };
-                lines.push(DiffLine {
-                    kind,
-                    number: index.map(|index| index + 1),
-                    text: shown_line(change.value()),
-                });
-                if change.missing_newline() {
-                    lines.push(remark("\\ No newline at end of file"));
+                let kept = if side.is_some() {
+                    run.len().min(MAX_RUN_LINES)
+                } else {
+                    run.len()
+                };
+                for change in &run[..kept] {
+                    if shown == MAX_LINES {
+                        break 'groups;
+                    }
+                    shown += 1;
+                    let index = match kind {
+                        DiffKind::Removed => change.old_index(),
+                        _ => change.new_index(),
+                    };
+                    lines.push(DiffLine {
+                        kind,
+                        number: index.map(|index| index + 1),
+                        text: shown_line(change.value()),
+                    });
+                    if change.missing_newline() {
+                        lines.push(remark("\\ No newline at end of file"));
+                    }
+                }
+                if kept < run.len()
+                    && let Some(side) = side
+                {
+                    let left = run.len() - kept;
+                    counted += left;
+                    lines.push(remark(format!(
+                        "… {} from {side} not shown",
+                        count(left, "more line")
+                    )));
                 }
             }
         }
     }
-    if total > shown {
-        lines.push(remark(format!("… {} more lines not shown", total - shown)));
+    if total > shown + counted {
+        lines.push(remark(format!(
+            "… {} not shown",
+            count(total - shown - counted, "more line")
+        )));
     }
     lines
 }
@@ -288,28 +321,129 @@ mod tests {
         );
     }
 
+    fn remarks(lines: &[DiffLine]) -> Vec<&str> {
+        lines
+            .iter()
+            .filter(|line| line.kind == DiffKind::Remark)
+            .map(|line| line.text.as_str())
+            .collect()
+    }
+
+    fn count_of(lines: &[DiffLine], kind: DiffKind) -> usize {
+        lines.iter().filter(|line| line.kind == kind).count()
+    }
+
     #[test]
     fn long_diffs_count_the_lines_not_shown() {
         let mine = numbered("", 0..300);
         let lines = lines(ConflictKind::Repository, Some(mine.as_bytes()), None);
+        assert_eq!(count_of(&lines, DiffKind::Removed), MAX_RUN_LINES);
         assert_eq!(
-            lines.last().unwrap().text,
-            format!("… {} more lines not shown", 300 - MAX_LINES)
+            remarks(&lines)[1..],
+            ["… 200 more lines from this Mac not shown"]
         );
     }
 
     #[test]
-    fn a_group_after_the_limit_is_left_out_whole() {
-        let same = numbered("same", 0..10);
-        let mine = numbered("a", 0..MAX_LINES) + &same + "b\n";
-        let theirs = same + "c\n";
+    fn removed_lines_over_the_run_limit_leave_the_added_lines_shown() {
+        let mine = numbered("a", 0..300);
         let lines = lines(
             ConflictKind::Repository,
             Some(mine.as_bytes()),
+            Some(b"from the remote\n"),
+        );
+        let last = &lines[lines.len() - 2..];
+        assert_eq!(
+            rows(last),
+            [
+                (
+                    DiffKind::Remark,
+                    None,
+                    "… 200 more lines from this Mac not shown"
+                ),
+                (DiffKind::Added, Some(1), "from the remote"),
+            ]
+        );
+        assert_eq!(count_of(&lines, DiffKind::Removed), MAX_RUN_LINES);
+        assert_eq!(lines[MAX_RUN_LINES].text, "a99");
+    }
+
+    #[test]
+    fn each_side_over_the_run_limit_is_cut() {
+        let mine = numbered("a", 0..300);
+        let theirs = numbered("b", 0..150);
+        let lines = lines(
+            ConflictKind::Home,
+            Some(mine.as_bytes()),
             Some(theirs.as_bytes()),
         );
-        assert_ne!(lines[lines.len() - 2].kind, DiffKind::Gap);
-        assert!(lines.last().unwrap().text.ends_with("more lines not shown"));
+        assert_eq!(count_of(&lines, DiffKind::Removed), MAX_RUN_LINES);
+        assert_eq!(count_of(&lines, DiffKind::Added), MAX_RUN_LINES);
+        assert_eq!(
+            remarks(&lines)[1..],
+            [
+                "… 200 more lines from this Mac not shown",
+                "… 50 more lines from the synced version not shown",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_run_at_the_run_limit_is_shown_whole() {
+        let at_limit = numbered("a", 0..MAX_RUN_LINES);
+        let lines = lines(ConflictKind::Repository, Some(at_limit.as_bytes()), None);
+        assert_eq!(count_of(&lines, DiffKind::Removed), MAX_RUN_LINES);
+        assert_eq!(remarks(&lines).len(), 1);
+    }
+
+    #[test]
+    fn a_run_one_over_the_run_limit_is_cut_with_a_remark() {
+        let over = numbered("a", 0..=MAX_RUN_LINES);
+        let lines = lines(ConflictKind::Repository, None, Some(over.as_bytes()));
+        assert_eq!(count_of(&lines, DiffKind::Added), MAX_RUN_LINES);
+        assert_eq!(
+            remarks(&lines)[1..],
+            ["… 1 more line from the remote not shown"]
+        );
+    }
+
+    /// Two removed runs of 150 lines and one removed line, each 10 unchanged lines apart: groups
+    /// of 153, 156 and 4 lines.
+    fn three_groups() -> Vec<DiffLine> {
+        let (same, more) = (numbered("s", 0..10), numbered("t", 0..10));
+        let mine = numbered("a", 0..150) + &same + &numbered("b", 0..150) + &more + "c\n";
+        let theirs = same + &more;
+        lines(
+            ConflictKind::Repository,
+            Some(mine.as_bytes()),
+            Some(theirs.as_bytes()),
+        )
+    }
+
+    #[test]
+    fn a_group_after_the_limit_is_left_out_whole() {
+        let lines = three_groups();
+        assert_eq!(count_of(&lines, DiffKind::Gap), 1);
+        assert_eq!(
+            count_of(&lines, DiffKind::Removed) + count_of(&lines, DiffKind::Context),
+            MAX_LINES
+        );
+        assert!(!lines.iter().any(|line| line.text == "c"));
+    }
+
+    #[test]
+    fn the_last_remark_counts_the_lines_no_cut_counts() {
+        // 100 + 3 + 3 + 94 lines are shown and 50 counted at the first cut; the last remark
+        // counts the other 56 removed lines, the 3 unchanged lines after them and the 4 lines of
+        // the last group.
+        let lines = three_groups();
+        assert_eq!(
+            remarks(&lines)[1..],
+            [
+                "… 50 more lines from this Mac not shown",
+                "… 63 more lines not shown",
+            ]
+        );
     }
 
     #[test]
