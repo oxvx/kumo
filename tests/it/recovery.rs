@@ -10,8 +10,9 @@ use kumo::state::Recorded;
 use kumo::sync::{Session, SyncOutcome};
 
 use crate::support::{
-    Answer, Machine, RepoSnapshot, ScriptedPrompts, UserGit, World, add, assert_no_merge,
-    expect_unchanged, home_path, pass, pass_and_confirm, push_change, sync_confirming, try_sync,
+    Answer, Machine, RepoSnapshot, ScriptedPrompts, UserGit, World, add, assert_no_merge, commits,
+    expect_unchanged, home_path, pass, pass_and_confirm, push_change, sync_confirming,
+    sync_counting, try_sync,
 };
 
 #[test]
@@ -597,6 +598,37 @@ fn a_merge_started_while_converting_is_left_to_the_user() {
     assert_eq!(Some(user.snapshot()), left.take());
     assert_eq!(w.b.state(), state);
     assert!(!w.b_ctx.paths().merge_marker.exists());
+}
+
+#[test]
+fn a_conflict_outside_the_entries_merged_by_hand_is_pushed_by_the_next_sync() {
+    let w = World::new();
+    w.remote
+        .edit(|work| std::fs::write(work.join("README"), "theirs\n").unwrap());
+    w.b.write("README", b"mine\n");
+    w.b.run_git(&["add", "README"]);
+    w.b.run_git(&["commit", "--quiet", "-m", "Readme"]);
+    assert_eq!(
+        try_sync(&w.b_ctx, pass_and_confirm()).unwrap(),
+        SyncOutcome::NonEntryConflict
+    );
+
+    w.b.run_git(&["fetch", "--quiet", "origin"]);
+    assert!(!w.b.try_git(&["merge", "--quiet", "origin/main"]));
+    w.b.write("README", b"both\n");
+    w.b.run_git(&["add", "README"]);
+    w.b.run_git(&["commit", "--quiet", "--no-edit"]);
+    let plan = sync_counting(&w.b, &w.b_ctx, &w.remote, commits(2, 0), pass_and_confirm());
+    assert!(plan.send.is_empty() && plan.receive.is_empty());
+    assert_eq!(
+        w.remote.branch_tip("main"),
+        w.b.git().head().unwrap().unwrap()
+    );
+    assert_eq!(std::fs::read(w.b.repo().join("README")).unwrap(), b"both\n");
+    assert_no_merge(&w.b);
+    w.b.assert_clean();
+    assert_eq!(w.b.state().base_commit, w.b.git().head().unwrap());
+    assert_eq!(try_sync(&w.b_ctx, []).unwrap(), SyncOutcome::UpToDate);
 }
 
 #[test]

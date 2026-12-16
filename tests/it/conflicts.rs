@@ -3,11 +3,13 @@ use std::path::{Path, PathBuf};
 use kumo::Error;
 use kumo::crypto::ContentHash;
 use kumo::git::CommitId;
-use kumo::sync::{Choice, ConflictKind, Resolved, SyncOutcome};
+use kumo::ops::files::{Changes, apply};
+use kumo::sync::{Choice, ConflictKind, Resolved, Session, SyncOutcome, tracked_entries};
 
 use crate::support::{
-    Answer, Machine, World, assert_no_merge, commits, expect_unchanged, home_path, new_pass, pass,
-    pass_and_confirm, resolving, started, sync_confirming, sync_counting, sync_plan, try_sync,
+    Answer, Machine, ScriptedPrompts, World, assert_no_merge, commits, expect_unchanged, home_path,
+    new_pass, pass, pass_and_confirm, resolving, started, sync_confirming, sync_counting,
+    sync_plan, try_sync,
 };
 
 const BACKUP: &str = ".zshrc.kumo-mine";
@@ -577,6 +579,45 @@ fn the_same_path_added_on_two_machines_stops_with_guidance() {
     );
     assert!(err.to_string().contains("stop tracking"), "{err}");
     check();
+}
+
+#[test]
+fn the_same_path_added_on_two_machines_syncs_once_one_stops_tracking_it() {
+    let w = World::new();
+    let dup = w.a.add(&w.a_ctx, ".dup", b"a\n", 0o600, pass());
+    w.b.add(&w.b_ctx, ".dup", b"b\n", 0o600, pass());
+    sync_confirming(&w.b_ctx);
+    let err = try_sync(&w.a_ctx, []).unwrap_err();
+    assert!(matches!(err, Error::DuplicateEntry { .. }), "{err}");
+
+    let changes = Changes {
+        untrack: vec![dup],
+        add: Vec::new(),
+    };
+    let mut prompts = ScriptedPrompts::new([]);
+    apply(&w.a_ctx, &mut Session::default(), &mut prompts, &changes)
+        .unwrap()
+        .unwrap();
+    let answers = resolving(".dup", Choice::Theirs);
+    let plan = sync_counting(&w.a, &w.a_ctx, &w.remote, commits(3, 1), answers);
+    let [resolved] = &plan.resolved[..] else {
+        panic!("{:?}", plan.resolved);
+    };
+    assert_eq!(resolved.backup, Some(home_path(".dup.kumo-mine")));
+    assert_eq!(w.a.read_home(".dup").unwrap(), b"b\n");
+    assert_eq!(w.a.read_home(".dup.kumo-mine").unwrap(), b"a\n");
+    let entries = tracked_entries(&w.a_ctx).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(!entries.contains_key(&dup));
+    let (b_dup, _) = entries
+        .iter()
+        .find(|(id, _)| **id != w.zshrc)
+        .expect("the entry of B");
+    assert_eq!(w.a.recorded_hash(*b_dup), ContentHash::of(b"b\n"));
+    assert_no_merge(&w.a);
+    w.a.assert_clean();
+    assert_eq!(w.a.state().base_commit, w.a.git().head().unwrap());
+    assert_eq!(try_sync(&w.a_ctx, []).unwrap(), SyncOutcome::UpToDate);
 }
 
 #[test]
