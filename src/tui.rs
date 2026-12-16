@@ -33,6 +33,9 @@ use crate::tui::worker::FromWorker;
 /// How long to wait for a key before checking the worker's channel again.
 const KEY_WAIT: Duration = Duration::from_millis(50);
 
+/// How long a forced quit waits for the worker to end after stopping its network git command.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
 /// Everything the drawing thread waits for.
 pub(crate) enum Event {
     Key(KeyEvent),
@@ -96,7 +99,11 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
             Some(Effect::Run(job)) => worker.send(job),
             Some(Effect::Answer(answer)) => worker.answer(answer),
             Some(Effect::Quit) => break,
-            Some(Effect::ForceQuit) => return clear_live_area(&mut terminal),
+            Some(Effect::ForceQuit) => {
+                let cleared = clear_live_area(&mut terminal);
+                worker.stop(&events, STOP_WAIT);
+                return cleared;
+            }
             None => {}
         }
         terminal.draw(|frame| view::draw(frame, &app, env.now(), theme))?;

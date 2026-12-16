@@ -1,8 +1,9 @@
 //! The thread that runs the engine. It owns the [`Ctx`] and the [`Session`], takes one [`Job`] at a
 //! time and asks its questions through the drawing thread.
 
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crate::Error;
 use crate::config::{Appearance, MachineName};
@@ -12,6 +13,7 @@ use crate::data::entry::{Encryption, EntryId};
 use crate::env::Env;
 use crate::fs;
 use crate::fs::home::HomePath;
+use crate::git::Running;
 use crate::ops::convert::{self, Converted, Inspection};
 use crate::ops::files::{Applied, Changes, FileRow, apply, list_files};
 use crate::ops::init::{first_run, name_machine};
@@ -106,6 +108,7 @@ pub(crate) struct WorkerHandle {
     jobs: Sender<Job>,
     answers: Sender<Answer>,
     thread: JoinHandle<()>,
+    running: Running,
 }
 
 impl WorkerHandle {
@@ -124,6 +127,25 @@ impl WorkerHandle {
         drop(self.answers);
         let _ = self.thread.join();
     }
+
+    /// Stops the worker's network git command and lets it start no other, closes the channels,
+    /// then waits up to `limit` for the worker to end, discarding what it sends to `events`.
+    /// Local git commands are not stopped; the worker ends when its current job does.
+    pub(crate) fn stop(self, events: &Receiver<Event>, limit: Duration) {
+        self.running.stop();
+        drop(self.jobs);
+        drop(self.answers);
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match events.recv_timeout(left) {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => return,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let _ = self.thread.join();
+    }
 }
 
 /// Starts the worker. It sends its questions and results to `events`, and drops its senders when
@@ -131,9 +153,11 @@ impl WorkerHandle {
 pub(crate) fn spawn(env: Env, kdf: KdfParams, events: Sender<Event>) -> WorkerHandle {
     let (jobs, job_receiver) = mpsc::channel();
     let (answers, answer_receiver) = mpsc::channel();
+    let running = Running::default();
     let worker = Worker {
         env,
         kdf,
+        running: running.clone(),
         ctx: None,
         session: Session::default(),
         prompts: ChannelPrompts {
@@ -147,12 +171,15 @@ pub(crate) fn spawn(env: Env, kdf: KdfParams, events: Sender<Event>) -> WorkerHa
         jobs,
         answers,
         thread,
+        running,
     }
 }
 
 struct Worker {
     env: Env,
     kdf: KdfParams,
+    /// Stops the network git commands of the jobs.
+    running: Running,
     /// The open data repository, which holds its lock.
     ctx: Option<Ctx>,
     session: Session,
@@ -179,7 +206,14 @@ impl Worker {
                 url,
                 machine_name,
                 theme,
-            } => match first_run(&self.env, self.kdf, &url, machine_name, Some(theme)) {
+            } => match first_run(
+                &self.env,
+                self.kdf,
+                &url,
+                machine_name,
+                Some(theme),
+                &self.running,
+            ) {
                 Ok(ctx) => {
                     self.ctx = Some(ctx);
                     Outcome::Opened {
@@ -238,7 +272,7 @@ impl Worker {
             Ok(false) => return Outcome::NoDataRepo,
             Err(e) => return Outcome::Failed(e),
         }
-        match Ctx::open(&self.env, self.kdf) {
+        match Ctx::open(&self.env, self.kdf, &self.running) {
             Ok(ctx) => {
                 let merge_undone = ctx.merge_undone();
                 self.ctx = Some(ctx);
@@ -461,6 +495,24 @@ mod tests {
             Outcome::Failed(Error::Io { .. })
         ));
         worker.shut_down();
+    }
+
+    #[test]
+    fn stop_with_no_network_command_drains_and_joins_the_worker() {
+        let home = tempfile::tempdir().unwrap();
+        let (events_tx, events) = mpsc::channel();
+        let worker = spawn(test_env(home.path()), KdfParams::default(), events_tx);
+        let running = worker.running.clone();
+        worker.send(Job::Open);
+        let started = Instant::now();
+        worker.stop(&events, Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(matches!(
+            events.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+        let git = crate::git::Git::new(home.path(), &[]).with_running(&running);
+        assert!(matches!(git.fetch(), Err(Error::Quitting)));
     }
 
     #[test]

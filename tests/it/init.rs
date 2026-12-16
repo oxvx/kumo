@@ -1,7 +1,9 @@
 use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
 
 use kumo::Error;
 use kumo::config::{Appearance, Config};
+use kumo::git::Running;
 use kumo::ops::init::name_machine;
 use kumo::state::State;
 use kumo::sync::Ctx;
@@ -86,7 +88,7 @@ fn the_first_run_keeps_the_lock() {
     let a = Machine::new("Test A");
     let ctx = a.first_run(&remote);
     assert!(matches!(
-        Ctx::open(&a.env, test_kdf()),
+        Ctx::open(&a.env, test_kdf(), &Running::default()),
         Err(Error::Locked { .. })
     ));
     drop(ctx);
@@ -222,6 +224,7 @@ fn a_bad_url_leaves_nothing() {
         missing.to_str().unwrap(),
         "Test A".parse().unwrap(),
         None,
+        &Running::default(),
     ) else {
         panic!("the first run succeeded");
     };
@@ -239,10 +242,71 @@ fn a_bad_url_leaves_nothing() {
 }
 
 #[test]
+fn a_stopped_first_run_clones_nothing_and_leaves_nothing() {
+    let remote = Remote::new();
+    let m = Machine::new("Test A");
+    let running = Running::default();
+    running.stop();
+    let result = kumo::ops::init::first_run(
+        &m.env,
+        test_kdf(),
+        remote.url(),
+        "Test A".parse().unwrap(),
+        None,
+        &running,
+    );
+    assert!(matches!(result, Err(Error::Quitting)));
+    assert_nothing_left(&m);
+}
+
+#[test]
+fn a_clone_stopped_halfway_leaves_nothing() {
+    let m = Machine::new("Test A");
+    let marks = tempfile::tempdir().unwrap();
+    let pid_file = marks.path().join("ssh-pid");
+    // An ssh that never answers: the clone waits for it until it is stopped.
+    let ssh = format!(
+        "echo $$ > '{0}.tmp' && mv '{0}.tmp' '{0}'; sleep 30; exit 1; :",
+        pid_file.display()
+    );
+    let mut env = m.env.clone();
+    env.git_env.extend(
+        [
+            ("GIT_SSH_COMMAND", ssh.as_str()),
+            ("GIT_SSH_VARIANT", "simple"),
+        ]
+        .map(|(key, value)| (key.into(), value.into())),
+    );
+    let running = Running::default();
+    let result = std::thread::scope(|scope| {
+        let cloning = scope.spawn(|| {
+            kumo::ops::init::first_run(
+                &env,
+                test_kdf(),
+                "ssh://example.invalid/data.git",
+                "Test A".parse().unwrap(),
+                None,
+                &running,
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !pid_file.exists() {
+            assert!(Instant::now() < deadline, "the clone never reached ssh");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(m.leftover_init_dirs(), 1);
+        running.stop();
+        cloning.join().unwrap()
+    });
+    assert!(matches!(result, Err(Error::Quitting)), "{result:?}");
+    assert_nothing_left(&m);
+}
+
+#[test]
 fn open_never_creates_the_data_repository() {
     let m = Machine::new("Test A");
     assert!(matches!(
-        Ctx::open(&m.env, test_kdf()),
+        Ctx::open(&m.env, test_kdf(), &Running::default()),
         Err(Error::Io {
             action: "create directory",
             ..

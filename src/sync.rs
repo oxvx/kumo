@@ -28,7 +28,7 @@ use crate::data::manifest::Manifest;
 use crate::env::{Env, Paths};
 use crate::fs::home::HomePath;
 use crate::fs::lock::Lock;
-use crate::git::{CommitId, Divergence, Git};
+use crate::git::{CommitId, Divergence, Git, Running};
 use crate::{Error, Result};
 
 /// Times the passphrase is asked for before giving up.
@@ -198,9 +198,9 @@ impl Ctx {
     /// Locks the data repository in the home directory of `env`, undoes a merge an earlier run
     /// left unfinished and refuses any other git operation in progress there, reads this machine's
     /// name and parses the local `kumo.toml`, which must be in a format this build reads, in that
-    /// order. `kdf` is used only to create a new data key. [`Error::Locked`] while another run
-    /// holds the lock.
-    pub fn open(env: &Env, kdf: KdfParams) -> Result<Self> {
+    /// order. `kdf` is used only to create a new data key, and `running` stops the network git
+    /// commands. [`Error::Locked`] while another run holds the lock.
+    pub fn open(env: &Env, kdf: KdfParams, running: &Running) -> Result<Self> {
         let paths = env.paths();
         let lock = Lock::acquire(&paths.lock)?;
         let git = Git::new(&paths.data_repo, &env.git_env);
@@ -209,7 +209,7 @@ impl Ctx {
             .ok_or(Error::MachineNotSet)?
             .machine;
         Manifest::load(&paths.data_repo.join(MANIFEST_FILE))?;
-        let mut ctx = Self::new(env.clone(), kdf, machine_name, lock);
+        let mut ctx = Self::new(env.clone(), kdf, machine_name, lock, running);
         ctx.merge_undone = merge_undone;
         Ok(ctx)
     }
@@ -221,10 +221,16 @@ impl Ctx {
 
     /// `lock` must be held on the lock file that is, or is about to be renamed to, the lock of the
     /// data repository in the home directory of `env`.
-    pub(crate) fn new(env: Env, kdf: KdfParams, machine_name: MachineName, lock: Lock) -> Self {
+    pub(crate) fn new(
+        env: Env,
+        kdf: KdfParams,
+        machine_name: MachineName,
+        lock: Lock,
+        running: &Running,
+    ) -> Self {
         let paths = env.paths();
         Self {
-            git: Git::new(&paths.data_repo, &env.git_env),
+            git: Git::new(&paths.data_repo, &env.git_env).with_running(running),
             paths,
             env,
             machine_name,

@@ -137,6 +137,10 @@ pub enum Error {
     #[error("cannot run git; is it installed?")]
     GitSpawn(#[source] std::io::Error),
 
+    /// A network git command was not started, or was ended, because kumo is quitting.
+    #[error("kumo is quitting; git was stopped")]
+    Quitting,
+
     /// `stderr` has already been through `git::parse::sanitize_stderr`.
     #[error("git {command} failed ({}){}", exit_text(*code), detail_text(stderr))]
     Git {

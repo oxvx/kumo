@@ -5,15 +5,21 @@
 //! host key question fails instead of waiting, then applies `Env::git_env`. It also turns off
 //! commit signing, rerere, hooks, the filesystem monitor, `core.autocrlf` and the global attributes
 //! file, and checks symlinks out as plain files.
+//!
+//! The network commands (clone, fetch and push) run in their own process group with a watchdog,
+//! so that [`Running::stop`], or kumo exiting for any reason, ends them and every process they
+//! started.
 
 pub(crate) mod parse;
 
 use std::ffi::OsString;
 use std::fmt;
-use std::io::{ErrorKind, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::str::FromStr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -69,6 +75,13 @@ const FIXED_CONFIG: [&str; 14] = [
     "-c",
     "core.autocrlf=false",
 ];
+
+/// The watchdog of a network command: the leader of the command's process group. It ignores
+/// SIGTERM and the terminal's stop signals, then writes a line, after which the command may
+/// start. Once its standard input, a pipe from kumo, reaches end of file, it sends SIGTERM to the
+/// group, which lets git remove its lock files, then SIGCONT, so that a process the terminal
+/// stopped, as it stops a background group that reads from it, receives the SIGTERM.
+const WATCHDOG_SCRIPT: &str = "trap '' TERM TTIN TTOU; echo; read -r _; kill 0; kill -CONT 0";
 
 /// Largest blob [`Git::read_blobs`] reads, in bytes.
 pub const MAX_BLOB_BYTES: u64 = 16 * 1024 * 1024;
@@ -188,24 +201,141 @@ pub struct Divergence {
     pub behind: u32,
 }
 
+/// Stops the network commands that the [`Git`]s given it run, from any thread. Clones share one
+/// state.
+#[derive(Clone, Debug, Default)]
+pub struct Running(Arc<Mutex<Watched>>);
+
+#[derive(Debug, Default)]
+struct Watched {
+    stopped: bool,
+    next_id: u64,
+    /// kumo's end of the standard input of the watchdog of each network command running now.
+    pipes: Vec<(u64, ChildStdin)>,
+}
+
+impl Running {
+    /// Sends SIGTERM to the network commands running now and to every process they started; each
+    /// of them that does not succeed fails with [`Error::Quitting`], and so does each later network
+    /// command, without starting. Returns at once, without waiting for them to end.
+    pub fn stop(&self) {
+        let mut watched = self.lock();
+        watched.stopped = true;
+        watched.pipes.clear();
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.lock().stopped
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Watched> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts a watchdog, then `cmd` in the watchdog's process group.
+    fn start(&self, cmd: &mut Command) -> Result<(Child, Watchdog)> {
+        let mut watched = self.lock();
+        if watched.stopped {
+            return Err(Error::Quitting);
+        }
+        let mut process = Command::new("/bin/sh")
+            .args(["-c", WATCHDOG_SCRIPT])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(Error::GitSpawn)?;
+        let pipe = process.stdin.take().expect("stdin is piped");
+        let mut ready = process.stdout.take().expect("stdout is piped");
+        // The watchdog keeps the group until it reads end of file, which needs `pipe` closed.
+        let group = i32::try_from(process.id()).expect("process ids fit in an i32");
+        let child = ready
+            .read_exact(&mut [0])
+            .and_then(|()| cmd.process_group(group).spawn());
+        let child = match child {
+            Ok(child) => child,
+            Err(e) => {
+                let _ = process.kill();
+                let _ = process.wait();
+                return Err(Error::GitSpawn(e));
+            }
+        };
+        let id = watched.next_id;
+        watched.next_id += 1;
+        watched.pipes.push((id, pipe));
+        let watchdog = Watchdog {
+            running: self.clone(),
+            id,
+            process,
+        };
+        Ok((child, watchdog))
+    }
+
+    /// Removes the pipe of the watchdog `id`. `None` once [`Running::stop`] has closed it.
+    fn take_pipe(&self, id: u64) -> Option<ChildStdin> {
+        let mut watched = self.lock();
+        let index = watched.pipes.iter().position(|(each, _)| *each == id)?;
+        Some(watched.pipes.swap_remove(index).1)
+    }
+}
+
+/// The watchdog of one network command.
+struct Watchdog {
+    running: Running,
+    id: u64,
+    process: Child,
+}
+
+impl Watchdog {
+    /// Ends the watchdog once its command has ended. Unless [`Running::stop`] has already closed
+    /// its pipe, the watchdog is killed before the pipe closes, so processes the command left
+    /// running, such as a credential cache, are left alone.
+    fn finish(mut self) {
+        let pipe = self.running.take_pipe(self.id);
+        if pipe.is_some() {
+            let _ = self.process.kill();
+        }
+        let _ = self.process.wait();
+        drop(pipe);
+    }
+}
+
 /// A git working tree whose `.git` directory is directly inside it.
 #[derive(Clone, Debug)]
 pub struct Git {
     work_tree: PathBuf,
-    git_env: Vec<(OsString, OsString)>,
+    /// [`crate::env::Env::git_env`].
+    env: Vec<(OsString, OsString)>,
+    running: Running,
 }
 
 impl Git {
-    /// `git_env` is set on every command, as [`crate::env::Env::git_env`] describes.
+    /// `git_env` is set on every command, as [`crate::env::Env::git_env`] describes. Only kumo
+    /// exiting stops its network commands, unless [`Git::with_running`] gives it a [`Running`].
     pub fn new(work_tree: &Path, git_env: &[(OsString, OsString)]) -> Self {
         Self {
             work_tree: work_tree.to_path_buf(),
-            git_env: git_env.to_vec(),
+            env: git_env.to_vec(),
+            running: Running::default(),
         }
     }
 
-    /// Clones `url` into `dest`, naming the remote `origin`. `dest` must be absolute.
-    pub fn clone_repo(url: &str, dest: &Path, git_env: &[(OsString, OsString)]) -> Result<Self> {
+    /// The same repository, with network commands that `running` stops.
+    #[must_use]
+    pub fn with_running(mut self, running: &Running) -> Self {
+        self.running = running.clone();
+        self
+    }
+
+    /// Clones `url` into `dest`, naming the remote `origin`. `dest` must be absolute. `running`
+    /// stops the clone and the network commands of the returned `Git`.
+    pub fn clone_repo(
+        url: &str,
+        dest: &Path,
+        git_env: &[(OsString, OsString)],
+        running: &Running,
+    ) -> Result<Self> {
         let parent = dest.parent().unwrap_or(dest);
         let mut cmd = base_command(git_env);
         cmd.arg("-C").arg(parent).args([
@@ -217,11 +347,11 @@ impl Git {
             "--",
             url,
         ]);
-        let out = output(cmd.arg(dest))?;
+        let out = network_output(cmd.arg(dest), running)?;
         if !out.status.success() {
             return Err(failure("clone", &out));
         }
-        Ok(Self::new(dest, git_env))
+        Ok(Self::new(dest, git_env).with_running(running))
     }
 
     pub fn work_tree(&self) -> &Path {
@@ -260,8 +390,12 @@ impl Git {
     }
 
     pub fn fetch(&self) -> Result<()> {
-        self.run("fetch", &["fetch", "--quiet", "--no-tags", "origin"])
-            .map(drop)
+        let out = self.network_output(&["fetch", "--quiet", "--no-tags", "origin"])?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(failure("fetch", &out))
+        }
     }
 
     /// Stages additions, changes and deletions of `paths`, even ignored ones.
@@ -519,7 +653,7 @@ impl Git {
     /// protection does.
     pub fn push(&self) -> Result<()> {
         let args = ["push", "--porcelain", "--no-signed", "-u", "origin", "HEAD"];
-        let out = self.output(&args)?;
+        let out = self.network_output(&args)?;
         if out.status.success() {
             Ok(())
         } else if parse::push_rejected(&out.stdout) {
@@ -659,6 +793,11 @@ impl Git {
         output(&mut self.command(args))
     }
 
+    /// [`Git::output`] for a network command.
+    fn network_output(&self, args: &[&str]) -> Result<Output> {
+        network_output(&mut self.command(args), &self.running)
+    }
+
     /// [`Git::run`] with `input` on standard input.
     fn run_with_input(&self, command: &'static str, args: &[&str], input: &str) -> Result<Vec<u8>> {
         let mut child = self
@@ -685,7 +824,7 @@ impl Git {
 
     /// A command on exactly this repository; git does not search parent directories for one.
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = base_command(&self.git_env);
+        let mut cmd = base_command(&self.env);
         cmd.arg("-C")
             .arg(&self.work_tree)
             .arg("--git-dir")
@@ -715,6 +854,20 @@ fn output(cmd: &mut Command) -> Result<Output> {
     cmd.output().map_err(Error::GitSpawn)
 }
 
+/// Runs `cmd` under a watchdog that `running` controls and collects its output.
+/// [`Error::Quitting`] when `cmd` did not succeed and `running` has been stopped.
+fn network_output(cmd: &mut Command, running: &Running) -> Result<Output> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (child, watchdog) = running.start(cmd)?;
+    let out = child.wait_with_output();
+    watchdog.finish();
+    let out = out.map_err(Error::GitSpawn)?;
+    if !out.status.success() && running.is_stopped() {
+        return Err(Error::Quitting);
+    }
+    Ok(out)
+}
+
 /// `true` for exit 0, `false` for exit 1, an error for any other exit.
 fn exit_zero_or_one(command: &'static str, out: &Output) -> Result<bool> {
     match out.status.code() {
@@ -734,6 +887,8 @@ fn failure(command: &'static str, out: &Output) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     #[test]
@@ -818,6 +973,144 @@ mod tests {
                 "{set:?}"
             );
         }
+    }
+
+    fn sh(script: &str) -> Command {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script]).stdin(Stdio::null());
+        cmd
+    }
+
+    fn watched(running: &Running) -> usize {
+        running.lock().pipes.len()
+    }
+
+    /// Whether process `pid` exists.
+    fn alive(pid: &str) -> bool {
+        Command::new("/bin/kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[test]
+    fn a_network_command_returns_its_output_and_is_no_longer_watched() {
+        let running = Running::default();
+        let out = network_output(&mut sh("printf out; printf err >&2; exit 3"), &running).unwrap();
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(out.stdout, b"out");
+        assert_eq!(out.stderr, b"err");
+        assert_eq!(watched(&running), 0);
+
+        let out = network_output(&mut sh("exit 0"), &running).unwrap();
+        assert!(out.status.success());
+        assert_eq!(watched(&running), 0);
+    }
+
+    /// Waits up to 10 seconds for `done`, checking every 10 ms.
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Runs `script` as a network command, stops it once `ready` holds, and returns what the
+    /// command returned. Fails when the command has not ended 10 seconds after the stop.
+    fn stop_once(script: &str, mut ready: impl FnMut() -> bool) -> Result<Output> {
+        let running = Running::default();
+        let (result_tx, result) = std::sync::mpsc::channel();
+        let command = {
+            let running = running.clone();
+            let mut cmd = sh(script);
+            std::thread::spawn(move || {
+                let _ = result_tx.send(network_output(&mut cmd, &running));
+            })
+        };
+        wait_for("the command to start", || watched(&running) == 1 && ready());
+        running.stop();
+        let out = result
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the stopped command ended");
+        command.join().unwrap();
+        assert_eq!(watched(&running), 0);
+        out
+    }
+
+    #[test]
+    fn stop_ends_a_network_command_and_what_it_started() {
+        // `sleep` keeps the output open: the command ends only when `sleep` ends too.
+        let dir = tempfile::tempdir().unwrap();
+        let started = dir.path().join("started");
+        let script = format!("sleep 30 & touch '{}'; wait", started.display());
+        let result = stop_once(&script, || started.exists());
+        assert!(matches!(result, Err(Error::Quitting)), "{result:?}");
+    }
+
+    #[test]
+    fn stop_ends_a_network_command_the_terminal_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        // SIGTTIN to the whole group, as the terminal sends when a process of a background group
+        // reads from it.
+        let script = format!("echo $$ > '{}'; kill -TTIN 0; sleep 30", pid_file.display());
+        let stopped = || {
+            let Ok(pid) = std::fs::read_to_string(&pid_file) else {
+                return false;
+            };
+            let state = Command::new("/bin/ps")
+                .args(["-o", "stat=", "-p", pid.trim()])
+                .output()
+                .unwrap();
+            state.stdout.starts_with(b"T")
+        };
+        let result = stop_once(&script, stopped);
+        assert!(matches!(result, Err(Error::Quitting)), "{result:?}");
+    }
+
+    #[test]
+    fn after_stop_no_network_command_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran");
+        let running = Running::default();
+        running.stop();
+        let script = format!("touch '{}'", marker.display());
+        assert!(matches!(
+            network_output(&mut sh(&script), &running),
+            Err(Error::Quitting)
+        ));
+        assert!(!marker.exists());
+        let git = Git::new(dir.path(), &[]).with_running(&running);
+        assert!(matches!(git.fetch(), Err(Error::Quitting)));
+        assert!(matches!(git.push(), Err(Error::Quitting)));
+    }
+
+    #[test]
+    fn a_stopped_command_that_succeeds_keeps_its_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let trapped = dir.path().join("trapped");
+        let script = format!(
+            "trap '' TERM; touch '{}'; sleep 0.3; printf done",
+            trapped.display()
+        );
+        let out = stop_once(&script, || trapped.exists()).unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"done");
+    }
+
+    #[test]
+    fn a_finished_network_command_leaves_what_it_started_running() {
+        let running = Running::default();
+        let script = "sleep 30 >/dev/null 2>&1 & echo $!";
+        let out = network_output(&mut sh(script), &running).unwrap();
+        let pid = String::from_utf8(out.stdout).unwrap();
+        let pid = pid.trim();
+        let left = alive(pid);
+        let _ = Command::new("/bin/kill").arg(pid).status();
+        assert!(left);
     }
 
     #[test]

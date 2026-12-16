@@ -15,7 +15,7 @@ use kumo::data::entry::{Encryption, EntryId};
 use kumo::data::syntax::{Secrets, Syntax};
 use kumo::env::{Clock, Env};
 use kumo::fs::home::HomePath;
-use kumo::git::{CommitId, Divergence, Git};
+use kumo::git::{CommitId, Divergence, Git, Running};
 use kumo::ops::files::{Changes, NewFile, apply};
 use kumo::ops::init::{first_run, name_machine};
 use kumo::state::State;
@@ -244,16 +244,21 @@ impl Remote {
 
     /// Makes the remote refuse every push with a pre-receive hook that writes nothing.
     pub fn reject_pushes(&self) {
-        self.reject_pushes_with("exit 1");
+        self.run_on_push("exit 1");
     }
 
-    /// Makes the remote refuse every push with a pre-receive hook that runs the shell commands
-    /// `script`, which must exit with a status other than 0.
-    pub fn reject_pushes_with(&self, script: &str) {
+    /// Makes the remote run the shell commands `script` as its pre-receive hook on every push,
+    /// which it accepts when they exit with 0.
+    pub fn run_on_push(&self, script: &str) {
         let hook = self.path.join("hooks/pre-receive");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// The bare repository.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Undoes [`Remote::reject_pushes`].
@@ -609,6 +614,7 @@ impl Machine {
             remote.url(),
             self.name.parse().unwrap(),
             theme,
+            &Running::default(),
         )
     }
 
@@ -636,7 +642,7 @@ impl Machine {
 
     /// [`Ctx::open`] on this machine, waiting for the lock as [`retry_locked`] does.
     pub fn reopen(&self) -> kumo::Result<Ctx> {
-        retry_locked(|| Ctx::open(&self.env, test_kdf()))
+        retry_locked(|| Ctx::open(&self.env, test_kdf(), &Running::default()))
     }
 
     /// [`name_machine`] on this machine, waiting for the lock as [`retry_locked`] does.
@@ -668,11 +674,17 @@ impl Machine {
             git_env: git_env(self.home(), None),
             ..self.env.clone()
         };
-        retry_locked(|| Ctx::open(&env, test_kdf()))
+        retry_locked(|| Ctx::open(&env, test_kdf(), &Running::default()))
     }
 
     pub fn clone_remote(&self, remote: &Remote) -> Git {
-        Git::clone_repo(remote.url(), &self.repo(), &self.env.git_env).unwrap()
+        Git::clone_repo(
+            remote.url(),
+            &self.repo(),
+            &self.env.git_env,
+            &Running::default(),
+        )
+        .unwrap()
     }
 
     /// Writes a file in the home directory with mode `mode`.

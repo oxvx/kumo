@@ -1,8 +1,12 @@
 use std::os::unix::fs::PermissionsExt;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use kumo::Error;
 use kumo::data::KUMO_PATHS;
-use kumo::git::{CommitId, Divergence, Git, ItemKind, MAX_BLOB_BYTES, MergeOutcome, ObjectId};
+use kumo::git::{
+    CommitId, Divergence, Git, ItemKind, MAX_BLOB_BYTES, MergeOutcome, ObjectId, Running,
+};
 
 use crate::support::{Machine, Remote, run_git};
 
@@ -417,6 +421,7 @@ fn clone_failure_is_a_git_error_and_leaves_no_directory() {
         "https://user:s3cret@127.0.0.1:1/x.git",
         &m.repo(),
         &m.env.git_env,
+        &Running::default(),
     )
     .unwrap_err();
     assert!(
@@ -768,7 +773,7 @@ fn a_push_a_hook_refuses_reports_the_reason_and_the_hook_lines() {
         }
         other => panic!("{other:?}"),
     }
-    remote.reject_pushes_with("echo 'closed for now' >&2; printf 'a\\033[31mb\\n' >&2; exit 1");
+    remote.run_on_push("echo 'closed for now' >&2; printf 'a\\033[31mb\\n' >&2; exit 1");
     match git.push() {
         Err(error @ Error::PushRefused { .. }) => assert_eq!(
             error.to_string(),
@@ -778,6 +783,79 @@ fn a_push_a_hook_refuses_reports_the_reason_and_the_hook_lines() {
         other => panic!("{other:?}"),
     }
     assert_eq!(remote.branch_tip("main"), tip);
+}
+
+/// The quarantine directories in which the remote keeps the objects of a push until its
+/// pre-receive hook accepts them.
+fn quarantines(remote: &Remote) -> Vec<String> {
+    std::fs::read_dir(remote.path().join("objects"))
+        .unwrap()
+        .map(|item| item.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("incoming"))
+        .collect()
+}
+
+/// Waits up to 10 seconds for `done`, checking every 20 ms.
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_stopped_push_ends_at_once_with_its_hook_and_changes_nothing() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let running = Running::default();
+    let git = a.clone_remote(&remote).with_running(&running);
+    commit_file(&a, &git, "a", b"1\n", "A1");
+    git.push().unwrap();
+    let pushed = commit_file(&a, &git, "a", b"2\n", "A2");
+    let tip = remote.branch_tip("main");
+    let marks = tempfile::tempdir().unwrap();
+    let pid_file = marks.path().join("hook-pid");
+    let ended = marks.path().join("hook-ended");
+    remote.run_on_push(&format!(
+        "echo $$ > '{}.tmp' && mv '{0}.tmp' '{0}'; sleep 30; touch '{}'",
+        pid_file.display(),
+        ended.display()
+    ));
+    std::thread::scope(|scope| {
+        let pushing = scope.spawn(|| git.push());
+        wait_for("the hook to start", || pid_file.exists());
+        assert_eq!(quarantines(&remote).len(), 1);
+        let stopped_at = Instant::now();
+        running.stop();
+        let result = pushing.join().unwrap();
+        assert!(stopped_at.elapsed() < Duration::from_secs(5));
+        assert!(matches!(result, Err(Error::Quitting)), "{result:?}");
+    });
+    let hook_pid = std::fs::read_to_string(&pid_file).unwrap();
+    wait_for("the hook to end", || {
+        !Command::new("/bin/kill")
+            .args(["-0", hook_pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    });
+    assert!(!ended.exists());
+    assert_eq!(remote.branch_tip("main"), tip);
+    let has_pushed_commit = Command::new("git")
+        .arg("--git-dir")
+        .arg(remote.path())
+        .args(["cat-file", "-e", pushed.as_str()])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    assert!(!has_pushed_commit);
+    assert!(matches!(git.push(), Err(Error::Quitting)));
+    assert!(matches!(git.fetch(), Err(Error::Quitting)));
 }
 
 #[test]

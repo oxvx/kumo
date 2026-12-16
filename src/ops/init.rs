@@ -10,14 +10,14 @@ use crate::data::{ATTRIBUTES_CONTENTS, ATTRIBUTES_FILE, MANIFEST_FILE};
 use crate::env::{Env, Paths};
 use crate::fs::lock::Lock;
 use crate::fs::{self, PendingDir, atomic};
-use crate::git::Git;
+use crate::git::{Git, Running};
 use crate::state::State;
 use crate::sync::Ctx;
 use crate::sync::commit::{INIT_SUBJECT, commit_message};
 use crate::{Error, Result};
 
 /// Clones `url` into the data repository, names this machine `machine_name` and saves `theme`.
-/// The returned [`Ctx`] holds the lock.
+/// The returned [`Ctx`] holds the lock. `running` stops the network git commands.
 ///
 /// Everything happens in a temporary directory next to the data repository, which is renamed into
 /// place only at the end: when this returns an error before the rename, nothing is left in the
@@ -30,11 +30,12 @@ pub fn first_run(
     url: &str,
     machine_name: MachineName,
     theme: Option<Appearance>,
+    running: &Running,
 ) -> Result<Ctx> {
     let paths = env.paths();
     ensure_absent(&paths.data_repo)?;
     let pending = PendingDir::create(&env.home, ".kumo-init-")?;
-    let git = Git::clone_repo(url, pending.path(), &env.git_env)?;
+    let git = Git::clone_repo(url, pending.path(), &env.git_env, running)?;
     let pending_paths = Paths::of_repo(pending.path());
     let lock = Lock::acquire(&pending_paths.lock)?;
     git.branch()?;
@@ -64,7 +65,7 @@ pub fn first_run(
     }
     ensure_absent(&paths.data_repo)?;
     pending.rename_to(&paths.data_repo)?;
-    Ok(Ctx::new(env.clone(), kdf, machine_name, lock))
+    Ok(Ctx::new(env.clone(), kdf, machine_name, lock, running))
 }
 
 /// Saves `machine_name` as the name of this machine in the existing data repository of `env`,
