@@ -67,16 +67,38 @@ fn a_push_that_loses_the_race_is_finished_by_the_next_sync() {
 }
 
 #[test]
+fn a_push_a_hook_refuses_keeps_the_commit_until_the_remote_accepts_it() {
+    let w = World::new();
+    let tip = w.remote.branch_tip("main");
+    w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
+    w.remote.reject_pushes();
+    let error = try_sync(&w.b_ctx, pass_and_confirm()).unwrap_err();
+    assert!(matches!(error, Error::PushRefused { .. }), "{error}");
+    assert!(
+        error.to_string().contains("pre-receive hook declined"),
+        "{error}"
+    );
+    assert_eq!(w.remote.branch_tip("main"), tip);
+    let head = w.b.git().head().unwrap().unwrap();
+    assert_ne!(head, tip);
+    assert!(w.b.git().is_ancestor(&tip, &head).unwrap());
+    assert_eq!(w.b.state().base_commit, Some(head.clone()));
+
+    w.remote.accept_pushes();
+    let plan = sync_counting(&w.b, &w.b_ctx, &w.remote, commits(1, 0), pass_and_confirm());
+    assert_eq!(plan.send.len(), 0);
+    assert_eq!(w.b.git().head().unwrap(), Some(head.clone()));
+    assert_eq!(w.remote.branch_tip("main"), head);
+}
+
+#[test]
 fn a_change_made_after_a_failed_push_is_sent_next_time() {
     let w = World::new();
     w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
     w.remote.reject_pushes();
     assert!(matches!(
         try_sync(&w.b_ctx, pass_and_confirm()),
-        Err(Error::Git {
-            command: "push",
-            ..
-        })
+        Err(Error::PushRefused { .. })
     ));
     w.remote.accept_pushes();
     w.b.write_home(".zshrc", b"zsh 3\n", 0o600);

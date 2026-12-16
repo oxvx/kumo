@@ -749,17 +749,35 @@ fn a_push_behind_the_remote_is_rejected() {
     assert!(matches!(p.a_git.push(), Err(Error::PushRejected)));
     p.a_git.fetch().unwrap();
     assert!(matches!(p.a_git.push(), Err(Error::PushRejected)));
+}
 
-    let theirs = p.a_git.upstream_head().unwrap().unwrap();
-    p.a_git.merge(&theirs, "Merge").unwrap();
+#[test]
+fn a_push_a_hook_refuses_reports_the_reason_and_the_hook_lines() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    commit_file(&a, &git, "a", b"1\n", "A1");
+    git.push().unwrap();
+    commit_file(&a, &git, "a", b"2\n", "A2");
+    let tip = remote.branch_tip("main");
     remote.reject_pushes();
-    assert!(matches!(
-        p.a_git.push(),
-        Err(Error::Git {
-            command: "push",
-            ..
-        })
-    ));
+    match git.push() {
+        Err(Error::PushRefused { reason, stderr }) => {
+            assert_eq!(reason, "pre-receive hook declined");
+            assert_eq!(stderr, "");
+        }
+        other => panic!("{other:?}"),
+    }
+    remote.reject_pushes_with("echo 'closed for now' >&2; printf 'a\\033[31mb\\n' >&2; exit 1");
+    match git.push() {
+        Err(error @ Error::PushRefused { .. }) => assert_eq!(
+            error.to_string(),
+            "the remote refused the push (pre-receive hook declined): remote: closed for now\n\
+             remote: a?[31mb"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(remote.branch_tip("main"), tip);
 }
 
 #[test]

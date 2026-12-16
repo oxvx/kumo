@@ -183,6 +183,51 @@ fn the_first_run_needs_a_url_and_a_valid_name() {
     assert!(matches!(app.take_notes()[0], Note::Failed(_)));
 }
 
+#[test]
+fn a_refused_push_gets_a_hint_for_the_first_run_or_a_sync() {
+    let refused = || {
+        Outcome::Failed(Error::PushRefused {
+            reason: "pre-receive hook declined".to_owned(),
+            stderr: String::new(),
+        })
+    };
+    let mut app = testing::app("Mac");
+    app.start();
+    picked_theme(&mut app);
+    typed(&mut app, "/tmp/remote.git");
+    assert!(app.update(key(KeyCode::Enter)).is_none());
+    assert!(matches!(
+        app.update(key(KeyCode::Enter)),
+        Some(Effect::Run(Job::FirstRun { .. }))
+    ));
+    app.take_notes();
+    app.update(done(refused()));
+    assert!(matches!(app.screen(), Screen::FirstRun(_)));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Failed("the remote refused the push (pre-receive hook declined)".to_owned()),
+            Note::Hint(
+                "Check why the remote refuses pushes, such as its hooks or branch protection, \
+                 then try again."
+            ),
+        ]
+    );
+
+    let mut app = opened();
+    app.update(ch('s'));
+    app.take_notes();
+    app.update(done(refused()));
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+    assert_eq!(
+        app.take_notes().last(),
+        Some(&Note::Hint(
+            "Check why the remote refuses pushes, such as its hooks or branch protection. The \
+             changes stay committed on this Mac; sync again once the remote accepts pushes."
+        ))
+    );
+}
+
 /// The first-run form on the screen of `app`.
 fn first_run_form(app: &App) -> &FirstRunForm {
     match app.screen() {

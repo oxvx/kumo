@@ -116,6 +116,39 @@ pub(crate) fn push_rejected(stdout: &[u8]) -> bool {
         .any(|line| line.starts_with('!') && line.contains("\t[rejected]"))
 }
 
+/// The reason `origin` gave in `push --porcelain` output for refusing a ref it received, such as
+/// `pre-receive hook declined`: the text in parentheses after `[remote rejected]` of the first
+/// such ref, made safe to show as [`sanitize_stderr`] does, and empty when there is none. `None`
+/// when no ref was refused that way.
+pub(crate) fn push_refusal(stdout: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(stdout).lines().find_map(|line| {
+        let (_refs, summary) = line.strip_prefix("!\t")?.split_once('\t')?;
+        let reason = summary.strip_prefix("[remote rejected]")?.trim();
+        let reason = reason
+            .strip_prefix('(')
+            .and_then(|inner| inner.strip_suffix(')'))
+            .unwrap_or(reason);
+        Some(sanitize_stderr(reason.as_bytes()))
+    })
+}
+
+/// `push` error output split into lines at each `\n` and `\r`, without the
+/// `error: failed to push some refs to '<url>'` line, empty lines, `remote:` lines with nothing
+/// after them and the spaces git pads the end of each `remote:` line with, made safe to show as
+/// [`sanitize_stderr`] does.
+pub(crate) fn push_stderr(stderr: &[u8]) -> String {
+    let kept: Vec<&[u8]> = stderr
+        .split(|&b| b == b'\n' || b == b'\r')
+        .map(<[u8]>::trim_ascii_end)
+        .filter(|line| {
+            !line.is_empty()
+                && *line != b"remote:"
+                && !line.starts_with(b"error: failed to push some refs to ")
+        })
+        .collect();
+    sanitize_stderr(&kept.join(&b'\n'))
+}
+
 /// Makes git's error output safe to show: hides credentials in URLs, replaces control characters
 /// other than newlines with `?`, and keeps only the last lines.
 pub(crate) fn sanitize_stderr(stderr: &[u8]) -> String {
@@ -281,6 +314,61 @@ mod tests {
         ] {
             assert!(!push_rejected(other));
         }
+    }
+
+    #[test]
+    fn reads_why_the_remote_refused_a_push() {
+        let refused = |summary: &str| {
+            let out = format!("To /r.git\n!\tHEAD:refs/heads/main\t{summary}\nDone\n");
+            push_refusal(out.as_bytes())
+        };
+        for (summary, reason) in [
+            (
+                "[remote rejected] (pre-receive hook declined)",
+                "pre-receive hook declined",
+            ),
+            ("[remote rejected]", ""),
+            ("[remote rejected] (a (b) \"c\")", "a (b) \"c\""),
+            ("[remote rejected] (a\tb\u{1b}[31m)", "a?b?[31m"),
+            (
+                "[remote rejected] (see https://u:tok@host/x)",
+                "see https://***@host/x",
+            ),
+        ] {
+            assert_eq!(refused(summary).as_deref(), Some(reason), "{summary}");
+        }
+        let two = b"!\tHEAD:refs/heads/a\t[rejected] (fetch first)\n\
+                    !\tHEAD:refs/heads/b\t[remote rejected] (first)\n\
+                    !\tHEAD:refs/heads/c\t[remote rejected] (second)\n";
+        assert_eq!(push_refusal(two).as_deref(), Some("first"));
+        for other in [
+            &b"!\tHEAD:refs/heads/main\t[rejected] (fetch first)\n"[..],
+            b"!\tHEAD:refs/heads/main\t[remote failure] (remote failed to report status)\n",
+            b"=\tHEAD:refs/heads/main\t[up to date]\nDone\n",
+            b"remote rejected\n",
+            b"",
+        ] {
+            assert_eq!(push_refusal(other), None);
+        }
+    }
+
+    #[test]
+    fn push_error_output_keeps_only_the_remote_lines_made_safe() {
+        let stderr = b"remote: closed        \nremote:         \nremote: \x1b[31mred\n\
+                       remote: see https://u:tok@host/x        \n\
+                       error: failed to push some refs to 'https://u:tok@host/x.git'\n";
+        assert_eq!(
+            push_stderr(stderr),
+            "remote: closed\nremote: ?[31mred\nremote: see https://***@host/x"
+        );
+        assert_eq!(
+            push_stderr(b"remote: x        \rremote: y        \r\n"),
+            "remote: x\nremote: y"
+        );
+        assert_eq!(
+            push_stderr(b"error: failed to push some refs to '/r.git'\n"),
+            ""
+        );
     }
 
     #[test]

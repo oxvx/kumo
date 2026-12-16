@@ -181,10 +181,7 @@ fn a_rejected_push_leaves_nothing() {
     let m = Machine::new("Test A");
     assert!(matches!(
         m.try_first_run(&remote),
-        Err(Error::Git {
-            command: "push",
-            ..
-        })
+        Err(Error::PushRefused { .. })
     ));
     assert_nothing_left(&m);
     assert_eq!(remote.run_git(&["for-each-ref"]), "");

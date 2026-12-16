@@ -242,11 +242,17 @@ impl Remote {
         String::from_utf8(run_git(&self.path, &self.env, args)).unwrap()
     }
 
-    /// Makes the remote refuse every push.
+    /// Makes the remote refuse every push with a pre-receive hook that writes nothing.
     pub fn reject_pushes(&self) {
+        self.reject_pushes_with("exit 1");
+    }
+
+    /// Makes the remote refuse every push with a pre-receive hook that runs the shell commands
+    /// `script`, which must exit with a status other than 0.
+    pub fn reject_pushes_with(&self, script: &str) {
         let hook = self.path.join("hooks/pre-receive");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 

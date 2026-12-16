@@ -514,7 +514,9 @@ impl Git {
     }
 
     /// Pushes the current branch to `origin` and sets `origin/<branch>` as its tracking branch.
-    /// [`Error::PushRejected`] when `origin` has commits that are not here.
+    /// [`Error::PushRejected`] when `origin` has commits that are not here, and
+    /// [`Error::PushRefused`] when `origin` reports `[remote rejected]`, as a hook or a branch
+    /// protection does.
     pub fn push(&self) -> Result<()> {
         let args = ["push", "--porcelain", "--no-signed", "-u", "origin", "HEAD"];
         let out = self.output(&args)?;
@@ -522,6 +524,11 @@ impl Git {
             Ok(())
         } else if parse::push_rejected(&out.stdout) {
             Err(Error::PushRejected)
+        } else if let Some(reason) = parse::push_refusal(&out.stdout) {
+            Err(Error::PushRefused {
+                reason,
+                stderr: parse::push_stderr(&out.stderr),
+            })
         } else {
             Err(failure("push", &out))
         }

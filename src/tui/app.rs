@@ -514,7 +514,7 @@ impl App {
                 Screen::Stopped
             }
             (Task::FirstRun(form), Outcome::Failed(e)) => {
-                self.note_report(Report::from_error(&e));
+                self.note_report(Report::from_first_run_error(&e));
                 Screen::FirstRun(form)
             }
             (Task::Sync, Outcome::Synced(SyncOutcome::Cancelled)) => {

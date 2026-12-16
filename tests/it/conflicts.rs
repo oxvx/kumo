@@ -194,10 +194,7 @@ fn committed_differently() -> World {
     w.remote.reject_pushes();
     assert!(matches!(
         try_sync(&w.b_ctx, pass_and_confirm()),
-        Err(Error::Git {
-            command: "push",
-            ..
-        })
+        Err(Error::PushRefused { .. })
     ));
     w.remote.accept_pushes();
     w.a.write_home(".zshrc", b"from a\n", 0o600);

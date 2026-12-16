@@ -209,6 +209,14 @@ pub enum Error {
     #[error("the remote has new changes; sync again")]
     PushRejected,
 
+    /// `reason` and `stderr` have already been through `git::parse::sanitize_stderr`.
+    #[error(
+        "the remote refused the push{}{}",
+        reason_text(reason),
+        detail_text(stderr)
+    )]
+    PushRefused { reason: String, stderr: String },
+
     #[error("a file in the data repository is larger than {} MiB", limit / MIB)]
     BlobTooLarge { limit: u64 },
 
@@ -238,6 +246,14 @@ fn exit_text(code: Option<i32>) -> String {
         || "killed by a signal".to_owned(),
         |code| format!("exit {code}"),
     )
+}
+
+fn reason_text(reason: &str) -> String {
+    if reason.is_empty() {
+        String::new()
+    } else {
+        format!(" ({reason})")
+    }
 }
 
 fn detail_text(stderr: &str) -> String {
@@ -279,6 +295,26 @@ mod tests {
         }
         .to_string();
         assert!(message.contains(r"~/a\u{1b}"), "{message}");
+    }
+
+    #[test]
+    fn a_refused_push_names_the_reason_and_the_remote_lines_it_has() {
+        let refused = |reason: &str, stderr: &str| {
+            Error::PushRefused {
+                reason: reason.to_owned(),
+                stderr: stderr.to_owned(),
+            }
+            .to_string()
+        };
+        assert_eq!(
+            refused("pre-receive hook declined", "remote: closed"),
+            "the remote refused the push (pre-receive hook declined): remote: closed"
+        );
+        assert_eq!(
+            refused("pre-receive hook declined", ""),
+            "the remote refused the push (pre-receive hook declined)"
+        );
+        assert_eq!(refused("", ""), "the remote refused the push");
     }
 
     #[test]

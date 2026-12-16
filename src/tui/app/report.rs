@@ -34,6 +34,18 @@ const SSH_HINT: &str = "kumo cannot ask for an SSH key passphrase or confirm a h
 
 const NETWORK_HINT: &str = "Check the remote URL and your network, then try again.";
 
+const PUSH_REFUSED_HINT: &str = "Check why the remote refuses pushes, such as its hooks or branch \
+                                 protection. The changes stay committed on this Mac; sync again \
+                                 once the remote accepts pushes.";
+
+/// [`PUSH_REFUSED_HINT`] for a first run.
+const FIRST_RUN_PUSH_REFUSED_HINT: &str =
+    "Check why the remote refuses pushes, such as its hooks or branch protection, then try again.";
+
+/// The hint for [`Error::PushRejected`] in a first run.
+const FIRST_RUN_PUSH_REJECTED_HINT: &str =
+    "Another push reached the remote while kumo was setting up; try again.";
+
 const MERGE_HINT: &str = "kumo merges only the files it tracks. Merge the remote with git in a \
                           terminal in ~/.kumo, then sync again.";
 
@@ -79,6 +91,17 @@ impl Report {
             hint: hint(error),
             failed: true,
         }
+    }
+
+    /// [`Report::from_error`] for a failed first run.
+    pub(crate) fn from_first_run_error(error: &Error) -> Self {
+        let mut report = Self::from_error(error);
+        match error {
+            Error::PushRefused { .. } => report.hint = Some(FIRST_RUN_PUSH_REFUSED_HINT),
+            Error::PushRejected => report.hint = Some(FIRST_RUN_PUSH_REJECTED_HINT),
+            _ => {}
+        }
+        report
     }
 
     pub(crate) fn from_sync(outcome: &SyncOutcome) -> Self {
@@ -567,6 +590,7 @@ fn hint(error: &Error) -> Option<&'static str> {
             command: "clone" | "fetch" | "push",
             ..
         } => Some(NETWORK_HINT),
+        Error::PushRefused { .. } => Some(PUSH_REFUSED_HINT),
         Error::Locked { .. } => Some("Quit the other kumo first."),
         Error::OperationInProgress(_) => Some(
             "Finish or abort it in a terminal in ~/.kumo first, for example with git merge \
@@ -620,6 +644,29 @@ mod tests {
             Report::from_error(&git("merge", "Permission denied (publickey")).hint,
             None
         );
+    }
+
+    #[test]
+    fn push_failures_get_hints_for_the_first_run_or_a_sync() {
+        let refused = Error::PushRefused {
+            reason: "pre-receive hook declined".to_owned(),
+            stderr: String::new(),
+        };
+        let report = Report::from_error(&refused);
+        assert_eq!(
+            report.message,
+            "the remote refused the push (pre-receive hook declined)"
+        );
+        assert_eq!(report.hint, Some(PUSH_REFUSED_HINT));
+        assert_eq!(
+            Report::from_first_run_error(&refused).hint,
+            Some(FIRST_RUN_PUSH_REFUSED_HINT)
+        );
+        let rejected = Report::from_first_run_error(&Error::PushRejected);
+        assert_eq!(rejected.hint, Some(FIRST_RUN_PUSH_REJECTED_HINT));
+        assert_eq!(Report::from_error(&Error::PushRejected).hint, None);
+        let network = Report::from_first_run_error(&git("push", "fatal: unable to access"));
+        assert_eq!(network.hint, Some(NETWORK_HINT));
     }
 
     #[test]
