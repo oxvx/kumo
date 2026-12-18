@@ -275,3 +275,54 @@ impl Rows {
         self.done
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::tui::theme;
+
+    /// Text of a diff line, without control characters: letters, wide, combining and bidi
+    /// characters, any printable text, or a long line. Never U+FE0E, U+FE0F, U+200D,
+    /// U+1F3FB–U+1F3FF or U+0644: after an emoji or before an alef they make a string's width
+    /// differ from the sum of its characters' widths, which `fit` adds up.
+    fn diff_text() -> impl Strategy<Value = String> {
+        prop_oneof![
+            3 => "[a-z 가é\u{301}\u{202e}…]{0,40}",
+            1 => "[\\PC&&[^\u{FE0E}\u{FE0F}\u{200D}\u{1F3FB}-\u{1F3FF}\u{644}]]{0,20}",
+            1 => "[a가]{0,200}",
+        ]
+    }
+
+    /// A diff line of any kind, with or without a number.
+    fn diff_line() -> impl Strategy<Value = DiffLine> {
+        (
+            prop::sample::select(vec![
+                DiffKind::Context,
+                DiffKind::Removed,
+                DiffKind::Added,
+                DiffKind::Gap,
+                DiffKind::Remark,
+            ]),
+            prop::option::of(1..100_000usize),
+            diff_text(),
+        )
+            .prop_map(|(kind, number, text)| DiffLine { kind, number, text })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn fitted_diff_lines_are_exactly_as_wide_as_the_terminal(
+            lines in prop::collection::vec(diff_line(), 1..8),
+            width in 1..120usize,
+        ) {
+            for line in diff_lines(&lines, &theme::DARK) {
+                let fitted = fit(line.clone(), width);
+                prop_assert_eq!(fitted.width(), width, "{:?} -> {:?}", line, fitted);
+            }
+        }
+    }
+}

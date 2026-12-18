@@ -235,6 +235,11 @@ fn shown_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+    use proptest::sample::Index;
+    use proptest::test_runner::TestCaseError;
+    use similar::DiffableStr;
+
     use super::*;
 
     /// One line `<prefix><n>` for each of `numbers`.
@@ -484,5 +489,324 @@ mod tests {
     fn equal_versions_say_so() {
         let lines = lines(ConflictKind::Repository, Some(b"a\n"), Some(b"a\n"));
         assert_eq!(lines[1].text, "The two versions are the same.");
+    }
+
+    /// A line without its line break: mostly from a small alphabet so that versions share lines,
+    /// sometimes awkward characters, a line near [`MAX_LINE_CHARS`] or tabs that grow past it.
+    fn line_text() -> impl Strategy<Value = String> {
+        prop_oneof![
+            8 => "[a-c]{0,3}",
+            3 => "[a\t\r\u{1b}\u{7f}\u{85}가é\u{301}\u{202e}]{0,6}",
+            1 => "[a가]{395,405}",
+            1 => "\t{90,110}",
+        ]
+    }
+
+    /// Up to 11 lines, each with `\n` or `\r\n` at its end.
+    fn version_lines() -> impl Strategy<Value = Vec<String>> {
+        prop::collection::vec((line_text(), prop_oneof![Just("\n"), Just("\r\n")]), 0..12)
+            .prop_map(|lines| lines.into_iter().map(|(text, end)| text + end).collect())
+    }
+
+    /// Lines of two versions: unrelated, or the second made from the first by dropping lines,
+    /// adding lines at the end or replacing one line with others.
+    fn two_versions_lines() -> impl Strategy<Value = (Vec<String>, Vec<String>)> {
+        prop_oneof![
+            (version_lines(), version_lines()),
+            version_lines().prop_flat_map(|old| {
+                let len = old.len();
+                (Just(old.clone()), prop::sample::subsequence(old, 0..=len))
+            }),
+            (version_lines(), version_lines()).prop_map(|(old, more)| {
+                let new = old.iter().chain(&more).cloned().collect();
+                (old, new)
+            }),
+            (version_lines(), any::<Index>(), version_lines()).prop_map(|(old, at, with)| {
+                let mut new = old.clone();
+                if !new.is_empty() {
+                    let at = at.index(new.len());
+                    new.splice(at..=at, with);
+                }
+                (old, new)
+            }),
+        ]
+    }
+
+    /// How a version's lines become its bytes: whether the version is there, whether the last
+    /// line keeps its line break, and a NUL or invalid UTF-8 byte put in somewhere.
+    #[derive(Clone, Debug)]
+    struct Shape {
+        present: bool,
+        final_newline: bool,
+        damage: Option<(Index, u8)>,
+    }
+
+    /// A [`Shape`]: the version there nine times in ten, damaged one time in ten.
+    fn shape() -> impl Strategy<Value = Shape> {
+        (
+            prop::bool::weighted(0.9),
+            any::<bool>(),
+            prop::option::weighted(0.1, (any::<Index>(), prop_oneof![Just(0), Just(0xff)])),
+        )
+            .prop_map(|(present, final_newline, damage)| Shape {
+                present,
+                final_newline,
+                damage,
+            })
+    }
+
+    /// The bytes of a version with `lines` and `shape`.
+    fn version(lines: &[String], shape: &Shape) -> Option<Vec<u8>> {
+        if !shape.present {
+            return None;
+        }
+        let mut text = lines.concat();
+        if !shape.final_newline {
+            let end = if text.ends_with("\r\n") { 2 } else { 1 };
+            text.truncate(text.len().saturating_sub(end));
+        }
+        let mut bytes = text.into_bytes();
+        if let Some((at, byte)) = &shape.damage {
+            bytes.insert(at.index(bytes.len() + 1), *byte);
+        }
+        Some(bytes)
+    }
+
+    /// Either kind of conflict.
+    fn conflict_kind() -> impl Strategy<Value = ConflictKind> {
+        prop_oneof![Just(ConflictKind::Repository), Just(ConflictKind::Home)]
+    }
+
+    /// A conflict's kind and its two versions, `None` for a version that removed the entry. Either
+    /// version may be the one made from the other.
+    fn conflict() -> impl Strategy<Value = (ConflictKind, Option<Vec<u8>>, Option<Vec<u8>>)> {
+        (
+            conflict_kind(),
+            two_versions_lines(),
+            any::<bool>(),
+            shape(),
+            shape(),
+        )
+            .prop_map(|(kind, (old, new), swap, old_shape, new_shape)| {
+                let (old, new) = if swap { (new, old) } else { (old, new) };
+                (kind, version(&old, &old_shape), version(&new, &new_shape))
+            })
+    }
+
+    /// Versions of up to 449 numbered lines, the second keeping and replacing runs of `step`
+    /// lines in turn: short runs or runs over [`MAX_RUN_LINES`].
+    fn long_versions() -> impl Strategy<Value = (Option<Vec<u8>>, Option<Vec<u8>>)> {
+        (
+            0..450usize,
+            0..450usize,
+            prop_oneof![1..5usize, 90..300usize],
+        )
+            .prop_map(|(old, new, step)| {
+                let old = numbered("a", 0..old);
+                let new: String = (0..new)
+                    .step_by(step)
+                    .map(|start| {
+                        let prefix = if (start / step) % 2 == 0 { "a" } else { "b" };
+                        numbered(prefix, start..(start + step).min(new))
+                    })
+                    .collect();
+                (Some(old.into_bytes()), Some(new.into_bytes()))
+            })
+    }
+
+    /// The number at the start of a `… N more line(s) … not shown` remark.
+    fn not_shown(text: &str) -> Option<usize> {
+        let rest = text.strip_prefix("… ")?;
+        if !rest.ends_with(" not shown") {
+            return None;
+        }
+        rest.split(' ').next()?.parse().ok()
+    }
+
+    /// Checks that `lines` is one remark for each version.
+    fn check_not_compared(lines: &[DiffLine]) -> Result<(), TestCaseError> {
+        prop_assert_eq!(lines.len(), 2, "{:?}", rows(lines));
+        prop_assert!(lines.iter().all(|line| line.kind == DiffKind::Remark));
+        Ok(())
+    }
+
+    /// Checks that `lines`, for versions `old` and `new` with the same text, is the remark naming
+    /// the sides and a remark saying they are the same, or that the one version there is empty.
+    fn check_identical(lines: &[DiffLine], old: &Shown, new: &Shown) -> Result<(), TestCaseError> {
+        let one_forgotten = matches!(old, Shown::Forgotten) != matches!(new, Shown::Forgotten);
+        let same = if one_forgotten {
+            "The other version is an empty file."
+        } else {
+            "The two versions are the same."
+        };
+        prop_assert_eq!(lines[0].kind, DiffKind::Remark);
+        prop_assert_eq!(rows(lines)[1..].to_vec(), [(DiffKind::Remark, None, same)]);
+        Ok(())
+    }
+
+    /// Checks `line`, shown from a version split into `source`: no control characters, cut at
+    /// [`MAX_LINE_CHARS`] with `…`, numbered after `last`, and the line of `source` under its
+    /// number as [`shown_line`] shows it. Sets `last` to the line's number.
+    fn check_shown_line(
+        line: &DiffLine,
+        source: &[&str],
+        last: &mut usize,
+    ) -> Result<(), TestCaseError> {
+        prop_assert!(!line.text.chars().any(char::is_control), "{line:?}");
+        let chars = line.text.chars().count();
+        prop_assert!(
+            chars <= MAX_LINE_CHARS || (chars == MAX_LINE_CHARS + 1 && line.text.ends_with('…')),
+            "{line:?}"
+        );
+        let number = line.number.unwrap_or(0);
+        prop_assert!(number > *last, "{line:?} after line {last}");
+        *last = number;
+        let original = source.get(number - 1);
+        prop_assert!(original.is_some(), "{line:?}");
+        prop_assert_eq!(&line.text, &shown_line(original.unwrap()));
+        Ok(())
+    }
+
+    /// Checks that a gap is never the first or the last line and never next to another gap.
+    fn check_gaps(lines: &[DiffLine]) -> Result<(), TestCaseError> {
+        let gaps = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.kind == DiffKind::Gap);
+        for (at, _) in gaps {
+            prop_assert!(at > 0 && at + 1 < lines.len(), "{:?}", rows(lines));
+            prop_assert_ne!(lines[at - 1].kind, DiffKind::Gap);
+        }
+        Ok(())
+    }
+
+    /// Checks that no run of removed lines and no run of added lines is longer than
+    /// [`MAX_RUN_LINES`]. Remarks inside a run do not end it.
+    fn check_runs(lines: &[DiffLine]) -> Result<(), TestCaseError> {
+        let (mut removed_run, mut added_run) = (0, 0);
+        for line in lines {
+            match line.kind {
+                DiffKind::Removed => (removed_run, added_run) = (removed_run + 1, 0),
+                DiffKind::Added => (removed_run, added_run) = (0, added_run + 1),
+                DiffKind::Context | DiffKind::Gap => (removed_run, added_run) = (0, 0),
+                DiffKind::Remark => {}
+            }
+            prop_assert!(
+                removed_run <= MAX_RUN_LINES && added_run <= MAX_RUN_LINES,
+                "{:?}",
+                rows(lines)
+            );
+        }
+        Ok(())
+    }
+
+    /// Checks `lines` for two different texts against the texts and against the comparison
+    /// `similar` makes of them.
+    fn check_compared(
+        lines: &[DiffLine],
+        old_text: &str,
+        new_text: &str,
+    ) -> Result<(), TestCaseError> {
+        let (old_lines, new_lines) = (old_text.tokenize_lines(), new_text.tokenize_lines());
+        let (mut last_old, mut last_new) = (0, 0);
+        for line in lines {
+            match line.kind {
+                DiffKind::Removed => check_shown_line(line, &old_lines, &mut last_old)?,
+                DiffKind::Context | DiffKind::Added => {
+                    check_shown_line(line, &new_lines, &mut last_new)?;
+                }
+                DiffKind::Gap | DiffKind::Remark => {}
+            }
+        }
+        check_gaps(lines)?;
+        check_runs(lines)?;
+
+        let (removed, added) = (
+            count_of(lines, DiffKind::Removed),
+            count_of(lines, DiffKind::Added),
+        );
+        let shown = removed + added + count_of(lines, DiffKind::Context);
+        prop_assert!(shown <= MAX_LINES, "{shown}");
+        let counted: Vec<usize> = lines
+            .iter()
+            .filter(|line| line.kind == DiffKind::Remark)
+            .filter_map(|line| not_shown(&line.text))
+            .collect();
+        let diff = TextDiff::from_lines(old_text, new_text);
+        let changes: usize = diff
+            .grouped_ops(CONTEXT_LINES)
+            .iter()
+            .flatten()
+            .map(|op| diff.iter_changes(op).count())
+            .sum();
+        prop_assert_eq!(shown + counted.iter().sum::<usize>(), changes);
+        if counted.is_empty() {
+            prop_assert_eq!(removed + new_lines.len(), added + old_lines.len());
+        }
+        Ok(())
+    }
+
+    /// Checks the lines [`lines`] gives for `mine` and `theirs` against the versions.
+    fn check_lines(
+        kind: ConflictKind,
+        mine: Option<&[u8]>,
+        theirs: Option<&[u8]>,
+    ) -> Result<(), TestCaseError> {
+        let lines = lines(kind, mine, theirs);
+        let (old, new) = (Shown::of(mine), Shown::of(theirs));
+        match (old.text(), new.text()) {
+            (Some(old_text), Some(new_text)) if old_text == new_text => {
+                check_identical(&lines, &old, &new)
+            }
+            (Some(old_text), Some(new_text)) => check_compared(&lines, old_text, new_text),
+            _ => check_not_compared(&lines),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn diff_lines_show_the_versions_lines_within_the_limits(
+            (kind, mine, theirs) in conflict(),
+        ) {
+            check_lines(kind, mine.as_deref(), theirs.as_deref())?;
+        }
+
+        #[test]
+        fn versions_that_are_not_both_compared_get_one_line_each(
+            kind in conflict_kind(),
+            mine in prop::option::of(prop_oneof![
+                Just(b"a\0b\n".to_vec()),
+                Just(vec![0xff]),
+                Just(vec![b'a'; MAX_COMPARED_BYTES + 1]),
+                Just(b"a\n".to_vec()),
+            ]),
+            theirs in prop_oneof![
+                Just(b"\0".to_vec()),
+                Just(b"x\n\xfe".to_vec()),
+                Just(b"a\n".repeat(MAX_COMPARED_BYTES / 2 + 1)),
+            ],
+            swap in any::<bool>(),
+        ) {
+            let (mine, theirs) = if swap {
+                (Some(theirs), mine)
+            } else {
+                (mine, Some(theirs))
+            };
+            check_not_compared(&lines(kind, mine.as_deref(), theirs.as_deref()))?;
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn long_diffs_count_every_line_they_do_not_show(
+            kind in conflict_kind(),
+            (mine, theirs) in long_versions(),
+        ) {
+            check_lines(kind, mine.as_deref(), theirs.as_deref())?;
+        }
     }
 }
