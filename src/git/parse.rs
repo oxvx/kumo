@@ -192,6 +192,8 @@ pub(crate) fn redact_urls(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -406,5 +408,166 @@ mod tests {
             sanitize_stderr(cut_before_a_space.as_bytes()),
             "b".repeat(MAX_STDERR_BYTES - 1)
         );
+    }
+
+    /// `stderr` decoded with every control character other than a newline replaced by `?`.
+    fn printable(stderr: &[u8]) -> String {
+        String::from_utf8_lossy(stderr)
+            .chars()
+            .map(|c| if c.is_control() && c != '\n' { '?' } else { c })
+            .collect()
+    }
+
+    /// A line of error output of at most 90 bytes: lowercase text, control and bidi characters.
+    fn short_stderr_line() -> impl Strategy<Value = String> {
+        prop_oneof![
+            2 => "[a-z0-9 .:/@'\"가é\t\u{1b}\u{202e}\u{2066}]{0,30}",
+            1 => "[a-z \t\r\u{b}\u{c}\u{1b}\u{7f}\u{85}\u{202e}\u{2066}]{0,12}",
+        ]
+    }
+
+    /// A [`short_stderr_line`] or a line of up to 3600 bytes.
+    fn stderr_line() -> impl Strategy<Value = String> {
+        prop_oneof![9 => short_stderr_line(), 1 => "가{0,1200}"]
+    }
+
+    /// At most [`MAX_STDERR_LINES`] lines of [`short_stderr_line`] without `://`: at most 909
+    /// bytes, so [`sanitize_stderr`] cuts nothing.
+    fn short_stderr_without_urls() -> impl Strategy<Value = String> {
+        let line = short_stderr_line().prop_map(|mut line| {
+            while line.contains("://") {
+                line = line.replace("://", ":/");
+            }
+            line
+        });
+        prop::collection::vec(line, 0..=MAX_STDERR_LINES).prop_map(|lines| lines.join("\n"))
+    }
+
+    /// Up to 30 lines of [`stderr_line`].
+    fn stderr_text() -> impl Strategy<Value = String> {
+        prop::collection::vec(stderr_line(), 0..30).prop_map(|lines| lines.join("\n"))
+    }
+
+    /// A URL with credentials. The user starts with `USR` and the password with `PW`; no other
+    /// generated text contains either. The two are separated by `:` or by a control character
+    /// that is also whitespace.
+    fn credential_url() -> impl Strategy<Value = String> {
+        let user_info = (
+            prop::option::of("USR[a-z0-9]{0,6}"),
+            prop_oneof![
+                5 => Just(":"),
+                1 => Just("\t"),
+                1 => Just("\u{b}"),
+                1 => Just("\u{c}"),
+                1 => Just("\r"),
+                1 => Just("\u{85}"),
+            ],
+            "PW[A-Za-z0-9._~-]{2,6}@?[A-Za-z0-9._~-]{2,6}",
+        )
+            .prop_map(|(user, separator, password)| match user {
+                Some(user) => format!("{user}{separator}{password}"),
+                None => password,
+            });
+        (
+            prop::sample::select(vec!["https", "ssh", "git", "HTTPS"]),
+            user_info,
+            "[a-z]{1,8}",
+            prop::option::of(":[0-9]{1,5}"),
+            prop::option::of("/[a-z0-9./]{0,10}"),
+        )
+            .prop_map(|(scheme, user_info, host, port, path)| {
+                format!(
+                    "{scheme}://{user_info}@{host}{}{}",
+                    port.unwrap_or_default(),
+                    path.unwrap_or_default()
+                )
+            })
+    }
+
+    /// At most [`MAX_STDERR_LINES`] pieces, each a [`short_stderr_line`] or a [`credential_url`],
+    /// some quoted, and each followed by a space or a newline: at most [`MAX_STDERR_LINES`] lines
+    /// and 910 bytes, so [`sanitize_stderr`] cuts nothing.
+    fn text_with_urls() -> impl Strategy<Value = String> {
+        let piece = prop_oneof![
+            2 => short_stderr_line(),
+            1 => credential_url(),
+            1 => credential_url().prop_map(|url| format!("'{url}'")),
+        ];
+        let separator = prop_oneof![Just(" "), Just("\n")];
+        prop::collection::vec((piece, separator), 0..=MAX_STDERR_LINES).prop_map(|pieces| {
+            pieces
+                .into_iter()
+                .map(|(piece, separator)| piece + separator)
+                .collect()
+        })
+    }
+
+    /// Error output of any kind: arbitrary bytes, lines, lines with URLs, or lines with URLs
+    /// followed by lines that may be long enough to cut the URLs.
+    fn any_stderr() -> impl Strategy<Value = Vec<u8>> {
+        prop_oneof![
+            prop::collection::vec(any::<u8>(), 0..3000),
+            stderr_text().prop_map(String::into_bytes),
+            text_with_urls().prop_map(String::into_bytes),
+            (text_with_urls(), stderr_text())
+                .prop_map(|(urls, lines)| (urls + "\n" + &lines).into_bytes()),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn sanitized_stderr_is_printable_bounded_trimmed_and_stable(stderr in any_stderr()) {
+            let out = sanitize_stderr(&stderr);
+            prop_assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
+            prop_assert!(out.lines().count() <= MAX_STDERR_LINES, "{out:?}");
+            prop_assert!(out.len() <= MAX_STDERR_BYTES, "{}", out.len());
+            prop_assert_eq!(out.trim(), out.as_str());
+            prop_assert_eq!(sanitize_stderr(out.as_bytes()), out);
+        }
+
+        #[test]
+        fn sanitized_stderr_hides_users_and_passwords_in_urls(text in text_with_urls()) {
+            prop_assert!(
+                text.lines().count() <= MAX_STDERR_LINES && text.len() <= MAX_STDERR_BYTES,
+                "{text:?}"
+            );
+            let out = sanitize_stderr(text.as_bytes());
+            prop_assert!(!out.contains("USR") && !out.contains("PW"), "{text:?} -> {out:?}");
+        }
+
+        #[test]
+        fn short_stderr_without_urls_is_only_made_printable_and_trimmed(
+            stderr in short_stderr_without_urls(),
+        ) {
+            let expected = printable(stderr.as_bytes());
+            prop_assert_eq!(sanitize_stderr(stderr.as_bytes()), expected.trim());
+        }
+
+        #[test]
+        fn a_long_line_without_spaces_keeps_all_but_a_split_character(
+            line in "[a-z0-9.:@가é]{700,2500}",
+        ) {
+            let out = sanitize_stderr(line.as_bytes());
+            if line.len() > MAX_STDERR_BYTES {
+                prop_assert!(out.len() >= MAX_STDERR_BYTES - 3, "{}", out.len());
+                prop_assert!(line.ends_with(&out));
+            } else {
+                prop_assert_eq!(out, line);
+            }
+        }
+
+        #[test]
+        fn redacting_urls_twice_changes_nothing_more(
+            text in prop_oneof![
+                any::<String>(),
+                "[a-z:/@ '\"\t]{0,40}",
+                text_with_urls(),
+            ],
+        ) {
+            let once = redact_urls(&text);
+            prop_assert_eq!(redact_urls(&once), once);
+        }
     }
 }
