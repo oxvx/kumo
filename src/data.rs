@@ -9,7 +9,7 @@ use crate::data::entry::EntryId;
 
 pub const MANIFEST_FILE: &str = "kumo.toml";
 pub const ATTRIBUTES_FILE: &str = ".gitattributes";
-/// Contents of `.gitattributes` in a new data repository.
+/// The exact contents of `.gitattributes` in every commit that has a `kumo.toml`.
 pub const ATTRIBUTES_CONTENTS: &str = "store/* binary\n";
 pub const ENTRIES_DIR: &str = "entries";
 pub const STORE_DIR: &str = "store";
