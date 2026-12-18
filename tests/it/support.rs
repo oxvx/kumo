@@ -328,6 +328,23 @@ impl Remote {
         self.run_git_input(&["hash-object", "-w", "--stdin"], bytes)
     }
 
+    /// Writes each of `blobs` as a blob with one git command; their ids, in the same order.
+    pub fn write_blobs(&self, blobs: &[Vec<u8>]) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths = String::new();
+        for (n, bytes) in blobs.iter().enumerate() {
+            let path = dir.path().join(n.to_string());
+            std::fs::write(&path, bytes).unwrap();
+            paths.push_str(path.to_str().unwrap());
+            paths.push('\n');
+        }
+        let args = ["hash-object", "-w", "--stdin-paths"];
+        let out = self.run_git_input(&args, paths.as_bytes());
+        let ids: Vec<String> = out.lines().map(str::to_owned).collect();
+        assert_eq!(ids.len(), blobs.len());
+        ids
+    }
+
     /// Writes a tree object of `items` as they are, even when a name appears twice or a mode does
     /// not match the type of its object; its id. The items are sorted as git sorts them.
     pub fn write_tree(&self, items: &[RawTreeItem]) -> String {
@@ -419,10 +436,87 @@ impl RawTreeItem {
     }
 }
 
+/// The item of `top` named `name`.
+pub fn item_named(top: &[RawTreeItem], name: &str) -> RawTreeItem {
+    top.iter().find(|item| item.name == name).unwrap().clone()
+}
+
 /// `top` with `new` in place of the items of the same name, or added.
 pub fn put_item(top: &mut Vec<RawTreeItem>, new: RawTreeItem) {
     top.retain(|item| item.name != new.name);
     top.push(new);
+}
+
+/// One entry for [`set_entries`]: its id and the ids of its entry and store blobs.
+#[derive(Clone, Debug)]
+pub struct RawEntry {
+    pub id: String,
+    pub entry_blob: String,
+    pub store_blob: String,
+}
+
+/// `count` entries with the ids from `first` on, all with the entry blob `entry` and the store
+/// blob `store`.
+pub fn same_entries(first: u64, count: u64, entry: &str, store: &str) -> Vec<RawEntry> {
+    (first..first + count)
+        .map(|n| RawEntry {
+            id: format!("{n:012x}"),
+            entry_blob: entry.to_owned(),
+            store_blob: store.to_owned(),
+        })
+        .collect()
+}
+
+/// `count` valid entries with the ids from `first` on, each for its own path `~/.many-<n>`, all
+/// with the store blob `store`, written to `remote`.
+pub fn valid_entries(remote: &Remote, first: u64, count: u64, store: &str) -> Vec<RawEntry> {
+    let numbers: Vec<u64> = (first..first + count).collect();
+    let files: Vec<Vec<u8>> = numbers
+        .iter()
+        .map(|n| {
+            format!("path = \"~/.many-{n}\"\npermissions = \"0600\"\nencryption = \"file\"\n")
+                .into_bytes()
+        })
+        .collect();
+    numbers
+        .iter()
+        .zip(remote.write_blobs(&files))
+        .map(|(n, entry_blob)| RawEntry {
+            id: format!("{n:012x}"),
+            entry_blob,
+            store_blob: store.to_owned(),
+        })
+        .collect()
+}
+
+/// Makes `entries/` and `store/` of `top` hold those of the commit `keep`, when given, and
+/// `added`.
+pub fn set_entries(
+    remote: &Remote,
+    top: &mut Vec<RawTreeItem>,
+    keep: Option<&str>,
+    added: &[RawEntry],
+) {
+    for dir in ["entries", "store"] {
+        let mut items = keep.map_or_else(Vec::new, |keep| remote.tree_of(&format!("{keep}:{dir}")));
+        for added in added {
+            items.push(match dir {
+                "entries" => {
+                    RawTreeItem::new("100644", &added.entry_blob, &format!("{}.toml", added.id))
+                }
+                _ => RawTreeItem::new("100644", &added.store_blob, &added.id),
+            });
+        }
+        let tree = remote.write_tree(&items);
+        put_item(top, RawTreeItem::new("40000", &tree, dir));
+    }
+}
+
+/// Moves `main` of `m` to `commit`, fetched from its remote without the checks kumo's git makes,
+/// and without changing its index or work tree.
+pub fn point_main_at(m: &Machine, commit: &CommitId) {
+    m.run_git(&["fetch", "--quiet", "origin"]);
+    m.run_git(&["update-ref", "refs/heads/main", commit.as_str()]);
 }
 
 /// The bytes the hex digits `hex` stand for.
@@ -653,6 +747,22 @@ pub fn snapshot(m: &Machine, ctx: &Ctx) -> (Option<CommitId>, State, Vec<u8>) {
 pub fn dotenv_values(identifiers: &[&str]) -> Encryption {
     let identifiers = identifiers.iter().map(|&i| i.to_owned()).collect();
     Encryption::Values(Secrets::new(Syntax::Dotenv, identifiers).unwrap())
+}
+
+/// A dotenv file that assigns `A` 600 000 times. Values encryption of `A` stores it in more than
+/// 16 MiB.
+pub fn many_assignments() -> Vec<u8> {
+    "A=1\n".repeat(600_000).into_bytes()
+}
+
+/// A dotenv file that assigns `count` variables with long names, and the names.
+pub fn many_variables(count: usize) -> (Vec<u8>, Vec<String>) {
+    let names: Vec<String> = (0..count)
+        .map(|n| format!("A_RATHER_LONG_VARIABLE_NAME_{n:05}"))
+        .collect();
+    let mut lines: Vec<String> = names.iter().map(|name| format!("{name}=v")).collect();
+    lines.push(String::new());
+    (lines.join("\n").into_bytes(), names)
 }
 
 /// Two machines that track `~/.zshrc`: A added it with `zsh 1\n` and mode 0640 and pushed, and B

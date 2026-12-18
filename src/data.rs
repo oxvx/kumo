@@ -16,6 +16,13 @@ pub const STORE_DIR: &str = "store";
 /// The top-level paths kumo writes in the work tree, apart from temporary files.
 pub const KUMO_PATHS: [&str; 4] = [MANIFEST_FILE, ATTRIBUTES_FILE, ENTRIES_DIR, STORE_DIR];
 
+/// Most entries a commit may have.
+pub const MAX_ENTRIES: usize = 1000;
+/// Largest total size of the store files of a commit, in bytes.
+pub const MAX_STORE_BYTES: u64 = 256 * 1024 * 1024;
+/// Largest `kumo.toml` or entry file, in bytes.
+pub const MAX_TEXT_BYTES: u64 = 64 * 1024;
+
 /// `entries/<id>.toml`, relative to the work tree.
 pub fn entry_file(id: EntryId) -> String {
     format!("{ENTRIES_DIR}/{id}.toml")

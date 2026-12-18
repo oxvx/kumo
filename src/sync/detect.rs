@@ -5,96 +5,13 @@ use std::path::Path;
 
 use crate::crypto::{ContentHash, StoreKeys};
 use crate::data::codec;
-use crate::data::entry::{Entry, EntryId, id_from_file_name};
-use crate::data::{ENTRIES_DIR, STORE_DIR};
+use crate::data::entry::{Entry, EntryId};
 use crate::fs::home::{HomeFile, HomePath, read_home_file_if_present};
-use crate::git::{CommitId, Git, ItemKind, ObjectId, TreeItem};
+use crate::git::{Git, ObjectId};
 use crate::state::State;
 use crate::sync::Choice;
+use crate::sync::layout::EntryTree;
 use crate::{Error, Result};
-
-/// The blobs of one entry's two files: `entries/<id>.toml` and `store/<id>`.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct EntryBlobs {
-    pub entry_blob: ObjectId,
-    pub store_blob: ObjectId,
-}
-
-/// The entries of one commit, as blob ids.
-pub(crate) type EntryTree = BTreeMap<EntryId, EntryBlobs>;
-
-/// Lists the entries of `commit`. `entries/` and `store/` are each a directory or absent. Every item
-/// in them must be a blob (a file or a symlink) named for an id, and each id must have both.
-pub(crate) fn entry_tree(git: &Git, commit: &CommitId) -> Result<EntryTree> {
-    let mut entry_blobs = BTreeMap::new();
-    let entry_items = dir_items(
-        git,
-        commit,
-        ENTRIES_DIR,
-        "entries/ is a file, a symlink or a submodule",
-    )?;
-    for item in entry_items {
-        if item.mode.kind() != ItemKind::Blob {
-            return Err(Error::InvalidRepoLayout(
-                "an item in entries/ is a directory or a submodule",
-            ));
-        }
-        entry_blobs.insert(id_from_file_name(&item.name)?, item.object);
-    }
-    let mut store_blobs = BTreeMap::new();
-    let store_items = dir_items(
-        git,
-        commit,
-        STORE_DIR,
-        "store/ is a file, a symlink or a submodule",
-    )?;
-    for item in store_items {
-        if item.mode.kind() != ItemKind::Blob {
-            return Err(Error::InvalidRepoLayout(
-                "an item in store/ is a directory or a submodule",
-            ));
-        }
-        let id = item
-            .name
-            .parse::<EntryId>()
-            .map_err(|_| Error::InvalidEntryFileName(item.name.clone()))?;
-        store_blobs.insert(id, item.object);
-    }
-    if !entry_blobs.keys().eq(store_blobs.keys()) {
-        return Err(Error::InvalidRepoLayout(
-            "entries/ and store/ do not name the same ids",
-        ));
-    }
-    Ok(entry_blobs
-        .into_iter()
-        .zip(store_blobs.into_values())
-        .map(|((id, entry_blob), store_blob)| {
-            let blobs = EntryBlobs {
-                entry_blob,
-                store_blob,
-            };
-            (id, blobs)
-        })
-        .collect())
-}
-
-/// The items directly inside directory `dir` of `commit`; empty when `dir` is absent.
-/// [`Error::InvalidRepoLayout`] with `not_a_dir` when `dir` is there but not a directory.
-fn dir_items(
-    git: &Git,
-    commit: &CommitId,
-    dir: &str,
-    not_a_dir: &'static str,
-) -> Result<Vec<TreeItem>> {
-    let items = git.list_dir(commit, dir)?;
-    if items.is_empty()
-        && let Some(item) = git.top_item(commit, dir)?
-        && item.mode.kind() != ItemKind::Tree
-    {
-        return Err(Error::InvalidRepoLayout(not_a_dir));
-    }
-    Ok(items)
-}
 
 /// The result of [`predict_merge`].
 #[derive(Debug)]
@@ -299,6 +216,7 @@ mod tests {
     use super::*;
     use crate::data::entry::Encryption;
     use crate::fs::home::{FileId, HomePath};
+    use crate::sync::layout::EntryBlobs;
 
     #[test]
     fn a_backup_at_a_synced_path_is_refused_ignoring_case() {
@@ -324,6 +242,7 @@ mod tests {
         EntryBlobs {
             entry_blob: object(entry),
             store_blob: object(store),
+            store_size: 0,
         }
     }
 

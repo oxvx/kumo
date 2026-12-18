@@ -1,18 +1,19 @@
 use std::os::unix::fs::MetadataExt;
 
-use kumo::Error;
 use kumo::crypto::{ContentHash, StoreKeys};
-use kumo::data::codec;
 use kumo::data::entry::{Encryption, Entry, EntryId};
 use kumo::data::manifest::Manifest;
+use kumo::data::{MAX_STORE_BYTES, MAX_TEXT_BYTES, codec};
+use kumo::git::MAX_BLOB_BYTES;
 use kumo::ops::convert::{Converted, Inspection, convert, inspect};
 use kumo::ops::files::{Changes, NewFile, Scan, Variable, Variables, apply};
 use kumo::sync::{Choice, Conflict, ConflictKind, Ctx, Session, tracked_entries};
+use kumo::{Error, Source};
 
 use crate::support::{
     Answer, Machine, PASSPHRASE, ScriptedPrompts, World, dotenv_values, expect_unchanged,
-    home_path, new_pass, pass, resolving, run_git, snapshot, started, sync_confirming, sync_plan,
-    try_sync,
+    home_path, many_variables, new_pass, pass, point_main_at, resolving, run_git, set_entries,
+    snapshot, started, sync_confirming, sync_plan, try_sync, valid_entries,
 };
 
 const ENV: &[u8] = b"API_TOKEN=s3cr3t\nDB_PASSWORD=\"p w\"\nPORT=8080\n";
@@ -500,4 +501,64 @@ fn a_local_edit_on_another_machine_meets_a_converted_entry_as_a_home_conflict() 
     assert_eq!(w.a.read_home(".env").unwrap(), EDITED);
     assert_eq!(w.a.recorded_hash(id), ContentHash::of(EDITED));
     assert_eq!(w.a.git().head().unwrap(), w.b.git().head().unwrap());
+}
+
+#[test]
+fn a_conversion_whose_entry_file_would_be_too_large_is_refused_before_any_question() {
+    let (_remote, a, ctx) = started();
+    let (content, names) = many_variables(3000);
+    let ids = track(
+        &a,
+        &ctx,
+        &[(".env", &content, Encryption::File)],
+        new_pass(),
+    );
+    let before = snapshot(&a, &ctx);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let to = dotenv_values(&names);
+    let err = convert_with(&ctx, &mut Session::default(), ids[0], &to, []).unwrap_err();
+    assert!(
+        matches!(err, Error::EntryFileTooLarge { limit } if limit == MAX_TEXT_BYTES),
+        "{err}"
+    );
+    assert_eq!(snapshot(&a, &ctx), before);
+    a.assert_clean();
+}
+
+#[test]
+fn a_conversion_past_the_limit_on_stores_is_refused_before_the_data_repository_changes() {
+    let (remote, a, ctx) = started();
+    let ids = track(
+        &a,
+        &ctx,
+        &[(".env", b"A=1\n", Encryption::File)],
+        new_pass(),
+    );
+    sync_confirming(&ctx);
+    let old = head_store(&a, ids[0]).len();
+    let max_store_file = usize::try_from(MAX_BLOB_BYTES).unwrap();
+    assert_eq!(MAX_STORE_BYTES, 16 * MAX_BLOB_BYTES);
+    let commit = remote.commit_top(|remote, top| {
+        let full = remote.write_blob(&vec![0; max_store_file]);
+        let rest = remote.write_blob(&vec![0; max_store_file - old]);
+        let mut added = valid_entries(remote, 1, 15, &full);
+        added.extend(valid_entries(remote, 16, 1, &rest));
+        set_entries(remote, top, Some("main"), &added);
+    });
+    point_main_at(&a, &commit);
+    let before = snapshot(&a, &ctx);
+
+    let to = dotenv_values(&["A"]);
+    let err = convert_with(&ctx, &mut Session::default(), ids[0], &to, [pass()]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::StoreTooLarge {
+                limit: MAX_STORE_BYTES,
+                from: Source::Change
+            }
+        ),
+        "{err}"
+    );
+    assert_eq!(snapshot(&a, &ctx), before);
 }

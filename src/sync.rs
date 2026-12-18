@@ -4,6 +4,7 @@
 mod apply;
 pub mod commit;
 mod detect;
+mod layout;
 mod merge;
 mod run;
 pub mod safety;
@@ -14,9 +15,12 @@ use std::fmt;
 
 use secrecy::ExposeSecret;
 
+pub(crate) use layout::{
+    byte_size, check_encoded, check_entry_count, check_entry_file, check_store_total, read_upstream,
+};
 pub use run::run_sync;
-pub use status::{RepoStatus, TrackedEntry, status, tracked_entries, tracked_entry};
-pub(crate) use status::{tracked_entries_at, tracked_entry_at};
+pub use status::{RepoStatus, status, tracked_entries};
+pub(crate) use status::{Tracked, TrackedEntry, tracked_at, tracked_entry_at};
 
 use crate::config::{Config, MachineName};
 use crate::crypto::kdf::KdfParams;
@@ -28,7 +32,7 @@ use crate::data::manifest::Manifest;
 use crate::env::{Env, Paths};
 use crate::fs::home::HomePath;
 use crate::fs::lock::Lock;
-use crate::git::{CommitId, Divergence, Git, Running};
+use crate::git::{Divergence, Git, Running};
 use crate::{Error, Result};
 
 /// Times the passphrase is asked for before giving up.
@@ -334,14 +338,6 @@ pub fn new_sealed_key(
         return Err(Error::SelfCheckFailed("sealed key"));
     }
     Ok(Some((sealed_key, StoreKeys::derive(&data_key))))
-}
-
-/// The sealed key in the `kumo.toml` of `commit`, which must be in a format this build reads.
-pub(crate) fn sealed_key_at(git: &Git, commit: &CommitId) -> Result<Option<SealedKey>> {
-    let bytes = git
-        .show_file(commit, MANIFEST_FILE)?
-        .ok_or(Error::NotADataRepo)?;
-    Ok(Manifest::from_toml(&bytes)?.sealed_key)
 }
 
 #[cfg(test)]

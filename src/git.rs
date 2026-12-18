@@ -421,11 +421,6 @@ impl Git {
         self.verify_commit(&format!("refs/remotes/origin/{}", self.branch()?))
     }
 
-    /// Whether the repository has the commit object `commit`.
-    pub fn has_commit(&self, commit: &CommitId) -> Result<bool> {
-        Ok(self.verify_commit(commit.as_str())?.is_some())
-    }
-
     pub fn fetch(&self) -> Result<()> {
         let out = self.network_output(&["fetch", "--quiet", "--no-tags", "origin"])?;
         if out.status.success() {
@@ -717,16 +712,6 @@ impl Git {
         self.ls_tree(commit, None, "")
     }
 
-    /// The item named `name` at the top of the tree of `commit`. `None` when there is none.
-    pub fn top_item(&self, commit: &CommitId, name: &str) -> Result<Option<TreeItem>> {
-        let items = self.ls_tree(commit, Some(name), "")?;
-        match <[TreeItem; 1]>::try_from(items) {
-            Ok([item]) if item.name == name => Ok(Some(item)),
-            Err(items) if items.is_empty() => Ok(None),
-            _ => Err(Error::GitOutput { command: "ls-tree" }),
-        }
-    }
-
     /// `ls-tree -l -z --full-tree <commit> [-- <path>]`, read as [`parse::tree_items`] does with
     /// `dir_prefix`.
     fn ls_tree(
@@ -768,33 +753,19 @@ impl Git {
         parse::batch(&out, ids).ok_or_else(bad_output)
     }
 
-    /// The bytes of `path` in `commit`. `None` when the commit has no such file, including when
-    /// `path` is a directory there.
-    pub fn show_file(&self, commit: &CommitId, path: &str) -> Result<Option<Vec<u8>>> {
-        if !self.has_commit(commit)? {
-            return Err(Error::MissingCommit(commit.to_string()));
+    /// The size in bytes of the tree object each of `revs` names, in the same order; `None` for a
+    /// rev that names nothing or an object that is not a tree. Each rev must be one line without
+    /// spaces, such as `<commit>:<path>`.
+    pub fn tree_sizes(&self, revs: &[String]) -> Result<Vec<Option<u64>>> {
+        if revs.is_empty() {
+            return Ok(Vec::new());
         }
-        let Some(object) = self.verify_object(&format!("{commit}:{path}"))? else {
-            return Ok(None);
-        };
-        let Some(blob) = self.verify_object(&format!("{object}^{{blob}}"))? else {
-            return Ok(None);
-        };
-        self.run("cat-file", &["cat-file", "blob", blob.as_str()])
-            .map(Some)
-    }
-
-    /// The object id `rev` names. `None` when it names nothing.
-    fn verify_object(&self, rev: &str) -> Result<Option<ObjectId>> {
-        let out = self.output(&["rev-parse", "-q", "--verify", rev])?;
-        if !exit_zero_or_one("rev-parse", &out)? {
-            return Ok(None);
-        }
-        parse::object_id_line(&out.stdout)
-            .map(Some)
-            .ok_or(Error::GitOutput {
-                command: "rev-parse",
-            })
+        let mut input = revs.join("\n");
+        input.push('\n');
+        let out = self.run_with_input("cat-file", &["cat-file", "--batch-check"], &input)?;
+        parse::tree_sizes(&out, revs).ok_or(Error::GitOutput {
+            command: "cat-file",
+        })
     }
 
     /// How far `HEAD` and `other` have moved apart.

@@ -438,7 +438,7 @@ fn a_linked_entries_or_store_directory_is_refused() {
             &home_path(".zshrc"),
         );
         assert!(
-            matches!(result, Err(Error::InvalidRepoLayout(_))),
+            matches!(result, Err(Error::InvalidRepoLayout { .. })),
             "{dir}: {result:?}"
         );
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{dir}");

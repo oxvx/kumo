@@ -16,4 +16,4 @@ pub mod state;
 pub mod sync;
 pub mod tui;
 
-pub use error::{Error, Result};
+pub use error::{Error, Result, Source};

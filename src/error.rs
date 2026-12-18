@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 /// Bytes in a mebibyte, for sizes in messages.
 const MIB: u64 = 1024 * 1024;
 
+/// Bytes in a kibibyte, for sizes in messages.
+const KIB: u64 = 1024;
+
 /// Errors returned by the kumo library.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -34,8 +37,27 @@ pub enum Error {
     #[error("'{}' in entries/ or store/ is not named for an entry id", shown(.0))]
     InvalidEntryFileName(String),
 
-    #[error("the data repository does not have the layout kumo writes: {0}")]
-    InvalidRepoLayout(&'static str),
+    #[error("the data repository does not have the layout kumo writes: {reason}")]
+    InvalidRepoLayout { reason: &'static str, from: Source },
+
+    #[error(
+        "the data repository must contain only kumo.toml, .gitattributes, entries/ and store/; \
+         found '{}'",
+        shown(name)
+    )]
+    UnexpectedTopLevel { name: String, from: Source },
+
+    #[error("the data repository's .gitattributes is missing or is not the one kumo writes")]
+    InvalidAttributes { from: Source },
+
+    #[error("the data repository cannot have more than {limit} entries")]
+    TooManyEntries { limit: usize, from: Source },
+
+    #[error(
+        "the stored files of the data repository cannot be larger than {} MiB in total",
+        limit / MIB
+    )]
+    StoreTooLarge { limit: u64, from: Source },
 
     #[error("invalid path '{}': {reason}", shown(path))]
     InvalidHomePath { path: String, reason: &'static str },
@@ -164,9 +186,6 @@ pub enum Error {
     #[error("the data repository is not on a branch")]
     DetachedHead,
 
-    #[error("commit {} is not in the data repository", shown(.0))]
-    MissingCommit(String),
-
     #[error("this Mac has no name yet")]
     MachineNotSet,
 
@@ -224,6 +243,15 @@ pub enum Error {
     #[error("a file in the data repository is larger than {} MiB", limit / MIB)]
     BlobTooLarge { limit: u64 },
 
+    #[error(
+        "the variables chosen for encryption do not fit in one entry file of {} KiB",
+        limit / KIB
+    )]
+    EntryFileTooLarge { limit: u64 },
+
+    #[error("'{}' would be larger than {} MiB once encrypted", shown(path), limit / MIB)]
+    EncodedTooLarge { path: String, limit: u64 },
+
     #[error("the remote branch shares no history with the data repository")]
     UnrelatedHistories,
 
@@ -238,6 +266,23 @@ pub enum Error {
 
     #[error("the new {0} cannot be read back")]
     SelfCheckFailed(&'static str),
+}
+
+/// The commit in which a check of the data repository's layout or limits failed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    /// `HEAD` of the data repository on this Mac.
+    ThisMac,
+    /// A commit fetched from the remote.
+    Remote,
+    /// A commit an operation was about to make, before anything changed: the merge a sync
+    /// predicts, or a commit of changed or new files. Only the limits on entries and stores
+    /// name it.
+    Change,
+    /// The merge a sync made, which it has undone.
+    Merge,
+    /// The merge base of a sync: a commit that this Mac and the remote share.
+    MergeBase,
 }
 
 /// Text for a message, with control characters escaped.
@@ -325,5 +370,32 @@ mod tests {
     fn sizes_are_shown_in_mebibytes() {
         let message = Error::BlobTooLarge { limit: 16 * MIB }.to_string();
         assert!(message.contains("16 MiB"), "{message}");
+        let message = Error::EncodedTooLarge {
+            path: "~/.env".to_owned(),
+            limit: 16 * MIB,
+        }
+        .to_string();
+        assert_eq!(
+            message,
+            "'~/.env' would be larger than 16 MiB once encrypted"
+        );
+        let message = Error::EntryFileTooLarge { limit: 64 * KIB }.to_string();
+        assert!(message.ends_with("one entry file of 64 KiB"), "{message}");
+        let message = Error::StoreTooLarge {
+            limit: 256 * MIB,
+            from: Source::Remote,
+        }
+        .to_string();
+        assert!(message.contains("256 MiB"), "{message}");
+    }
+
+    #[test]
+    fn an_unexpected_top_level_name_is_escaped() {
+        let message = Error::UnexpectedTopLevel {
+            name: "README\u{1b}".to_owned(),
+            from: Source::Remote,
+        }
+        .to_string();
+        assert!(message.ends_with(r"found 'README\u{1b}'"), "{message}");
     }
 }

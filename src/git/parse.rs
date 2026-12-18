@@ -14,10 +14,37 @@ pub(crate) fn commit_id_line(out: &[u8]) -> Option<CommitId> {
     line.parse().ok()
 }
 
-/// One object id followed by a newline.
-pub(crate) fn object_id_line(out: &[u8]) -> Option<ObjectId> {
-    let line = std::str::from_utf8(out.strip_suffix(b"\n")?).ok()?;
-    line.parse().ok()
+/// `cat-file --batch-check` for `revs`: for each, `<id> <type> <size>`, `<id> submodule` for a
+/// submodule whose commit the repository lacks, or `<rev> missing` when it names nothing. The
+/// size of each tree, `None` for anything else.
+pub(crate) fn tree_sizes(out: &[u8], revs: &[String]) -> Option<Vec<Option<u64>>> {
+    let text = std::str::from_utf8(out.strip_suffix(b"\n")?).ok()?;
+    let lines: Vec<&str> = text.split('\n').collect();
+    if lines.len() != revs.len() {
+        return None;
+    }
+    lines
+        .iter()
+        .zip(revs)
+        .map(|(line, rev)| {
+            if line.strip_suffix(" missing") == Some(rev.as_str()) {
+                return Some(None);
+            }
+            if let Some(id) = line.strip_suffix(" submodule") {
+                return id.parse::<ObjectId>().ok().map(|_| None);
+            }
+            let mut fields = line.split(' ');
+            let (id, kind, size) = (fields.next()?, fields.next()?, fields.next()?);
+            if fields.next().is_some() || id.parse::<ObjectId>().is_err() {
+                return None;
+            }
+            if !size.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let size: u64 = size.parse().ok()?;
+            Some((kind == "tree").then_some(size))
+        })
+        .collect()
 }
 
 /// `rev-list --left-right --count HEAD...<other>`: `<ahead>\t<behind>\n`.
@@ -234,13 +261,33 @@ mod tests {
     }
 
     #[test]
-    fn reads_one_object_id_line() {
+    fn reads_tree_sizes_and_missing_objects() {
+        let revs = ["c:entries".to_owned(), "c:store".to_owned()];
         assert_eq!(
-            object_id_line(format!("{ID}\n").as_bytes()),
-            Some(ID.parse().unwrap())
+            tree_sizes(format!("{ID} tree 45\nc:store missing\n").as_bytes(), &revs),
+            Some(vec![Some(45), None])
         );
-        for bad in [ID.to_owned(), format!("{ID}\n{ID}\n"), "abc\n".to_owned()] {
-            assert_eq!(object_id_line(bad.as_bytes()), None, "{bad:?}");
+        assert_eq!(
+            tree_sizes(format!("{ID} blob 45\n{ID} tree 7\n").as_bytes(), &revs),
+            Some(vec![None, Some(7)])
+        );
+        assert_eq!(
+            tree_sizes(format!("{ID} submodule\n{ID} commit 9\n").as_bytes(), &revs),
+            Some(vec![None, None])
+        );
+        assert_eq!(
+            tree_sizes(format!("abc submodule\n{ID} tree 7\n").as_bytes(), &revs),
+            None
+        );
+        for bad in [
+            format!("{ID} tree 45\n"),
+            format!("{ID} tree 45\nc:entries missing\n"),
+            format!("{ID} tree -1\n{ID} tree 1\n"),
+            format!("{ID} tree 4 5\n{ID} tree 1\n"),
+            format!("abc tree 4\n{ID} tree 1\n"),
+            format!("{ID} tree 45\n{ID} tree 1"),
+        ] {
+            assert_eq!(tree_sizes(bad.as_bytes(), &revs), None, "{bad:?}");
         }
     }
 

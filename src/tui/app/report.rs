@@ -5,7 +5,6 @@ use std::error::Error as _;
 
 use super::files::{Item, unencrypted_secrets};
 use super::{Note, diff};
-use crate::Error;
 use crate::data::entry::Encryption;
 use crate::fs::home::HomePath;
 use crate::ops::convert::{Converted, Inspection};
@@ -15,6 +14,7 @@ use crate::sync::{Conflict, ConflictKind, Resolved, SyncOutcome, SyncPlan};
 use crate::tui::wording::{
     FORGET_EDITED_NOTE, choice_label, count, refusal_sentence, values_encrypted,
 };
+use crate::{Error, Source};
 
 /// The cells the kind of each line of a plan takes, so the paths after it line up.
 const PLAN_LABEL_CELLS: usize = 8;
@@ -51,6 +51,10 @@ const MERGE_HINT: &str = "kumo merges only the files it tracks. Merge the remote
 
 const CANNOT_ENCODE_HINT: &str = "Fix the file, or choose another encryption for it in Files.";
 
+/// The hint for a commit from the remote with other files at the top of the data repository.
+const REMOTE_TOP_LEVEL_HINT: &str = "Nothing was changed. The data repository must hold no other \
+                                     files; undo the change on the remote.";
+
 /// What git writes when it refuses the objects a fetch or a clone receives: when they fail
 /// `transfer.fsckObjects`, and when an item's mode does not match the type of its object.
 const FSCK_REFUSALS: [&str; 2] = ["fsck error", "index-pack failed"];
@@ -58,6 +62,30 @@ const FSCK_REFUSALS: [&str; 2] = ["fsck error", "index-pack failed"];
 /// The hint for a commit from the remote with files kumo does not write.
 const REMOTE_LAYOUT_HINT: &str =
     "Nothing was changed. The remote has files kumo does not write; undo the change on the remote.";
+
+/// The hint for a commit from the remote past the limits of the data repository.
+const REMOTE_LIMIT_HINT: &str = "Nothing was changed. The remote holds more than kumo can sync; \
+                                 undo the change on the remote.";
+
+/// The hint for a commit of this Mac that fails the checks of the data repository.
+const LOCAL_LAYOUT_HINT: &str =
+    "Undo the commit that changed it with git in a terminal in ~/.kumo.";
+
+/// The hint for a change that would take the data repository past its limits.
+const LIMIT_HINT: &str = "Nothing was changed. Track fewer files, then try again.";
+
+/// The hint for [`Error::EntryFileTooLarge`].
+const ENTRY_FILE_HINT: &str = "Nothing was changed. Choose fewer variables to encrypt, then try \
+                               again.";
+
+/// The hint for [`Error::EncodedTooLarge`].
+const ENCODED_HINT: &str = "Nothing was changed. Encrypt the whole file instead of its values, \
+                            then try again.";
+
+/// The hint for a merge base that fails the checks of the data repository.
+const MERGE_BASE_HINT: &str = "An earlier commit that this Mac and the remote share has files \
+                               kumo does not write; fix the history with git in ~/.kumo or on \
+                               the remote.";
 
 /// What a cancelled sync, apply of the files or change of an encryption tells the user.
 pub(crate) const CANCELLED: &str = "Cancelled. Nothing was changed.";
@@ -613,7 +641,28 @@ fn hint(error: &Error) -> Option<&'static str> {
         ),
         Error::RemoteHasDataKey => Some("Choose Sync in the menu, then add the file again."),
         Error::CannotEncode { .. } => Some(CANNOT_ENCODE_HINT),
+        Error::EntryFileTooLarge { .. } => Some(ENTRY_FILE_HINT),
+        Error::EncodedTooLarge { .. } => Some(ENCODED_HINT),
+        Error::UnexpectedTopLevel { from, .. } => Some(source_hint(*from, REMOTE_TOP_LEVEL_HINT)),
+        Error::InvalidAttributes { from } | Error::InvalidRepoLayout { from, .. } => {
+            Some(source_hint(*from, REMOTE_LAYOUT_HINT))
+        }
+        Error::TooManyEntries { from, .. } | Error::StoreTooLarge { from, .. } => {
+            Some(source_hint(*from, REMOTE_LIMIT_HINT))
+        }
         _ => None,
+    }
+}
+
+/// The hint for a commit from `from` that fails the checks of the data repository, with `remote`
+/// for a commit from the remote.
+fn source_hint(from: Source, remote: &'static str) -> &'static str {
+    match from {
+        Source::Remote => remote,
+        Source::ThisMac => LOCAL_LAYOUT_HINT,
+        Source::Change => LIMIT_HINT,
+        Source::Merge => MERGE_HINT,
+        Source::MergeBase => MERGE_BASE_HINT,
     }
 }
 
@@ -685,7 +734,51 @@ mod tests {
     }
 
     #[test]
-    fn objects_that_git_refuses_get_the_hint_of_the_remote() {
+    fn a_refused_commit_gets_the_hint_of_where_it_came_from() {
+        let top_level = |from| Error::UnexpectedTopLevel {
+            name: "README".to_owned(),
+            from,
+        };
+        let layout = |from| Error::InvalidRepoLayout {
+            reason: "an entry file is larger than 64 KiB",
+            from,
+        };
+        let entries = |from| Error::TooManyEntries { limit: 1, from };
+        let stores = |from| Error::StoreTooLarge { limit: 1, from };
+        let attributes = |from| Error::InvalidAttributes { from };
+        let cases = [
+            (top_level(Source::Remote), REMOTE_TOP_LEVEL_HINT),
+            (attributes(Source::Remote), REMOTE_LAYOUT_HINT),
+            (layout(Source::Remote), REMOTE_LAYOUT_HINT),
+            (entries(Source::Remote), REMOTE_LIMIT_HINT),
+            (stores(Source::Remote), REMOTE_LIMIT_HINT),
+            (top_level(Source::ThisMac), LOCAL_LAYOUT_HINT),
+            (attributes(Source::ThisMac), LOCAL_LAYOUT_HINT),
+            (layout(Source::ThisMac), LOCAL_LAYOUT_HINT),
+            (entries(Source::ThisMac), LOCAL_LAYOUT_HINT),
+            (stores(Source::ThisMac), LOCAL_LAYOUT_HINT),
+            (entries(Source::Change), LIMIT_HINT),
+            (stores(Source::Change), LIMIT_HINT),
+            (layout(Source::Merge), MERGE_HINT),
+            (stores(Source::Merge), MERGE_HINT),
+            (layout(Source::MergeBase), MERGE_BASE_HINT),
+            (top_level(Source::MergeBase), MERGE_BASE_HINT),
+            (Error::EntryFileTooLarge { limit: 1 }, ENTRY_FILE_HINT),
+            (
+                Error::EncodedTooLarge {
+                    path: "~/.env".to_owned(),
+                    limit: 1,
+                },
+                ENCODED_HINT,
+            ),
+        ];
+        for (error, hint) in cases {
+            assert_eq!(Report::from_error(&error).hint, Some(hint), "{error:?}");
+        }
+        assert_eq!(
+            Report::from_first_run_error(&attributes(Source::Remote)).hint,
+            Some(REMOTE_LAYOUT_HINT)
+        );
         let fsck = "error: object 4f8f: duplicateEntries: contains duplicate file entries\n\
                     fatal: fsck error in packed object";
         let mode = "error: object 6003 is a tree, not a blob\nfatal: index-pack failed";

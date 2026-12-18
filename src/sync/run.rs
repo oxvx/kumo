@@ -18,13 +18,14 @@ use crate::sync::apply::{self, HashRecord, HomeActions, HomeWrite};
 use crate::sync::commit::{
     RepoWrite, StartingHead, commit_message, encode_store, merge_subject, update_subject,
 };
-use crate::sync::detect::{self, Decision, EntryTree};
+use crate::sync::detect::{self, Decision};
+use crate::sync::layout::{self, EntryTree};
 use crate::sync::merge::MergeSession;
 use crate::sync::{
     Choice, Conflict, ConflictKind, Ctx, NO_SEALED_KEY, Prompts, Resolved, Session, SyncOutcome,
-    SyncPlan, Version, sealed_key_at,
+    SyncPlan, Version,
 };
-use crate::{Error, Result};
+use crate::{Error, Result, Source};
 
 /// Syncs the data repository with `origin`, and the home files with the data repository.
 ///
@@ -35,10 +36,12 @@ use crate::{Error, Result};
 /// when it pushes or pulls a commit, or when the remote branch has no commits. When every home
 /// file is applied without error, [`State::base_commit`] moves to `HEAD`. A home file to send that
 /// its entry's encryption cannot encode is refused as soon as the send is decided, before any
-/// later question. Until the last question is answered, only undoing a merge an earlier run left
-/// unfinished and fetching change the data repository; then [`StartingHead::clean`] refuses a git
-/// operation started meanwhile and, with [`Error::HeadMoved`], a `HEAD` moved meanwhile, before
-/// anything else changes.
+/// later question. The home files to send are encoded before the confirmation, and refused there
+/// when an entry file or a store would be too large, or the commit of the sends or the merge would
+/// pass the limits on entries and stores. Until the last question is answered, only undoing a
+/// merge an earlier run left unfinished and fetching change the data repository; then
+/// [`StartingHead::clean`] refuses a git operation started meanwhile and, with
+/// [`Error::HeadMoved`], a `HEAD` moved meanwhile, before anything else changes.
 pub fn run_sync(
     ctx: &Ctx,
     session: &mut Session,
@@ -100,6 +103,11 @@ pub fn run_sync(
         home,
         data_repo,
     )?;
+    let stores = match keys {
+        Some(keys) => encode_sends(keys, &actions.to_send)?,
+        None => Vec::new(),
+    };
+    check_send_limits(&sides, &actions, &stores)?;
     if let Some(upstream) = &sides.upstream {
         let sends = !actions.to_send.is_empty();
         actions.plan.divergence = Some(planned_divergence(git.divergence(upstream)?, sends));
@@ -108,11 +116,11 @@ pub fn run_sync(
         return Ok(SyncOutcome::Cancelled);
     }
 
-    if let Some(keys) = keys.filter(|_| !actions.to_send.is_empty()) {
-        let repo_write = RepoWrite::begin(ctx, &start)?;
-        commit_sends(repo_write, keys, &actions.to_send, &mut state)?;
-    } else {
+    if actions.to_send.is_empty() {
         start.clean(ctx)?;
+    } else {
+        let repo_write = RepoWrite::begin(ctx, &start)?;
+        commit_sends(repo_write, &actions.to_send, &stores, &mut state)?;
     }
     if !merge_upstream(ctx, git, &sides, &actions.choices)? {
         return Ok(SyncOutcome::NonEntryConflict);
@@ -212,26 +220,49 @@ struct Sides {
 
 impl Sides {
     /// Reads the sides of `head`, the commit of `HEAD` when the sync started.
+    /// `HEAD` and the upstream go through [`layout::read_commit`] and [`layout::read_upstream`],
+    /// the merge base through [`layout::read_merge_base`]. The predicted merge must stay within
+    /// the limits on entries and stores whichever side each conflict keeps.
     fn read(git: &Git, head: &CommitId) -> Result<Self> {
         let upstream = git.upstream_head()?;
-        let head_key = sealed_key_at(git, head)?;
-        let head_tree = detect::entry_tree(git, head)?;
+        let head_view = layout::read_commit(git, head)?;
+        let head_tree = head_view.tree;
         let (sealed_key, merge_base_tree, upstream_tree) = match &upstream {
             Some(upstream) => {
-                let upstream_key = sealed_key_at(git, upstream)?;
+                let upstream_view = layout::read_upstream(git, upstream)?;
                 let merge_base = git
                     .merge_base(head, upstream)?
                     .ok_or(Error::UnrelatedHistories)?;
-                let merge_base_key = sealed_key_at(git, &merge_base)?;
+                let merge_base_view = layout::read_merge_base(git, &merge_base)?;
                 (
-                    merge_sealed_keys(merge_base_key.as_ref(), head_key, upstream_key)?,
-                    detect::entry_tree(git, &merge_base)?,
-                    detect::entry_tree(git, upstream)?,
+                    merge_sealed_keys(
+                        merge_base_view.sealed_key.as_ref(),
+                        head_view.sealed_key,
+                        upstream_view.sealed_key,
+                    )?,
+                    merge_base_view.tree,
+                    upstream_view.tree,
                 )
             }
-            None => (head_key, head_tree.clone(), head_tree.clone()),
+            None => (head_view.sealed_key, head_tree.clone(), head_tree.clone()),
         };
         let prediction = detect::predict_merge(&merge_base_tree, &head_tree, &upstream_tree);
+        let conflict_sizes = prediction.conflict_ids.iter().map(|id| {
+            let size = |tree: &EntryTree| tree.get(id).map_or(0, |blobs| blobs.store_size);
+            size(&head_tree).max(size(&upstream_tree))
+        });
+        layout::check_entry_count(
+            prediction.tree.len() + prediction.conflict_ids.len(),
+            Source::Change,
+        )?;
+        layout::check_store_total(
+            prediction
+                .tree
+                .values()
+                .map(|blobs| blobs.store_size)
+                .chain(conflict_sizes),
+            Source::Change,
+        )?;
         let has_entries = !(prediction.tree.is_empty() && prediction.conflict_ids.is_empty());
         if has_entries && sealed_key.is_none() {
             return Err(Error::InvalidManifest(NO_SEALED_KEY));
@@ -594,19 +625,55 @@ fn planned_divergence(current: Divergence, sends: bool) -> Divergence {
     }
 }
 
-/// Encodes and commits `sends` with `repo_write`, recording them in `state`.
+/// The stores of `sends`, in their order, encoded with `keys`.
+fn encode_sends(keys: &StoreKeys, sends: &[HomeSend<'_>]) -> Result<Vec<Vec<u8>>> {
+    sends
+        .iter()
+        .map(|send| encode_store(send.id, send.entry, keys, send.bytes))
+        .collect()
+}
+
+/// Refuses sending `actions.to_send` with `stores`, in the same order, when an entry file it
+/// writes or one of `stores` would be too large, when the commit of the sends on `HEAD` would have
+/// too many entries, or when its stores, or those of the merge that keeps the choices of
+/// `actions`, would add up to more than the limit.
+fn check_send_limits(sides: &Sides, actions: &Actions<'_>, stores: &[Vec<u8>]) -> Result<()> {
+    for (send, stored) in actions.to_send.iter().zip(stores) {
+        if send.with_entry_file {
+            layout::check_entry_file(send.entry)?;
+        }
+        layout::check_encoded(send.entry, stored)?;
+    }
+    let mut at_head = layout::store_sizes(&sides.head_tree);
+    let mut merged = layout::store_sizes(&sides.predicted_tree);
+    for (id, choice) in &actions.choices {
+        let side = choice.pick(&sides.head_tree, &sides.upstream_tree);
+        if let Some(blobs) = side.get(id).filter(|_| sides.conflict_ids.contains(id)) {
+            merged.insert(*id, blobs.store_size);
+        }
+    }
+    for (send, stored) in actions.to_send.iter().zip(stores) {
+        at_head.insert(send.id, layout::byte_size(stored));
+        merged.insert(send.id, layout::byte_size(stored));
+    }
+    layout::check_entry_count(at_head.len(), Source::Change)?;
+    layout::check_store_total(at_head.into_values(), Source::Change)?;
+    layout::check_store_total(merged.into_values(), Source::Change)
+}
+
+/// Commits `sends` with their `stores`, in the same order, with `repo_write`, recording them in
+/// `state`.
 fn commit_sends(
     mut repo_write: RepoWrite<'_>,
-    keys: &StoreKeys,
     sends: &[HomeSend<'_>],
+    stores: &[Vec<u8>],
     state: &mut State,
 ) -> Result<()> {
-    for send in sends {
+    for (send, stored) in sends.iter().zip(stores) {
         if send.with_entry_file {
             repo_write.write_entry_file(send.id, send.entry)?;
         }
-        let stored = encode_store(send.id, send.entry, keys, send.bytes)?;
-        repo_write.write_store_file(send.id, &stored)?;
+        repo_write.write_store_file(send.id, stored)?;
         state.record(send.id, &send.entry.path, ContentHash::of(send.bytes));
     }
     let paths: Vec<&HomePath> = sends.iter().map(|send| &send.entry.path).collect();
@@ -630,7 +697,7 @@ fn merge_upstream(
     if git.is_ancestor(upstream, &head_before_merge)? {
         return Ok(true);
     }
-    let tree_before_merge = detect::entry_tree(git, &head_before_merge)?;
+    let tree_before_merge = layout::read_commit(git, &head_before_merge)?.tree;
     let prediction = detect::predict_merge(
         &sides.merge_base_tree,
         &tree_before_merge,
@@ -673,11 +740,12 @@ fn merge_upstream(
     }
 }
 
-/// Whether `HEAD` has the `expected` entries and the sealed key predicted for the merge.
+/// Whether `HEAD`, once [`layout::read_merged`] has checked it, has the `expected` entries and the
+/// sealed key predicted for the merge.
 fn merged_as_expected(git: &Git, sides: &Sides, expected: &EntryTree) -> Result<bool> {
     let merged_head = git.head()?.ok_or(Error::NotADataRepo)?;
-    Ok(detect::entry_tree(git, &merged_head)? == *expected
-        && sealed_key_at(git, &merged_head)? == sides.sealed_key)
+    let merged = layout::read_merged(git, &merged_head)?;
+    Ok(merged.tree == *expected && merged.sealed_key == sides.sealed_key)
 }
 
 /// Saves `state` with the time of this sync as `last_sync`.
@@ -745,6 +813,123 @@ mod tests {
                 planned,
                 "{current:?}, sends: {sends}"
             );
+        }
+    }
+
+    #[test]
+    fn sends_are_refused_when_head_or_the_merge_would_pass_the_store_limit() {
+        use crate::data::MAX_STORE_BYTES;
+        use crate::data::entry::Encryption;
+        use crate::sync::layout::EntryBlobs;
+
+        let id = |n: u8| -> EntryId { format!("{n:012x}").parse().unwrap() };
+        let blobs = |store_size| EntryBlobs {
+            entry_blob: "a".repeat(40).parse().unwrap(),
+            store_blob: "b".repeat(40).parse().unwrap(),
+            store_size,
+        };
+        let head_tree: EntryTree =
+            [(id(1), blobs(10)), (id(2), blobs(MAX_STORE_BYTES - 20))].into();
+        let mut predicted_tree = head_tree.clone();
+        let sides = |predicted_tree: EntryTree| Sides {
+            head_at_start: "c".repeat(40).parse().unwrap(),
+            upstream: None,
+            sealed_key: None,
+            merge_base_tree: head_tree.clone(),
+            head_tree: head_tree.clone(),
+            upstream_tree: predicted_tree.clone(),
+            predicted_tree,
+            conflict_ids: Vec::new(),
+        };
+        let entry = Entry {
+            path: "~/.a".parse().unwrap(),
+            permissions: "0600".parse().unwrap(),
+            encryption: Encryption::File,
+        };
+        let mut actions = Actions::default();
+        actions.to_send.push(HomeSend {
+            id: id(1),
+            entry: &entry,
+            bytes: b"",
+            with_entry_file: false,
+        });
+        let send =
+            |sides: &Sides, size: usize| check_send_limits(sides, &actions, &[vec![0; size]]);
+        let too_large = |result| {
+            matches!(
+                result,
+                Err(Error::StoreTooLarge {
+                    from: Source::Change,
+                    ..
+                })
+            )
+        };
+
+        let unchanged = sides(predicted_tree.clone());
+        assert!(send(&unchanged, 20).is_ok());
+        assert!(too_large(send(&unchanged, 21)));
+        predicted_tree.insert(id(3), blobs(1));
+        let with_upstream_entry = sides(predicted_tree);
+        assert!(send(&with_upstream_entry, 19).is_ok());
+        assert!(too_large(send(&with_upstream_entry, 20)));
+        let without_the_large_entry = sides([(id(1), blobs(10))].into());
+        assert!(too_large(send(&without_the_large_entry, 21)));
+
+        let conflicting = Sides {
+            upstream_tree: [(id(3), blobs(5))].into(),
+            conflict_ids: vec![id(3)],
+            ..sides(head_tree.clone())
+        };
+        for (choice, largest) in [(Choice::Theirs, 15), (Choice::Mine, 20)] {
+            let mut actions = Actions::default();
+            actions.choices.insert(id(3), choice);
+            actions.to_send.push(HomeSend {
+                id: id(1),
+                entry: &entry,
+                bytes: b"",
+                with_entry_file: false,
+            });
+            let send = |size: usize| check_send_limits(&conflicting, &actions, &[vec![0; size]]);
+            assert!(send(largest).is_ok(), "{choice:?}");
+            assert!(too_large(send(largest + 1)), "{choice:?}");
+        }
+    }
+
+    #[test]
+    fn a_send_that_writes_an_entry_file_too_large_is_refused() {
+        use crate::data::entry::Encryption;
+        use crate::data::syntax::{Secrets, Syntax};
+
+        let id: EntryId = "000000000001".parse().unwrap();
+        let names = (0..3000).map(|n| format!("A_RATHER_LONG_VARIABLE_NAME_{n:05}"));
+        let secrets = Secrets::new(Syntax::Dotenv, names.collect()).unwrap();
+        let entry = Entry {
+            path: "~/.env".parse().unwrap(),
+            permissions: "0600".parse().unwrap(),
+            encryption: Encryption::Values(secrets),
+        };
+        let sides = Sides {
+            head_at_start: "c".repeat(40).parse().unwrap(),
+            upstream: None,
+            sealed_key: None,
+            merge_base_tree: EntryTree::new(),
+            head_tree: EntryTree::new(),
+            upstream_tree: EntryTree::new(),
+            predicted_tree: EntryTree::new(),
+            conflict_ids: Vec::new(),
+        };
+        for with_entry_file in [false, true] {
+            let mut actions = Actions::default();
+            actions.to_send.push(HomeSend {
+                id,
+                entry: &entry,
+                bytes: b"",
+                with_entry_file,
+            });
+            let result = check_send_limits(&sides, &actions, &[vec![0; 10]]);
+            let refused = matches!(result, Err(Error::EntryFileTooLarge { .. }));
+            assert_eq!(refused, with_entry_file, "{result:?}");
+            assert!(refused || result.is_ok(), "{result:?}");
         }
     }
 

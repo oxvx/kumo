@@ -1,15 +1,19 @@
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use kumo::Error;
 use kumo::crypto::ContentHash;
-use kumo::git::CommitId;
-use kumo::ops::files::{Changes, apply};
-use kumo::sync::{Choice, ConflictKind, Resolved, Session, SyncOutcome, tracked_entries};
+use kumo::data::entry::Encryption;
+use kumo::data::{ATTRIBUTES_CONTENTS, MAX_ENTRIES, MAX_STORE_BYTES, MAX_TEXT_BYTES};
+use kumo::git::{CommitId, MAX_BLOB_BYTES};
+use kumo::ops::files::{Changes, NewFile, apply, list_files};
+use kumo::sync::{Choice, ConflictKind, Resolved, Session, SyncOutcome, status, tracked_entries};
+use kumo::{Error, Source};
 
 use crate::support::{
-    Answer, Machine, RawTreeItem, Remote, ScriptedPrompts, World, assert_no_merge,
-    comment_manifest, commits, expect_unchanged, home_path, new_pass, pass, pass_and_confirm,
-    put_item, resolving, started, sync_confirming, sync_counting, sync_plan, try_sync,
+    Answer, Machine, RawEntry, RawTreeItem, Remote, ScriptedPrompts, World, assert_no_merge,
+    comment_manifest, commits, dotenv_values, expect_unchanged, home_path, item_named,
+    many_assignments, new_pass, pass, pass_and_confirm, point_main_at, put_item, resolving,
+    same_entries, set_entries, started, sync_confirming, sync_counting, sync_plan, try_sync,
 };
 
 const BACKUP: &str = ".zshrc.kumo-mine";
@@ -807,7 +811,15 @@ fn a_sealed_key_removed_on_the_remote_is_refused() {
 fn an_entry_without_a_store_is_refused() {
     tampering_is_refused_before_the_key(
         |work| std::fs::remove_file(only_file(work, "store")).unwrap(),
-        |err| matches!(err, Error::InvalidRepoLayout(_)),
+        |err| {
+            matches!(
+                err,
+                Error::InvalidRepoLayout {
+                    from: Source::Remote,
+                    ..
+                }
+            )
+        },
     );
 }
 
@@ -820,12 +832,7 @@ fn a_remote_with_linked_entries_and_store_is_refused() {
                 std::os::unix::fs::symlink("missing", work.join(dir)).unwrap();
             }
         },
-        |err| {
-            matches!(
-                err,
-                Error::InvalidRepoLayout("entries/ is a file, a symlink or a submodule")
-            )
-        },
+        |err| layout_refused(err, "entries/ is a file, a symlink or a submodule"),
     );
 }
 
@@ -836,13 +843,13 @@ fn a_remote_with_a_linked_store_is_refused() {
             std::fs::remove_dir_all(work.join("store")).unwrap();
             std::os::unix::fs::symlink("missing", work.join("store")).unwrap();
         },
-        |err| {
-            matches!(
-                err,
-                Error::InvalidRepoLayout("store/ is a file, a symlink or a submodule")
-            )
-        },
+        |err| layout_refused(err, "store/ is a file, a symlink or a submodule"),
     );
+}
+
+/// Whether `err` refuses the layout of a commit from the remote for `reason`.
+fn layout_refused(err: &Error, reason: &str) -> bool {
+    matches!(err, Error::InvalidRepoLayout { reason: r, from: Source::Remote } if *r == reason)
 }
 
 /// [`refused_on`] `w` after the commit [`Remote::commit_top`] makes with `change`, before the
@@ -857,6 +864,247 @@ fn tree_tampering_is_refused(
         |remote| drop(remote.commit_top(change)),
         Vec::new(),
         expected,
+    );
+}
+
+/// [`tree_tampering_is_refused`] with the entries `added(remote)` in place of those at `main`.
+fn entries_are_refused(
+    w: &World,
+    added: impl FnOnce(&Remote) -> Vec<RawEntry>,
+    expected: fn(&Error) -> bool,
+) {
+    tree_tampering_is_refused(
+        w,
+        |remote, top| {
+            let added = added(remote);
+            set_entries(remote, top, None, &added);
+        },
+        expected,
+    );
+}
+
+/// [`refused_on`] `w` after `change` to a clone of the remote, before the passphrase is asked.
+fn edit_is_refused(w: &World, change: impl FnOnce(&Path), expected: fn(&Error) -> bool) {
+    refused_on(w, |remote| remote.edit(change), Vec::new(), expected);
+}
+
+/// Whether `err` is the [`Error::Parse`] of an entry file, which only a sync that passed the
+/// checks of the layout reaches.
+fn parsed_an_entry(err: &Error) -> bool {
+    matches!(err, Error::Parse { file, .. } if file.starts_with("entries/"))
+}
+
+/// A change to a clone of the remote and the error it must give.
+type Tampering = (fn(&Path), fn(&Error) -> bool);
+
+#[test]
+fn a_remote_with_another_file_or_folder_at_the_top_is_refused() {
+    let cases: [Tampering; 3] = [
+        (
+            |work| std::fs::write(work.join("README"), "x\n").unwrap(),
+            |err| matches!(err, Error::UnexpectedTopLevel { name, from: Source::Remote } if name == "README"),
+        ),
+        (
+            |work| {
+                std::fs::create_dir(work.join("docs")).unwrap();
+                std::fs::write(work.join("docs/x"), "x\n").unwrap();
+            },
+            |err| matches!(err, Error::UnexpectedTopLevel { name, .. } if name == "docs"),
+        ),
+        (
+            |work| std::os::unix::fs::symlink("kumo.toml", work.join("link")).unwrap(),
+            |err| matches!(err, Error::UnexpectedTopLevel { name, .. } if name == "link"),
+        ),
+    ];
+    let w = World::new();
+    for (change, expected) in cases {
+        edit_is_refused(&w, change, expected);
+    }
+}
+
+#[test]
+fn a_remote_with_a_submodule_or_another_case_of_a_name_is_refused() {
+    let w = World::new();
+    tree_tampering_is_refused(
+        &w,
+        |remote, top| {
+            let commit = remote.branch_tip("main");
+            top.push(RawTreeItem::new("160000", commit.as_str(), "module"));
+        },
+        |err| matches!(err, Error::UnexpectedTopLevel { name, .. } if name == "module"),
+    );
+    tree_tampering_is_refused(
+        &w,
+        |_, top| {
+            let manifest = item_named(top, "kumo.toml");
+            top.push(RawTreeItem::new("100644", &manifest.id, "Kumo.toml"));
+        },
+        |err| matches!(err, Error::UnexpectedTopLevel { name, .. } if name == "Kumo.toml"),
+    );
+    let module = |dir: &'static str| {
+        move |_: &Remote, top: &mut Vec<RawTreeItem>| {
+            let missing = "1234567890123456789012345678901234567890";
+            put_item(top, RawTreeItem::new("160000", missing, dir));
+        }
+    };
+    tree_tampering_is_refused(&w, module("entries"), |err| {
+        layout_refused(err, "entries/ is a file, a symlink or a submodule")
+    });
+    tree_tampering_is_refused(&w, module("store"), |err| {
+        layout_refused(err, "store/ is a file, a symlink or a submodule")
+    });
+}
+
+#[test]
+fn a_remote_with_other_attributes_is_refused() {
+    let cases: [fn(&Path); 6] = [
+        |work| std::fs::remove_file(work.join(".gitattributes")).unwrap(),
+        |work| std::fs::write(work.join(".gitattributes"), "* filter=lfs\n").unwrap(),
+        // As long as the file kumo writes, so it is read and compared.
+        |work| std::fs::write(work.join(".gitattributes"), "store/* BINARY\n").unwrap(),
+        |work| std::fs::write(work.join(".gitattributes"), "store/* binary\r\n").unwrap(),
+        |work| {
+            std::fs::remove_file(work.join(".gitattributes")).unwrap();
+            std::os::unix::fs::symlink("kumo.toml", work.join(".gitattributes")).unwrap();
+        },
+        |work| {
+            let path = work.join(".gitattributes");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        },
+    ];
+    let w = World::new();
+    for change in cases {
+        edit_is_refused(&w, change, |err| {
+            matches!(
+                err,
+                Error::InvalidAttributes {
+                    from: Source::Remote
+                }
+            )
+        });
+    }
+}
+
+#[test]
+fn the_attributes_are_checked_before_entries_and_store() {
+    tampering_is_refused_before_the_key(
+        |work| {
+            std::fs::remove_file(work.join(".gitattributes")).unwrap();
+            std::fs::remove_dir_all(work.join("entries")).unwrap();
+            std::fs::write(work.join("entries"), "x\n").unwrap();
+        },
+        |err| matches!(err, Error::InvalidAttributes { .. }),
+    );
+}
+
+#[test]
+fn a_remote_with_more_entries_than_the_limit_is_refused_before_reading_them() {
+    assert_eq!(MAX_ENTRIES, 1000);
+    let w = World::new();
+    let (entry, store) = (w.remote.write_blob(b"not toml"), w.remote.write_blob(b"x"));
+    entries_are_refused(
+        &w,
+        |_| same_entries(1, 1000, &entry, &store),
+        parsed_an_entry,
+    );
+    entries_are_refused(
+        &w,
+        |_| same_entries(1, 1001, &entry, &store),
+        |err| {
+            matches!(
+                err,
+                Error::TooManyEntries {
+                    limit: MAX_ENTRIES,
+                    from: Source::Remote
+                }
+            )
+        },
+    );
+}
+
+#[test]
+fn a_remote_whose_trees_are_too_large_to_list_is_refused() {
+    let w = World::new();
+    let (entry, store) = (w.remote.write_blob(b"not toml"), w.remote.write_blob(b"x"));
+    entries_are_refused(
+        &w,
+        |_| same_entries(1, 3000, &entry, &store),
+        |err| layout_refused(err, "entries/ has too many items"),
+    );
+    tree_tampering_is_refused(
+        &w,
+        |remote, top| {
+            let blob = remote.write_blob(b"x\n");
+            for n in 0..200 {
+                top.push(RawTreeItem::new("100644", &blob, &format!("extra-{n:04}")));
+            }
+        },
+        |err| layout_refused(err, "the top level has too many items"),
+    );
+}
+
+#[test]
+fn a_remote_with_stores_larger_than_the_limit_is_refused_before_reading_them() {
+    assert_eq!(MAX_STORE_BYTES, 16 * MAX_BLOB_BYTES);
+    let w = World::new();
+    let max_store_file = usize::try_from(MAX_BLOB_BYTES).unwrap();
+    let entry = w.remote.write_blob(b"not toml");
+    let full = w.remote.write_blob(&vec![0; max_store_file]);
+    let byte = w.remote.write_blob(b"x");
+    let over = w.remote.write_blob(&vec![0; max_store_file + 1]);
+    entries_are_refused(&w, |_| same_entries(1, 16, &entry, &full), parsed_an_entry);
+    entries_are_refused(
+        &w,
+        |_| {
+            let mut added = same_entries(1, 16, &entry, &full);
+            added.extend(same_entries(17, 1, &entry, &byte));
+            added
+        },
+        |err| {
+            matches!(
+                err,
+                Error::StoreTooLarge {
+                    limit: MAX_STORE_BYTES,
+                    from: Source::Remote
+                }
+            )
+        },
+    );
+    entries_are_refused(
+        &w,
+        |_| same_entries(1, 1, &entry, &over),
+        |err| layout_refused(err, "a store file is larger than 16 MiB"),
+    );
+}
+
+#[test]
+fn a_remote_with_an_entry_file_or_kumo_toml_larger_than_the_limit_is_refused() {
+    let limit = usize::try_from(MAX_TEXT_BYTES).unwrap();
+    assert_eq!(limit, 64 * 1024);
+    let w = World::new();
+    let store = w.remote.write_blob(b"x");
+    let largest = w.remote.write_blob(&vec![b'#'; limit]);
+    let over = w.remote.write_blob(&vec![b'#'; limit + 1]);
+    entries_are_refused(
+        &w,
+        |_| same_entries(1, 1, &largest, &store),
+        parsed_an_entry,
+    );
+    entries_are_refused(
+        &w,
+        |_| same_entries(1, 1, &over, &store),
+        |err| layout_refused(err, "an entry file is larger than 64 KiB"),
+    );
+    tree_tampering_is_refused(
+        &w,
+        |remote, top| {
+            let manifest = item_named(top, "kumo.toml");
+            let text = remote.run_git(&["cat-file", "blob", &manifest.id]);
+            let padding = "#".repeat(64 * 1024 + 1 - text.len() - 1);
+            let blob = remote.write_blob(format!("{padding}\n{text}").as_bytes());
+            put_item(top, RawTreeItem::new("100644", &blob, "kumo.toml"));
+        },
+        |err| layout_refused(err, "kumo.toml is larger than 64 KiB"),
     );
 }
 
@@ -919,4 +1167,275 @@ fn a_user_config_that_skips_the_checks_of_a_fetch_is_overridden() {
 fn lone_tree(remote: &Remote) -> String {
     let blob = remote.write_blob(b"lone\n");
     remote.write_tree(&[RawTreeItem::new("100644", &blob, "x")])
+}
+
+/// Makes `HEAD` of B a commit on it whose top level is that of `main` after `change`, which git
+/// would refuse to fetch, by fetching it without the checks kumo's git makes; the remote keeps
+/// its `main`.
+fn commit_unchecked_on_b(w: &World, change: impl FnOnce(&Remote, &mut Vec<RawTreeItem>)) {
+    let tip = w.remote.branch_tip("main");
+    let commit = w.remote.commit_top(change);
+    point_main_at(&w.b, &commit);
+    w.remote.reset_branch(&tip);
+}
+
+#[test]
+fn a_commit_of_this_mac_that_git_would_not_fetch_is_refused() {
+    type Case = (fn(&Remote, &mut Vec<RawTreeItem>), fn(&Error) -> bool);
+    let cases: [Case; 3] = [
+        (
+            |remote, top| {
+                let other = remote.write_blob(b"* filter=evil\n");
+                top.push(RawTreeItem::new("100644", &other, ".gitattributes"));
+            },
+            |err| {
+                matches!(err, Error::InvalidRepoLayout { reason, from: Source::ThisMac }
+                    if *reason == "a name appears twice in one folder")
+            },
+        ),
+        (
+            |remote, top| {
+                let mut items = remote.tree_of("main:entries");
+                items.push(items[0].clone());
+                let tree = remote.write_tree(&items);
+                put_item(top, RawTreeItem::new("40000", &tree, "entries"));
+            },
+            |err| {
+                matches!(err, Error::InvalidRepoLayout { reason, .. }
+                    if *reason == "a name appears twice in one folder")
+            },
+        ),
+        (
+            |remote, top| {
+                let lone = lone_tree(remote);
+                put_item(top, RawTreeItem::new("100644", &lone, "kumo.toml"));
+            },
+            |err| {
+                matches!(
+                    err,
+                    Error::GitOutput {
+                        command: "cat-file"
+                    }
+                )
+            },
+        ),
+    ];
+    let w = World::new();
+    let head = w.b.git().head().unwrap().unwrap();
+    for (change, expected) in cases {
+        commit_unchecked_on_b(&w, change);
+        let err = status(&w.b_ctx).unwrap_err();
+        assert!(expected(&err), "{err}");
+        point_main_at(&w.b, &head);
+    }
+}
+
+#[test]
+fn a_merge_that_fails_the_checks_is_undone_and_named_as_the_merge() {
+    let w = World::new();
+    w.remote.edit(|work| comment_manifest(work, "theirs"));
+    comment_manifest(&w.b.repo(), "mine");
+    w.b.run_git(&["commit", "--quiet", "-am", "Comment"]);
+    // A merge driver of the user's that leaves a `kumo.toml` larger than kumo reads.
+    let driver = w.b.home().join("grow.sh");
+    std::fs::write(
+        &driver,
+        "#!/bin/sh\n{ head -c 70000 /dev/zero | tr '\\0' '#'; echo; cat \"$2\"; } > \"$1.new\" \
+         && mv \"$1.new\" \"$1\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        w.b.repo().join(".git/info/attributes"),
+        "kumo.toml merge=grow\n",
+    )
+    .unwrap();
+    let command = format!("{} %A %B", driver.display());
+    w.b.run_git(&["config", "merge.grow.driver", &command]);
+    let check = expect_unchanged(&w.b, &w.remote);
+
+    let err = try_sync(&w.b_ctx, pass_and_confirm()).unwrap_err();
+    assert!(
+        matches!(&err, Error::InvalidRepoLayout { reason, from: Source::Merge }
+            if *reason == "kumo.toml is larger than 64 KiB"),
+        "{err}"
+    );
+    check();
+}
+
+#[test]
+fn a_merge_with_more_entries_than_the_limit_is_refused_before_anything_changes() {
+    let w = World::new();
+    let base = w.remote.branch_tip("main");
+    let entry = w.remote.write_blob(b"not toml");
+    let store = w.remote.write_blob(b"x");
+    w.remote.commit_top(|remote, top| {
+        set_entries(
+            remote,
+            top,
+            Some("main"),
+            &same_entries(1, 600, &entry, &store),
+        );
+    });
+    w.b.run_git(&["fetch", "--quiet", "origin"]);
+    w.b.run_git(&["reset", "--quiet", "--hard", "origin/main"]);
+    let mut top = w.remote.tree_of(base.as_str());
+    let added = same_entries(601, 600, &entry, &store);
+    set_entries(&w.remote, &mut top, Some(base.as_str()), &added);
+    let tree = w.remote.write_tree(&top);
+    w.remote.commit_tree_on(&base, &tree);
+
+    let check = expect_unchanged(&w.b, &w.remote);
+    let err = try_sync(&w.b_ctx, []).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::TooManyEntries {
+                limit: MAX_ENTRIES,
+                from: Source::Change
+            }
+        ),
+        "{err}"
+    );
+    check();
+    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"zsh 1\n");
+}
+
+#[test]
+fn a_merge_base_is_not_held_to_the_top_level_the_attributes_and_the_limits() {
+    let w = World::new();
+    let readme = w.remote.write_blob(b"old\n");
+    let tampered = w.remote.commit_top(|remote, top| {
+        top.retain(|item| item.name != ".gitattributes");
+        top.push(RawTreeItem::new("100644", &readme, "README"));
+        let max_store_file = usize::try_from(MAX_BLOB_BYTES).unwrap();
+        let large = remote.write_blob(&vec![0; max_store_file + 1]);
+        let added = same_entries(1, 1, &remote.write_blob(b"not toml"), &large);
+        set_entries(remote, top, Some("main"), &added);
+    });
+    let large = ["entries/000000000001.toml", "store/000000000001"];
+    w.b.run_git(&["fetch", "--quiet", "origin"]);
+    w.b.run_git(&["reset", "--quiet", "--hard", "origin/main"]);
+    w.b.run_git(&["rm", "--quiet", "README", large[0], large[1]]);
+    std::fs::write(w.b.repo().join(".gitattributes"), ATTRIBUTES_CONTENTS).unwrap();
+    w.b.run_git(&["add", ".gitattributes"]);
+    w.b.run_git(&["commit", "--quiet", "-m", "Undo"]);
+    w.remote.edit(|work| {
+        for path in ["README", large[0], large[1]] {
+            std::fs::remove_file(work.join(path)).unwrap();
+        }
+        std::fs::write(work.join(".gitattributes"), ATTRIBUTES_CONTENTS).unwrap();
+        comment_manifest(work, "theirs");
+    });
+    assert_eq!(
+        w.b.run_git(&["merge-base", "HEAD", "origin/main"])
+            .trim_end(),
+        tampered.as_str(),
+        "the fetch of the sync finds the same merge base"
+    );
+
+    sync_confirming(&w.b_ctx);
+    assert_no_merge(&w.b);
+    w.b.assert_clean();
+    assert!(!w.b.repo().join("README").exists());
+    assert_eq!(
+        w.remote.branch_tip("main"),
+        w.b.git().head().unwrap().unwrap()
+    );
+}
+
+#[test]
+fn a_send_whose_store_would_be_too_large_is_refused_before_the_confirmation() {
+    let w = World::new();
+    w.a.write_home(".env", b"A=1\n", 0o600);
+    let changes = Changes {
+        untrack: Vec::new(),
+        add: vec![NewFile {
+            path: home_path(".env"),
+            encryption: dotenv_values(&["A"]),
+        }],
+    };
+    let mut prompts = ScriptedPrompts::new([pass()]);
+    apply(&w.a_ctx, &mut Session::default(), &mut prompts, &changes)
+        .unwrap()
+        .unwrap();
+    sync_confirming(&w.a_ctx);
+    sync_confirming(&w.b_ctx);
+    w.b.write_home(".env", &many_assignments(), 0o600);
+    let check = expect_unchanged(&w.b, &w.remote);
+    let err = try_sync(&w.b_ctx, [pass()]).unwrap_err();
+    assert!(
+        matches!(&err, Error::EncodedTooLarge { path, limit: MAX_BLOB_BYTES } if path == "~/.env"),
+        "{err}"
+    );
+    check();
+}
+
+#[test]
+fn a_merge_base_with_an_entry_without_a_store_is_refused() {
+    let w = World::new();
+    let lone = "entries/000000000001.toml";
+    let tampered = w.remote.commit_top(|remote, top| {
+        let mut items = remote.tree_of("main:entries");
+        items.push(RawTreeItem::new(
+            "100644",
+            &remote.write_blob(b"not toml"),
+            "000000000001.toml",
+        ));
+        let tree = remote.write_tree(&items);
+        put_item(top, RawTreeItem::new("40000", &tree, "entries"));
+    });
+    w.b.run_git(&["fetch", "--quiet", "origin"]);
+    w.b.run_git(&["reset", "--quiet", "--hard", "origin/main"]);
+    w.b.run_git(&["rm", "--quiet", lone]);
+    w.b.run_git(&["commit", "--quiet", "-m", "Undo"]);
+    w.remote.edit(|work| {
+        std::fs::remove_file(work.join(lone)).unwrap();
+        comment_manifest(work, "theirs");
+    });
+    let merge_base = w.b.run_git(&["merge-base", "HEAD", "origin/main"]);
+    assert_eq!(merge_base.trim_end(), tampered.as_str());
+
+    let check = expect_unchanged(&w.b, &w.remote);
+    let err = try_sync(&w.b_ctx, []).unwrap_err();
+    assert!(
+        matches!(&err, Error::InvalidRepoLayout { reason, from: Source::MergeBase }
+            if *reason == "entries/ and store/ do not name the same ids"),
+        "{err}"
+    );
+    check();
+}
+
+#[test]
+fn a_file_committed_beside_the_data_on_this_mac_is_refused_everywhere() {
+    let w = World::new();
+    w.b.write("README", b"mine\n");
+    w.b.run_git(&["add", "README"]);
+    w.b.run_git(&["commit", "--quiet", "-m", "Readme"]);
+    w.b.write_home(".bashrc", b"b\n", 0o600);
+    let check = expect_unchanged(&w.b, &w.remote);
+    let refused = |result: kumo::Result<()>| {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                Error::UnexpectedTopLevel { name, from: Source::ThisMac } if name == "README"
+            ),
+            "{err}"
+        );
+    };
+    refused(status(&w.b_ctx).map(drop));
+    refused(list_files(&w.b_ctx, &[]).map(drop));
+    let changes = Changes {
+        untrack: Vec::new(),
+        add: vec![NewFile {
+            path: home_path(".bashrc"),
+            encryption: Encryption::File,
+        }],
+    };
+    let mut prompts = ScriptedPrompts::new([]);
+    refused(apply(&w.b_ctx, &mut Session::default(), &mut prompts, &changes).map(drop));
+    refused(try_sync(&w.b_ctx, []).map(drop));
+    check();
+    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"zsh 1\n");
 }

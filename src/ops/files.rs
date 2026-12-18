@@ -17,9 +17,10 @@ use crate::state::State;
 use crate::sync::commit::{RepoWrite, StartingHead, encode_store, files_subject};
 use crate::sync::safety::{self, SecretWarning};
 use crate::sync::{
-    Ctx, Prompts, Session, new_sealed_key, sealed_key_at, tracked_entries, tracked_entries_at,
+    Ctx, Prompts, Session, Tracked, byte_size, check_encoded, check_entry_count, check_entry_file,
+    check_store_total, new_sealed_key, read_upstream, tracked_at, tracked_entries,
 };
-use crate::{Error, Result};
+use crate::{Error, Result, Source};
 
 /// What a file is for, in the order the list shows the groups.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -299,7 +300,11 @@ fn file_state(
 ///
 /// The entries are read from `HEAD`, like [`list_files`]. The home files to add are read and
 /// checked against the entries that stay, against each other and against their encryption before
-/// any question. The passphrase is asked only when a file is added. The first data key is created
+/// any question, and so are the number of entries after the commit, against
+/// [`crate::data::MAX_ENTRIES`], and the size of each new entry file, against
+/// [`crate::data::MAX_TEXT_BYTES`]; each new store, against [`crate::git::MAX_BLOB_BYTES`], and
+/// the total size of the stores after the commit, against [`crate::data::MAX_STORE_BYTES`], are
+/// checked once they are encoded, before the data repository changes. The passphrase is asked only when a file is added. The first data key is created
 /// only when the remote has none: [`Error::RemoteHasDataKey`] otherwise. A new data key is kept in
 /// `session` only once the commit and the state are saved. Until the last question is answered,
 /// only undoing a merge an earlier run left unfinished and fetching change the data repository;
@@ -317,7 +322,11 @@ pub fn apply(
     let start = StartingHead::read(ctx)?;
     let data_repo = &ctx.paths().data_repo;
     let home = &ctx.env().home;
-    let entries = tracked_entries_at(ctx.git(), start.commit())?;
+    let Tracked {
+        sealed_key,
+        entries,
+        mut store_sizes,
+    } = tracked_at(ctx.git(), start.commit())?;
     let untracked = untracked_paths(&entries, &changes.untrack)?;
     let staying: Vec<&Entry> = entries
         .iter()
@@ -325,19 +334,27 @@ pub fn apply(
         .map(|(_, entry)| entry)
         .collect();
     let files = read_new_files(home, data_repo, &staying, &changes.add)?;
+    check_entry_count(staying.len() + files.len(), Source::Change)?;
     let mut state = State::load(&ctx.paths().state)?;
     let new = new_entries(data_repo, &entries, changes, &files)?;
     for NewEntry { entry, file, .. } in &new {
         codec::check_encodable(entry, &file.bytes)?;
+        check_entry_file(entry)?;
     }
     let Some(Encoded {
         stores,
         new_key,
         new_keys,
-    }) = encode_new(ctx, &start, session, prompts, &new)?
+    }) = encode_new(ctx, sealed_key.as_ref(), session, prompts, &new)?
     else {
         return Ok(None);
     };
+    for (NewEntry { entry, .. }, stored) in new.iter().zip(&stores) {
+        check_encoded(entry, stored)?;
+    }
+    store_sizes.retain(|id, _| !changes.untrack.contains(id));
+    let new_sizes = stores.iter().map(|stored| byte_size(stored));
+    check_store_total(store_sizes.into_values().chain(new_sizes), Source::Change)?;
 
     let mut repo_write = RepoWrite::begin(ctx, &start)?;
     if let Some(sealed_key) = new_key {
@@ -468,13 +485,13 @@ fn new_entries<'f>(
     Ok(new)
 }
 
-/// The stores of `new`, encoded with the data key sealed in the `kumo.toml` of `start` and
-/// unlocked with `session`, or, when there is none, with a new data key whose sealed key is
-/// returned for `kumo.toml`. [`Error::RemoteHasDataKey`] when the upstream already has one. Asks
-/// nothing when `new` is empty. `None` when the user cancels.
+/// The stores of `new`, encoded with the data key `sealed_key` seals, the one of `HEAD`, unlocked
+/// with `session`, or, when there is none, with a new data key whose sealed key is returned for
+/// `kumo.toml`. [`Error::RemoteHasDataKey`] when the upstream already has one. Asks nothing when
+/// `new` is empty. `None` when the user cancels.
 fn encode_new(
     ctx: &Ctx,
-    start: &StartingHead,
+    sealed_key: Option<&SealedKey>,
     session: &mut Session,
     prompts: &mut dyn Prompts,
     new: &[NewEntry<'_>],
@@ -486,11 +503,7 @@ fn encode_new(
             new_keys: None,
         }));
     }
-    let sealed_key = match start.commit() {
-        Some(head) => sealed_key_at(ctx.git(), head)?,
-        None => None,
-    };
-    if let Some(sealed_key) = &sealed_key {
+    if let Some(sealed_key) = sealed_key {
         let Some(keys) = session.unlock(sealed_key, prompts)? else {
             return Ok(None);
         };
@@ -522,12 +535,13 @@ fn encode_all(new: &[NewEntry<'_>], keys: &StoreKeys) -> Result<Vec<Vec<u8>>> {
         .collect()
 }
 
-/// Fetches, then whether the upstream's `kumo.toml` has a sealed key. When the fetch fails, the
-/// upstream fetched before is used; `false` when there is none.
+/// Fetches, then whether the upstream's `kumo.toml` has a sealed key, once [`read_upstream`] has
+/// checked the upstream. When the fetch fails, the upstream fetched before is used; `false` when
+/// there is none.
 fn upstream_has_sealed_key(git: &Git) -> Result<bool> {
     git.fetch().ok();
     match git.upstream_head()? {
-        Some(upstream) => Ok(sealed_key_at(git, &upstream)?.is_some()),
+        Some(upstream) => Ok(read_upstream(git, &upstream)?.sealed_key.is_some()),
         None => Ok(false),
     }
 }

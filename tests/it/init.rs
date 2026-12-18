@@ -1,13 +1,13 @@
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
-use kumo::Error;
 use kumo::config::{Appearance, Config};
 use kumo::data::ATTRIBUTES_CONTENTS;
 use kumo::git::Running;
 use kumo::ops::init::name_machine;
 use kumo::state::State;
 use kumo::sync::Ctx;
+use kumo::{Error, Source};
 
 use crate::support::{Machine, RawTreeItem, Remote, test_kdf};
 
@@ -114,11 +114,59 @@ fn an_existing_data_repository_is_used_as_it_is() {
     assert_eq!(ctx.machine_name().as_str(), "Test B");
 
     let bare = Remote::new();
-    seed(&bare, &[("kumo.toml", b"format = 1\n")]);
+    seed(
+        &bare,
+        &[
+            ("kumo.toml", b"# kept\nformat = 1\n"),
+            (".gitattributes", ATTRIBUTES_CONTENTS.as_bytes()),
+        ],
+    );
     let c = Machine::new("Test C");
     drop(c.first_run(&bare));
-    assert!(!c.repo().join(".gitattributes").exists());
+    assert_eq!(
+        std::fs::read(c.repo().join("kumo.toml")).unwrap(),
+        b"# kept\nformat = 1\n"
+    );
     assert_eq!(c.git().head().unwrap(), Some(bare.branch_tip("main")));
+}
+
+#[test]
+fn remotes_that_fail_the_checks_of_a_data_repository_are_refused() {
+    let manifest: (&str, &[u8]) = ("kumo.toml", b"format = 1\n");
+    let attributes: (&str, &[u8]) = (".gitattributes", ATTRIBUTES_CONTENTS.as_bytes());
+    let other_file = Remote::new();
+    seed(&other_file, &[manifest, attributes, ("README", b"hello\n")]);
+    let no_attributes = Remote::new();
+    seed(&no_attributes, &[manifest]);
+    let other_attributes = Remote::new();
+    seed(
+        &other_attributes,
+        &[manifest, (".gitattributes", b"* text\n")],
+    );
+
+    let m = Machine::new("Test A");
+    let refused = m.try_first_run(&other_file).err();
+    assert!(
+        matches!(
+            &refused,
+            Some(Error::UnexpectedTopLevel { name, from: Source::Remote }) if name == "README"
+        ),
+        "{refused:?}"
+    );
+    assert_nothing_left(&m);
+    for remote in [&no_attributes, &other_attributes] {
+        let refused = m.try_first_run(remote).err();
+        assert!(
+            matches!(
+                refused,
+                Some(Error::InvalidAttributes {
+                    from: Source::Remote
+                })
+            ),
+            "{refused:?}"
+        );
+        assert_nothing_left(&m);
+    }
 }
 
 #[test]

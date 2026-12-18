@@ -1,16 +1,19 @@
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 
-use kumo::Error;
 use kumo::data::entry::{Encryption, EntryId};
+use kumo::data::{MAX_ENTRIES, MAX_STORE_BYTES, MAX_TEXT_BYTES};
+use kumo::git::MAX_BLOB_BYTES;
 use kumo::ops::files::{
     AddedFile, Applied, Changes, FileRow, FileState, Group, NewFile, Refusal, Scan, Variable,
     Variables, apply, list_files,
 };
 use kumo::sync::{Ctx, Session, status, tracked_entries};
+use kumo::{Error, Source};
 
 use crate::support::{
-    Answer, ScriptedPrompts, World, add, dotenv_values, home_path, new_pass, pass,
-    pass_and_confirm, snapshot, started, sync_confirming, sync_plan,
+    Answer, ScriptedPrompts, World, add, dotenv_values, home_path, many_variables, new_pass, pass,
+    pass_and_confirm, point_main_at, set_entries, snapshot, started, sync_confirming, sync_plan,
+    valid_entries,
 };
 
 /// [`apply`] with a new session and scripted answers.
@@ -468,7 +471,10 @@ fn a_head_whose_entries_or_store_is_not_a_directory_is_refused() {
         a.run_git(&["commit", "--quiet", "-m", "Replace"]);
 
         let check = |err: Error| match err {
-            Error::InvalidRepoLayout(message) => assert_eq!(message, expected, "{dir}"),
+            Error::InvalidRepoLayout {
+                reason,
+                from: Source::ThisMac,
+            } => assert_eq!(reason, expected, "{dir}"),
             other => panic!("{dir}: {other}"),
         };
         check(status(&ctx).unwrap_err());
@@ -556,22 +562,21 @@ enum Item {
     Dir,
     /// A symlink, committed with a store file of the same id.
     Link,
+    /// An executable file.
+    Executable,
 }
 
-/// The error [`an_odd_item_in_entries_or_store_is_refused`] expects, with its name, message or
-/// file.
+/// The error [`an_odd_item_in_entries_or_store_is_refused`] expects, with its name or message.
 enum Expected {
     FileName(&'static str),
     Layout(&'static str),
-    Parse(&'static str),
 }
 
 impl Expected {
     fn matches(&self, err: &Error) -> bool {
         match (self, err) {
             (Self::FileName(name), Error::InvalidEntryFileName(n)) => n == name,
-            (Self::Layout(message), Error::InvalidRepoLayout(m)) => m == message,
-            (Self::Parse(file), Error::Parse { file: f, .. }) => f == file,
+            (Self::Layout(message), Error::InvalidRepoLayout { reason, .. }) => reason == message,
             _ => false,
         }
     }
@@ -579,7 +584,9 @@ impl Expected {
 
 #[test]
 fn an_odd_item_in_entries_or_store_is_refused() {
-    use Expected::{FileName, Layout, Parse};
+    use Expected::{FileName, Layout};
+    const ENTRIES_ITEM: &str = "an item in entries/ is not a regular file";
+    const STORE_ITEM: &str = "an item in store/ is not a regular file";
     let cases = [
         ("entries", "README", Item::File, FileName("README")),
         (
@@ -593,19 +600,27 @@ fn an_odd_item_in_entries_or_store_is_refused() {
             "entries",
             "000000000099.toml",
             Item::Dir,
-            Layout("an item in entries/ is a directory or a submodule"),
+            Layout(ENTRIES_ITEM),
         ),
-        (
-            "store",
-            "000000000099",
-            Item::Dir,
-            Layout("an item in store/ is a directory or a submodule"),
-        ),
+        ("store", "000000000099", Item::Dir, Layout(STORE_ITEM)),
         (
             "entries",
             "000000000099.toml",
             Item::Link,
-            Parse("entries/000000000099.toml"),
+            Layout(ENTRIES_ITEM),
+        ),
+        ("store", "000000000099", Item::Link, Layout(STORE_ITEM)),
+        (
+            "entries",
+            "000000000099.toml",
+            Item::Executable,
+            Layout(ENTRIES_ITEM),
+        ),
+        (
+            "store",
+            "000000000099",
+            Item::Executable,
+            Layout(STORE_ITEM),
         ),
     ];
     for (dir, name, item, expected) in cases {
@@ -618,9 +633,10 @@ fn an_odd_item_in_entries_or_store_is_refused() {
                 std::fs::create_dir(&path).unwrap();
                 std::fs::write(path.join("inside"), b"odd\n").unwrap();
             }
-            Item::Link => {
-                symlink("missing", &path).unwrap();
-                std::fs::write(a.repo().join("store/000000000099"), b"odd\n").unwrap();
+            Item::Link => symlink("missing", &path).unwrap(),
+            Item::Executable => {
+                std::fs::write(&path, b"odd\n").unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
         a.run_git(&["add", "-A", "entries", "store"]);
@@ -631,12 +647,7 @@ fn an_odd_item_in_entries_or_store_is_refused() {
             Err(err) => assert!(expected.matches(&err), "{dir}/{name}: {err:?}"),
             Ok(()) => panic!("{dir}/{name}: accepted"),
         };
-        // `status` counts the entries without parsing them.
-        if matches!(item, Item::Link) {
-            assert!(status(&ctx).is_ok(), "{dir}/{name}");
-        } else {
-            check(status(&ctx).map(drop));
-        }
+        check(status(&ctx).map(drop));
         check(tracked_entries(&ctx).map(drop));
         check(list_files(&ctx, &[]).map(drop));
         check(
@@ -649,4 +660,87 @@ fn an_odd_item_in_entries_or_store_is_refused() {
             .map(drop),
         );
     }
+}
+
+#[test]
+fn adding_past_the_limit_on_entries_is_refused_before_any_question() {
+    assert_eq!(MAX_ENTRIES, 1000);
+    let (remote, a, ctx) = started();
+    let commit = remote.commit_top(|remote, top| {
+        let added = valid_entries(remote, 1, 1000, &remote.write_blob(b"x"));
+        set_entries(remote, top, None, &added);
+    });
+    point_main_at(&a, &commit);
+    a.write_home(".bashrc", b"b\n", 0o600);
+    let before = snapshot(&a, &ctx);
+    let mut changes = Changes {
+        untrack: Vec::new(),
+        add: vec![adding(".bashrc", Encryption::File)],
+    };
+    let err = apply_files(&ctx, &changes, []).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::TooManyEntries {
+                limit: MAX_ENTRIES,
+                from: Source::Change
+            }
+        ),
+        "{err}"
+    );
+    assert_eq!(snapshot(&a, &ctx), before);
+    changes.untrack.push("000000000001".parse().unwrap());
+    let cancel = Answer::NewPassphrase(None);
+    assert_eq!(apply_files(&ctx, &changes, [cancel]).unwrap(), None);
+    assert_eq!(snapshot(&a, &ctx), before);
+}
+
+#[test]
+fn adding_past_the_limit_on_stores_is_refused_before_the_data_repository_changes() {
+    assert_eq!(MAX_STORE_BYTES, 16 * MAX_BLOB_BYTES);
+    let (remote, a, ctx) = started();
+    let commit = remote.commit_top(|remote, top| {
+        let store = remote.write_blob(&vec![0; usize::try_from(MAX_BLOB_BYTES).unwrap()]);
+        let added = valid_entries(remote, 1, 16, &store);
+        set_entries(remote, top, None, &added);
+    });
+    point_main_at(&a, &commit);
+    a.write_home(".bashrc", b"b\n", 0o600);
+    let before = snapshot(&a, &ctx);
+    let changes = Changes {
+        untrack: Vec::new(),
+        add: vec![adding(".bashrc", Encryption::File)],
+    };
+    let err = apply_files(&ctx, &changes, [new_pass()]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::StoreTooLarge {
+                limit: MAX_STORE_BYTES,
+                from: Source::Change
+            }
+        ),
+        "{err}"
+    );
+    assert_eq!(snapshot(&a, &ctx), before);
+}
+
+#[test]
+fn adding_a_file_whose_entry_file_would_be_too_large_is_refused_before_any_question() {
+    let (_remote, a, ctx) = started();
+    let (content, names) = many_variables(3000);
+    a.write_home(".env", &content, 0o600);
+    let before = snapshot(&a, &ctx);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let changes = Changes {
+        untrack: Vec::new(),
+        add: vec![adding(".env", dotenv_values(&names))],
+    };
+    let err = apply_files(&ctx, &changes, []).unwrap_err();
+    assert!(
+        matches!(err, Error::EntryFileTooLarge { limit } if limit == MAX_TEXT_BYTES),
+        "{err}"
+    );
+    assert_eq!(snapshot(&a, &ctx), before);
+    a.assert_clean();
 }

@@ -105,38 +105,23 @@ fn pushed_commits_reach_another_machine() {
 }
 
 #[test]
-fn show_file_returns_the_exact_bytes_of_any_commit() {
+fn tree_sizes_are_read_for_each_rev() {
     let remote = Remote::new();
     let a = Machine::new("Test A");
     let git = a.clone_remote(&remote);
-    let bytes = [0, 0xff, b'\r', b'\n', b'x', b'\r'];
-    a.write(".gitattributes", b"store/* binary\n");
-    a.write("store/x", &bytes);
-    git.stage(&[".gitattributes", "store/x"]).unwrap();
-    let old = git.commit("Store").unwrap().unwrap();
-    let new = commit_file(&a, &git, "store/x", b"new", "Change");
-
-    assert_eq!(
-        git.show_file(&old, "store/x").unwrap(),
-        Some(bytes.to_vec())
-    );
-    assert_eq!(
-        git.show_file(&new, "store/x").unwrap(),
-        Some(b"new".to_vec())
-    );
-    assert_eq!(git.show_file(&new, "store/missing").unwrap(), None);
-    assert_eq!(git.show_file(&new, "store").unwrap(), None);
-}
-
-#[test]
-fn show_file_rejects_a_commit_the_repository_lacks() {
-    let remote = Remote::new();
-    let a = Machine::new("Test A");
-    let git = a.clone_remote(&remote);
-    commit_file(&a, &git, "a", b"1\n", "First");
-    let absent: CommitId = "0123456789abcdef0123456789abcdef01234567".parse().unwrap();
-    let err = git.show_file(&absent, "a").unwrap_err();
-    assert!(matches!(err, Error::MissingCommit(_)), "{err}");
+    let id = commit_file(&a, &git, "store/x", b"12345", "Store");
+    let revs = [
+        format!("{id}:store"),
+        format!("{id}^{{tree}}"),
+        format!("{id}:store/x"),
+        format!("{id}:missing"),
+    ];
+    let listed = a.run_git(&["cat-file", "-s", &revs[0]]);
+    let sizes = git.tree_sizes(&revs).unwrap();
+    assert_eq!(sizes[0], Some(listed.trim_end().parse().unwrap()));
+    assert!(sizes[1].is_some(), "{sizes:?}");
+    assert_eq!(sizes[2..], [None, None]);
+    assert_eq!(git.tree_sizes(&[]).unwrap(), []);
 }
 
 #[test]
@@ -580,7 +565,8 @@ fn ignored_paths_are_still_staged() {
     let git = a.clone_remote(&remote);
     commit_file(&a, &git, ".gitignore", b"store/\n", "Ignore");
     let id = commit_file(&a, &git, "store/x", b"x", "Store");
-    assert_eq!(git.show_file(&id, "store/x").unwrap(), Some(b"x".to_vec()));
+    let rev = format!("{id}:store/x");
+    assert_eq!(a.run_git(&["cat-file", "blob", &rev]), "x");
 }
 
 #[test]
@@ -639,38 +625,6 @@ fn list_dir_names_the_items_of_one_directory() {
     assert_eq!(git.read_blobs(&[items[0].object.clone()]).unwrap(), [b"a"]);
     assert_eq!(git.list_dir(&id, "store").unwrap(), []);
     assert_eq!(git.list_dir(&id, "other").unwrap(), []);
-}
-
-#[test]
-fn top_item_names_the_mode_of_a_top_level_path() {
-    let remote = Remote::new();
-    let a = Machine::new("Test A");
-    let git = a.clone_remote(&remote);
-    a.write("entries/a", b"a");
-    a.write("other", b"o");
-    a.write("storeX", b"s");
-    a.write("run", b"#!/bin/sh\n");
-    let run = a.repo().join("run");
-    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::os::unix::fs::symlink("missing", a.repo().join("link")).unwrap();
-    git.stage(&["entries", "other", "storeX", "run", "link"])
-        .unwrap();
-    let first = git.commit("Files").unwrap().unwrap();
-    let cacheinfo = format!("160000,{first},sub");
-    a.run_git(&["update-index", "--add", "--cacheinfo", &cacheinfo]);
-    let id = git.commit("Submodule").unwrap().unwrap();
-
-    let mode = |name: &str| git.top_item(&id, name).unwrap().map(|item| item.mode);
-    assert_eq!(mode("entries"), Some(ItemMode::Tree));
-    assert_eq!(mode("other"), Some(ItemMode::Regular));
-    assert_eq!(mode("run"), Some(ItemMode::Executable));
-    assert_eq!(mode("link"), Some(ItemMode::Symlink));
-    assert_eq!(mode("sub"), Some(ItemMode::Submodule));
-    assert_eq!(mode("missing"), None);
-    assert_eq!(mode("store"), None);
-    let sub = git.top_item(&id, "sub").unwrap().unwrap();
-    assert_eq!(sub.name, "sub");
-    assert_eq!(sub.object.as_str(), first.as_str());
 }
 
 #[test]
