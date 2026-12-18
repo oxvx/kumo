@@ -314,6 +314,10 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    use proptest::prelude::*;
+    use proptest::sample::Index;
+    use proptest::test_runner::TestCaseError;
+
     use super::*;
 
     /// A home directory with an empty `.kumo` directory.
@@ -713,5 +717,161 @@ mod tests {
             path.expand(Path::new("/home/user")),
             Path::new("/home/user/.ssh/config")
         );
+    }
+
+    /// A segment at the edges of the rules: empty, dots, the data repository in some case,
+    /// printable text, or a control character.
+    fn edge_segment() -> impl Strategy<Value = String> {
+        prop_oneof![
+            3 => prop::sample::select(vec![
+                "", ".", "..", ".kumo", ".KuMo", ".\u{212A}umo", ".kumo-mine", "~", " ", "가", "é",
+            ])
+            .prop_map(str::to_owned),
+            3 => "[a-zA-Z0-9._ ~\\\\-]{1,8}",
+            2 => "\\PC{1,6}",
+            1 => "\\p{Cc}",
+        ]
+    }
+
+    /// [`edge_segment`]s joined with `/` after `~/`, `~`, `/`, nothing or `~//`.
+    fn edge_path() -> impl Strategy<Value = String> {
+        (
+            prop::sample::select(vec!["~/", "~", "/", "", "~//"]),
+            prop::collection::vec(edge_segment(), 0..5),
+        )
+            .prop_map(|(prefix, segments)| format!("{prefix}{}", segments.join("/")))
+    }
+
+    /// A segment accepted in any position. Never U+212A: the data repository check folds only
+    /// ASCII case, so a first segment such as `.\u{212A}umo` is accepted, and the properties of
+    /// accepted paths state the first segment is not `.kumo` in ASCII case only.
+    fn accepted_segment() -> impl Strategy<Value = String> {
+        prop_oneof![
+            3 => "[^/\\p{Cc}\u{212A}]{1,8}",
+            1 => prop::sample::select(vec![
+                ".kumo", ".KuMo", ".kumo-mine", ".kumorc", "~", " ", "...", "가", "é",
+            ])
+            .prop_map(str::to_owned),
+        ]
+        .prop_filter("'.' and '..' are refused", |s| s != "." && s != "..")
+    }
+
+    /// One to four accepted segments, the first not the data repository in any ASCII case.
+    fn accepted_segments() -> impl Strategy<Value = Vec<String>> {
+        prop::collection::vec(accepted_segment(), 1..5)
+            .prop_filter("the first segment is not the data repository", |segments| {
+                !segments[0].eq_ignore_ascii_case(DATA_REPO_NAME)
+            })
+    }
+
+    /// A path `HomePath` accepts.
+    fn accepted_path() -> impl Strategy<Value = String> {
+        accepted_segments().prop_map(|segments| format!("~/{}", segments.join("/")))
+    }
+
+    /// An accepted path with exactly one defect: no `~/` at the start, a control character, an
+    /// empty, `.` or `..` segment, a `/` at the end, or the data repository as the first segment.
+    fn refused_path() -> impl Strategy<Value = String> {
+        prop_oneof![
+            (
+                accepted_segments(),
+                prop::sample::select(vec!["", "/", "~", "./", "~\\"]),
+            )
+                .prop_map(|(segments, prefix)| format!("{prefix}{}", segments.join("/")))
+                .prop_filter("the path still starts with ~/", |path| {
+                    !path.starts_with("~/")
+                }),
+            (accepted_path(), any::<Index>(), "\\p{Cc}").prop_map(|(path, at, control)| {
+                let mut chars: Vec<char> = path.chars().collect();
+                chars.insert(at.index(chars.len() + 1), control.chars().next().unwrap());
+                chars.into_iter().collect()
+            }),
+            (
+                accepted_segments(),
+                any::<Index>(),
+                prop::sample::select(vec!["", ".", ".."]),
+            )
+                .prop_map(|(mut segments, at, bad)| {
+                    segments.insert(at.index(segments.len() + 1), bad.to_owned());
+                    format!("~/{}", segments.join("/"))
+                }),
+            accepted_path().prop_map(|path| path + "/"),
+            (accepted_segments(), "\\.[kK][uU][mM][oO]").prop_map(|(mut segments, repo)| {
+                segments.insert(0, repo);
+                format!("~/{}", segments.join("/"))
+            }),
+        ]
+    }
+
+    /// `path` parsed, or a test failure when it is refused.
+    fn accepted(path: &str) -> Result<HomePath, TestCaseError> {
+        path.parse()
+            .map_err(|e| TestCaseError::fail(format!("{path:?}: {e}")))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn home_path_parsing_never_panics_and_errors_show_no_control_characters(
+            path in prop_oneof![edge_path(), any::<String>()],
+        ) {
+            if let Err(e) = path.parse::<HomePath>() {
+                let shown = e.to_string();
+                prop_assert!(!shown.chars().any(char::is_control), "{shown:?}");
+            }
+        }
+
+        #[test]
+        fn an_accepted_home_path_keeps_its_text(path in accepted_path()) {
+            let parsed = accepted(&path)?;
+            prop_assert_eq!(parsed.as_str(), path.as_str());
+            prop_assert_eq!(parsed.to_string(), path.as_str());
+            prop_assert_eq!(String::from(parsed.clone()), path.as_str());
+            prop_assert_eq!(accepted(parsed.as_str())?, parsed);
+        }
+
+        #[test]
+        fn an_accepted_home_path_expands_below_home_outside_the_data_repository(
+            path in accepted_path(),
+        ) {
+            let parsed = accepted(&path)?;
+            let first = parsed.relative_to_home().split('/').next().unwrap();
+            prop_assert!(!first.eq_ignore_ascii_case(DATA_REPO_NAME), "{path:?}");
+            let home = Path::new("/home/user");
+            let expanded = parsed.expand(home);
+            let below = expanded.strip_prefix(home);
+            prop_assert_eq!(below.clone(), Ok(Path::new(parsed.relative_to_home())));
+            prop_assert!(
+                below.unwrap().components().all(|c| matches!(c, Component::Normal(_))),
+                "{expanded:?}"
+            );
+            prop_assert_ne!(expanded.as_path(), home);
+        }
+
+        #[test]
+        fn a_backup_path_is_beside_the_original_and_ends_in_kumo_mine(path in accepted_path()) {
+            let parsed = accepted(&path)?;
+            let backup = backup_path(&parsed);
+            prop_assert!(backup.is_ok(), "{path:?}: {backup:?}");
+            let backup = backup.unwrap();
+            prop_assert_eq!(
+                Path::new(backup.as_str()).parent(),
+                Path::new(parsed.as_str()).parent()
+            );
+            let name = Path::new(backup.as_str()).file_name().and_then(|n| n.to_str());
+            prop_assert!(name.is_some_and(|n| n.ends_with(".kumo-mine")), "{backup:?}");
+        }
+
+        #[test]
+        fn a_folded_home_path_parses_and_folds_to_itself(path in accepted_path()) {
+            let folded = accepted(&path)?.folded();
+            prop_assert_eq!(accepted(&folded)?.folded(), folded);
+        }
+
+        #[test]
+        fn a_home_path_with_one_defect_is_refused(path in refused_path()) {
+            prop_assert!(path.parse::<HomePath>().is_err(), "{path:?}");
+        }
     }
 }
