@@ -264,8 +264,8 @@ pub enum Error {
     #[error("nothing changed to commit")]
     NothingToCommit,
 
-    #[error("the new passphrase is empty")]
-    EmptyPassphrase,
+    #[error("the new passphrase needs at least {min} characters")]
+    PassphraseTooShort { min: usize },
 
     #[error("the new {0} cannot be read back")]
     SelfCheckFailed(&'static str),

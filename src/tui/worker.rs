@@ -424,8 +424,11 @@ mod tests {
             Outcome::Cancelled
         ));
         assert!(matches!(
-            answered::<Applied>(Err(Error::EmptyPassphrase), Outcome::FilesApplied),
-            Outcome::Failed(Error::EmptyPassphrase)
+            answered::<Applied>(
+                Err(Error::PassphraseTooShort { min: 12 }),
+                Outcome::FilesApplied
+            ),
+            Outcome::Failed(Error::PassphraseTooShort { min: 12 })
         ));
 
         let converted = Converted {

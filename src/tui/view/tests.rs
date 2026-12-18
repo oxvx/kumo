@@ -196,13 +196,22 @@ fn the_second_passphrase_is_typed_on_the_second_row() {
     let mut app = on_menu(None);
     press(&mut app, KeyCode::Char('s'));
     app.update(Event::Worker(FromWorker::Ask(Question::NewPassphrase)));
-    for code in [KeyCode::Char('a'), KeyCode::Enter, KeyCode::Char('b')] {
+    for c in "abcdefghijkl".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    for code in [KeyCode::Enter, KeyCode::Char('b')] {
         press(&mut app, code);
     }
     let mut terminal = drawn_rows(&app, LIVE_ROWS);
     terminal.backend_mut().assert_cursor_position((9, 3));
     let lines = text(terminal.backend().buffer());
-    assert_eq!(lines[2..4], ["New passphrase › •", "Again › •"]);
+    assert_eq!(
+        lines[2..4],
+        [
+            format!("New passphrase › {}", "•".repeat(12)),
+            "Again › •".to_owned()
+        ]
+    );
     assert!(lines[4].starts_with('─'), "{lines:#?}");
 }
 

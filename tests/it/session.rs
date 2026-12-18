@@ -126,16 +126,31 @@ fn cancelling_is_not_an_error() {
 
 #[test]
 fn new_sealed_key_uses_the_new_passphrase() {
-    let mut prompts = ScriptedPrompts::new([Answer::NewPassphrase(Some("new"))]);
+    let mut prompts = ScriptedPrompts::new([Answer::NewPassphrase(Some("new passphrase"))]);
     let (key, keys) = new_sealed_key(test_kdf(), &mut prompts).unwrap().unwrap();
-    assert!(same_keys(&keys, &key, "new"));
+    assert!(same_keys(&keys, &key, "new passphrase"));
 
     let mut prompts = ScriptedPrompts::new([Answer::NewPassphrase(None)]);
     assert!(new_sealed_key(test_kdf(), &mut prompts).unwrap().is_none());
+}
 
-    let mut prompts = ScriptedPrompts::new([Answer::NewPassphrase(Some(""))]);
-    assert!(matches!(
-        new_sealed_key(test_kdf(), &mut prompts),
-        Err(Error::EmptyPassphrase)
-    ));
+#[test]
+fn a_new_passphrase_needs_at_least_twelve_characters() {
+    assert_eq!(kumo::sync::MIN_PASSPHRASE_CHARS, 12);
+    // The Hangul values are 12 and 11 syllables of 3 bytes each in UTF-8.
+    for accepted in ["abcdefghijkl", "가나다라마바사아자차카타"] {
+        let mut prompts = ScriptedPrompts::new([Answer::NewPassphrase(Some(accepted))]);
+        let (key, keys) = new_sealed_key(test_kdf(), &mut prompts).unwrap().unwrap();
+        assert!(same_keys(&keys, &key, accepted), "{accepted}");
+    }
+    for refused in ["", "abcdefghijk", "가나다라마바사아자차카"] {
+        let mut prompts = ScriptedPrompts::new([Answer::NewPassphrase(Some(refused))]);
+        assert!(
+            matches!(
+                new_sealed_key(test_kdf(), &mut prompts),
+                Err(Error::PassphraseTooShort { min: 12 })
+            ),
+            "{refused}"
+        );
+    }
 }

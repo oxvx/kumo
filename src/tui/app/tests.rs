@@ -1729,12 +1729,19 @@ fn a_pasted_passphrase_is_answered_as_a_secret_on_one_line() {
 #[test]
 fn a_pasted_new_passphrase_goes_into_the_entry_being_typed() {
     let mut app = asking(Question::NewPassphrase);
-    app.update(paste("same\n"));
+    app.update(paste("twelve chars\n"));
     assert!(app.update(key(KeyCode::Enter)).is_none());
-    app.update(paste("same"));
+    assert!(matches!(
+        app.screen(),
+        Screen::Ask(Ask::NewPassphrase {
+            confirming: true,
+            ..
+        })
+    ));
+    app.update(paste("twelve chars"));
     match app.update(key(KeyCode::Enter)) {
         Some(Effect::Answer(Answer::NewPassphrase(Some(p)))) => {
-            assert_eq!(p.expose_secret(), "same");
+            assert_eq!(p.expose_secret(), "twelve chars");
         }
         other => panic!("{other:?}"),
     }
@@ -1999,9 +2006,9 @@ fn a_plan_is_noted_before_the_confirmation() {
 fn a_new_passphrase_must_be_typed_twice_alike() {
     let mut app = asking(Question::NewPassphrase);
     app.take_notes();
-    typed(&mut app, "one");
+    typed(&mut app, "first passphrase");
     assert!(app.update(key(KeyCode::Enter)).is_none());
-    typed(&mut app, "two");
+    typed(&mut app, "second passphrase");
     assert!(app.update(key(KeyCode::Enter)).is_none());
     assert!(matches!(
         app.screen(),
@@ -2011,14 +2018,72 @@ fn a_new_passphrase_must_be_typed_twice_alike() {
         })
     ));
     assert!(matches!(&app.take_notes()[..], [Note::Failed(_)]));
-    typed(&mut app, "same");
+    typed(&mut app, "same passphrase");
     app.update(key(KeyCode::Enter));
-    typed(&mut app, "same");
+    typed(&mut app, "same passphrase");
     match app.update(key(KeyCode::Enter)) {
         Some(Effect::Answer(Answer::NewPassphrase(Some(p)))) => {
-            assert_eq!(p.expose_secret(), "same");
+            assert_eq!(p.expose_secret(), "same passphrase");
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_new_passphrase_needs_at_least_twelve_characters() {
+    let mut app = asking(Question::NewPassphrase);
+    assert_eq!(
+        app.take_notes().last(),
+        Some(&Note::Info(
+            "The first file needs a new passphrase. Every Mac asks for it, and it cannot be \
+             recovered. Use at least 12 characters."
+                .to_owned()
+        ))
+    );
+    // Hangul syllables take 3 bytes each in UTF-8.
+    for short in ["abcdefghijk", &"가".repeat(11)] {
+        typed(&mut app, short);
+        assert!(app.update(key(KeyCode::Enter)).is_none());
+        match app.screen() {
+            Screen::Ask(Ask::NewPassphrase {
+                first,
+                confirming: false,
+                ..
+            }) => assert!(first.is_empty(), "{short}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            app.take_notes(),
+            [Note::Failed(
+                "The passphrase needs at least 12 characters. Type it again.".to_owned()
+            )],
+            "{short}"
+        );
+    }
+
+    for long in ["abcdefghijkl", &"가".repeat(12)] {
+        let mut app = asking(Question::NewPassphrase);
+        app.take_notes();
+        typed(&mut app, long);
+        assert!(app.update(key(KeyCode::Enter)).is_none());
+        assert!(
+            matches!(
+                app.screen(),
+                Screen::Ask(Ask::NewPassphrase {
+                    confirming: true,
+                    ..
+                })
+            ),
+            "{long}"
+        );
+        assert_eq!(app.take_notes(), [], "{long}");
+        typed(&mut app, long);
+        match app.update(key(KeyCode::Enter)) {
+            Some(Effect::Answer(Answer::NewPassphrase(Some(p)))) => {
+                assert_eq!(p.expose_secret(), long);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }
 

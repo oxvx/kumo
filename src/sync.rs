@@ -38,6 +38,9 @@ use crate::{Error, Result};
 /// Times the passphrase is asked for before giving up.
 const PASSPHRASE_ATTEMPTS: usize = 3;
 
+/// The fewest characters (Unicode scalar values) a new passphrase may have.
+pub const MIN_PASSPHRASE_CHARS: usize = 12;
+
 /// The [`Error::InvalidManifest`] reason for entries without a sealed key.
 pub(crate) const NO_SEALED_KEY: &str = "entries exist but there is no sealed key";
 
@@ -327,8 +330,10 @@ pub fn new_sealed_key(
     let Some(passphrase) = prompts.new_passphrase() else {
         return Ok(None);
     };
-    if passphrase.expose_secret().is_empty() {
-        return Err(Error::EmptyPassphrase);
+    if passphrase.expose_secret().chars().count() < MIN_PASSPHRASE_CHARS {
+        return Err(Error::PassphraseTooShort {
+            min: MIN_PASSPHRASE_CHARS,
+        });
     }
     let (sealed_key, data_key) = SealedKey::create(&passphrase, kdf)?;
     let reopened = sealed_key

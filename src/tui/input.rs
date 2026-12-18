@@ -148,7 +148,7 @@ impl Default for SecretInput {
 }
 
 impl SecretInput {
-    /// Characters typed, for drawing one mask character each.
+    /// Characters typed, as Unicode scalar values.
     pub(crate) fn chars(&self) -> usize {
         self.text.chars().count()
     }

@@ -26,7 +26,7 @@ use crate::data::entry::Encryption;
 use crate::fs::home::HomePath;
 use crate::git::parse::redact_urls;
 use crate::ops::files::FileState;
-use crate::sync::{Choice, ConflictKind, RepoStatus, SyncOutcome};
+use crate::sync::{Choice, ConflictKind, MIN_PASSPHRASE_CHARS, RepoStatus, SyncOutcome};
 use crate::tui::Event;
 use crate::tui::input::{Edit, Pasted, SecretInput, TextInput};
 use crate::tui::wording::{
@@ -450,11 +450,10 @@ impl App {
             Question::Passphrase { retry: true } => {
                 self.note(Note::Failed("Wrong passphrase. Try again.".to_owned()));
             }
-            Question::NewPassphrase => self.note(Note::Info(
+            Question::NewPassphrase => self.note(Note::Info(format!(
                 "The first file needs a new passphrase. Every Mac asks for it, and it cannot be \
-                 recovered."
-                    .to_owned(),
-            )),
+                 recovered. Use at least {MIN_PASSPHRASE_CHARS} characters."
+            ))),
             Question::Confirm(plan) => self.note_all(report::plan_notes(plan)),
             Question::Choose(conflict) => self.note_all(report::conflict_notes(conflict)),
         }
@@ -1001,6 +1000,14 @@ impl App {
                 };
                 match (submitted, confirming) {
                     (false, _) => (ask(first, second, confirming), None),
+                    (true, false) if first.chars() < MIN_PASSPHRASE_CHARS => {
+                        self.note(Note::Failed(format!(
+                            "The passphrase needs at least {MIN_PASSPHRASE_CHARS} characters. \
+                             Type it again."
+                        )));
+                        first.clear();
+                        (ask(first, second, false), None)
+                    }
                     (true, false) => (ask(first, second, true), None),
                     (true, true) if first.matches(&second) => {
                         self.note(Note::entered("New passphrase", masked(&first)));

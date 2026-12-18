@@ -186,11 +186,13 @@ fn cancelled_or_refused_keys_change_nothing() {
             .unwrap()
             .is_none()
     );
-    let mut empty = ScriptedPrompts::new([Answer::NewPassphrase(Some(""))]);
-    assert!(matches!(
-        add(&ctx, &mut session, &mut empty, &path),
-        Err(Error::EmptyPassphrase)
-    ));
+    for short in ["", "abcdefghijk"] {
+        let mut prompts = ScriptedPrompts::new([Answer::NewPassphrase(Some(short))]);
+        assert!(matches!(
+            add(&ctx, &mut session, &mut prompts, &path),
+            Err(Error::PassphraseTooShort { min: 12 })
+        ));
+    }
     assert_eq!(snapshot(&a, &ctx), before);
     a.assert_clean();
 
