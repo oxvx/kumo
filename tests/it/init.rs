@@ -112,6 +112,7 @@ fn an_existing_data_repository_is_used_as_it_is() {
     };
     assert_eq!(State::load(&ctx.paths().state).unwrap(), state);
     assert_eq!(ctx.machine_name().as_str(), "Test B");
+    b.assert_clean();
 
     let bare = Remote::new();
     seed(
@@ -128,6 +129,7 @@ fn an_existing_data_repository_is_used_as_it_is() {
         b"# kept\nformat = 1\n"
     );
     assert_eq!(c.git().head().unwrap(), Some(bare.branch_tip("main")));
+    c.assert_clean();
 }
 
 #[test]
@@ -167,6 +169,42 @@ fn remotes_that_fail_the_checks_of_a_data_repository_are_refused() {
         );
         assert_nothing_left(&m);
     }
+}
+
+#[test]
+fn a_remote_is_checked_before_any_file_is_checked_out() {
+    let remote = Remote::new();
+    seed(
+        &remote,
+        &[
+            ("kumo.toml", b"format = 1\n"),
+            (".gitattributes", b"* filter=evil\n"),
+        ],
+    );
+    let mut m = Machine::new("Test A");
+    let marker = m.home().join("smudged");
+    m.add_git_config(
+        "filter.evil.smudge",
+        &format!("touch '{}'; cat", marker.display()),
+    );
+
+    m.clone_remote(&remote);
+    assert!(marker.exists(), "the smudge filter did not run");
+    std::fs::remove_dir_all(m.repo()).unwrap();
+    std::fs::remove_file(&marker).unwrap();
+
+    let refused = m.try_first_run(&remote).err();
+    assert!(
+        matches!(
+            refused,
+            Some(Error::InvalidAttributes {
+                from: Source::Remote
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_nothing_left(&m);
+    assert!(!marker.exists());
 }
 
 #[test]

@@ -363,8 +363,9 @@ impl Git {
         self
     }
 
-    /// Clones `url` into `dest`, naming the remote `origin`. `dest` must be absolute. `running`
-    /// stops the clone and the network commands of the returned `Git`.
+    /// Clones `url` into `dest`, naming the remote `origin`. `dest` must be absolute. The index and
+    /// the work tree stay empty until [`Git::check_out`]. `running` stops the clone and the network
+    /// commands of the returned `Git`.
     pub fn clone_repo(
         url: &str,
         dest: &Path,
@@ -381,6 +382,7 @@ impl Git {
             "--no-tags",
             "--origin=origin",
             "--no-recurse-submodules",
+            "--no-checkout",
             "--",
             url,
         ]);
@@ -676,6 +678,13 @@ impl Git {
     /// not touch. Fails without changing anything when a changed file would be overwritten.
     pub fn reset_keep(&self, commit: &CommitId) -> Result<()> {
         self.run("reset", &["reset", "-q", "--keep", commit.as_str()])
+            .map(drop)
+    }
+
+    /// Moves the current branch to `commit` and fills the index and the work tree with it,
+    /// replacing what they hold.
+    pub fn check_out(&self, commit: &CommitId) -> Result<()> {
+        self.run("reset", &["reset", "--hard", "-q", commit.as_str()])
             .map(drop)
     }
 

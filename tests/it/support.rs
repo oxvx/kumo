@@ -233,6 +233,19 @@ fn git_env(home: &Path, identity: Option<(&str, &str)>) -> Vec<(OsString, OsStri
     env
 }
 
+/// Adds `key = value` to the configuration that `GIT_CONFIG_COUNT` gives in `env`, a list from
+/// [`git_env`].
+fn add_git_config(env: &mut Vec<(OsString, OsString)>, key: &str, value: &str) {
+    let count = env
+        .iter_mut()
+        .find(|(name, _)| name == "GIT_CONFIG_COUNT")
+        .unwrap();
+    let index: usize = count.1.to_str().unwrap().parse().unwrap();
+    count.1 = (index + 1).to_string().into();
+    env.push((format!("GIT_CONFIG_KEY_{index}").into(), key.into()));
+    env.push((format!("GIT_CONFIG_VALUE_{index}").into(), value.into()));
+}
+
 /// A bare repository on branch `main`, standing in for the user's remote.
 pub struct Remote {
     _dir: TempDir,
@@ -944,14 +957,24 @@ impl Machine {
         retry_locked(|| Ctx::open(&env, test_kdf(), &Running::default()))
     }
 
+    /// Sets `key = value` in the configuration of every git command of this machine.
+    pub fn add_git_config(&mut self, key: &str, value: &str) {
+        add_git_config(&mut self.env.git_env, key, value);
+    }
+
+    /// Clones `remote` into the data repository and checks out its `HEAD`, if it has one.
     pub fn clone_remote(&self, remote: &Remote) -> Git {
-        Git::clone_repo(
+        let git = Git::clone_repo(
             remote.url(),
             &self.repo(),
             &self.env.git_env,
             &Running::default(),
         )
-        .unwrap()
+        .unwrap();
+        if let Some(head) = git.head().unwrap() {
+            git.check_out(&head).unwrap();
+        }
+        git
     }
 
     /// Writes a file in the home directory with mode `mode`.

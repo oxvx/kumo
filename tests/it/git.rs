@@ -48,6 +48,27 @@ fn an_empty_remote_clones_onto_its_unborn_branch() {
 }
 
 #[test]
+fn a_clone_fills_the_work_tree_only_when_checked_out() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let a_git = a.clone_remote(&remote);
+    let id = commit_file(&a, &a_git, "kumo.toml", b"format = 1\n", "First");
+    a_git.push().unwrap();
+
+    let b = Machine::new("Test B");
+    let git =
+        Git::clone_repo(remote.url(), &b.repo(), &b.env.git_env, &Running::default()).unwrap();
+    assert_eq!(git.head().unwrap(), Some(id.clone()));
+    assert!(!b.repo().join("kumo.toml").exists());
+    git.check_out(&id).unwrap();
+    assert_eq!(
+        std::fs::read(b.repo().join("kumo.toml")).unwrap(),
+        b"format = 1\n"
+    );
+    b.assert_clean();
+}
+
+#[test]
 fn committing_with_nothing_staged_makes_no_commit() {
     let remote = Remote::new();
     let a = Machine::new("Test A");

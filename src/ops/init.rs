@@ -23,8 +23,8 @@ use crate::{Error, Result};
 /// place only at the end: when this returns an error before the rename, nothing is left in the
 /// home directory. A remote with no branches is initialized and pushed. Otherwise its `HEAD` must
 /// be a branch whose commit passes the checks every commit read from the remote passes, with a
-/// `kumo.toml` in a format this build reads, and the state starts at that commit with nothing
-/// recorded.
+/// `kumo.toml` in a format this build reads, before any of its files is checked out, and the state
+/// starts at that commit with nothing recorded.
 pub fn first_run(
     env: &Env,
     kdf: KdfParams,
@@ -45,6 +45,7 @@ pub fn first_run(
         None => (commit_initial(&git, &machine_name)?, true),
         Some(head) => {
             read_upstream(&git, &head)?;
+            git.check_out(&head)?;
             let state = State {
                 base_commit: Some(head),
                 ..State::default()
