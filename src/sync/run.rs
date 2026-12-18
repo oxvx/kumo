@@ -221,8 +221,9 @@ struct Sides {
 impl Sides {
     /// Reads the sides of `head`, the commit of `HEAD` when the sync started.
     /// `HEAD` and the upstream go through [`layout::read_commit`] and [`layout::read_upstream`],
-    /// the merge base through [`layout::read_merge_base`]. The predicted merge must stay within
-    /// the limits on entries and stores whichever side each conflict keeps.
+    /// the merge base through [`layout::read_merge_base`]. The upstream must keep the merge base's
+    /// sealed key. The predicted merge must stay within the limits on entries and stores whichever
+    /// side each conflict keeps.
     fn read(git: &Git, head: &CommitId) -> Result<Self> {
         let upstream = git.upstream_head()?;
         let head_view = layout::read_commit(git, head)?;
@@ -234,6 +235,10 @@ impl Sides {
                     .merge_base(head, upstream)?
                     .ok_or(Error::UnrelatedHistories)?;
                 let merge_base_view = layout::read_merge_base(git, &merge_base)?;
+                check_remote_key(
+                    merge_base_view.sealed_key.as_ref(),
+                    upstream_view.sealed_key.as_ref(),
+                )?;
                 (
                     merge_sealed_keys(
                         merge_base_view.sealed_key.as_ref(),
@@ -754,6 +759,15 @@ fn save_last_sync(ctx: &Ctx, state: &mut State) -> Result<()> {
     state.save(&ctx.paths().state)
 }
 
+/// [`Error::RemoteKeyChanged`] when the merge base has a sealed key and the upstream's is not the
+/// same, whole key.
+fn check_remote_key(merge_base: Option<&SealedKey>, upstream: Option<&SealedKey>) -> Result<()> {
+    match merge_base {
+        Some(key) if upstream != Some(key) => Err(Error::RemoteKeyChanged),
+        _ => Ok(()),
+    }
+}
+
 /// The sealed key a merge gives, from the keys at the merge base, at `HEAD` and at the upstream.
 /// [`Error::SealedKeyConflict`] when both sides changed it differently.
 fn merge_sealed_keys(
@@ -941,9 +955,7 @@ mod tests {
             (None, a.clone(), None, a.clone()),
             (None, None, a.clone(), a.clone()),
             (None, a.clone(), a.clone(), a.clone()),
-            (a.clone(), a.clone(), None, None),
             (a.clone(), None, a.clone(), None),
-            (a.clone(), a.clone(), b.clone(), b.clone()),
             (a.clone(), b.clone(), a.clone(), b.clone()),
         ] {
             assert_eq!(
@@ -951,12 +963,25 @@ mod tests {
                 expected
             );
         }
-        for (merge_base, head, upstream) in
-            [(None, a.clone(), b.clone()), (a.clone(), b.clone(), None)]
-        {
+        assert!(matches!(
+            merge_sealed_keys(None, a.clone(), b.clone()),
+            Err(Error::SealedKeyConflict)
+        ));
+    }
+
+    #[test]
+    fn the_remote_keeps_the_sealed_key_of_the_merge_base() {
+        let (a, b) = (key(), key());
+        let data_key = crate::crypto::DataKey::from_bytes([7; 32]);
+        let passphrase = SecretString::from("p");
+        let resealed = SealedKey::seal(a.key_id(), &data_key, &passphrase, test_kdf()).unwrap();
+        for (merge_base, upstream) in [(None, None), (None, Some(&a)), (Some(&a), Some(&a))] {
+            check_remote_key(merge_base, upstream).unwrap();
+        }
+        for upstream in [Some(&b), None, Some(&resealed)] {
             assert!(matches!(
-                merge_sealed_keys(merge_base.as_ref(), head, upstream),
-                Err(Error::SealedKeyConflict)
+                check_remote_key(Some(&a), upstream),
+                Err(Error::RemoteKeyChanged)
             ));
         }
     }

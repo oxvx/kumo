@@ -87,6 +87,10 @@ const MERGE_BASE_HINT: &str = "An earlier commit that this Mac and the remote sh
                                kumo does not write; fix the history with git in ~/.kumo or on \
                                the remote.";
 
+/// The hint for [`Error::RemoteKeyChanged`].
+const REMOTE_KEY_HINT: &str = "Nothing was changed. Check who changed kumo.toml on the remote; \
+                               kumo cannot follow a changed key.";
+
 /// What a cancelled sync, apply of the files or change of an encryption tells the user.
 pub(crate) const CANCELLED: &str = "Cancelled. Nothing was changed.";
 
@@ -640,6 +644,7 @@ fn hint(error: &Error) -> Option<&'static str> {
              --abort.",
         ),
         Error::RemoteHasDataKey => Some("Choose Sync in the menu, then add the file again."),
+        Error::RemoteKeyChanged => Some(REMOTE_KEY_HINT),
         Error::CannotEncode { .. } => Some(CANNOT_ENCODE_HINT),
         Error::EntryFileTooLarge { .. } => Some(ENTRY_FILE_HINT),
         Error::EncodedTooLarge { .. } => Some(ENCODED_HINT),
@@ -764,6 +769,7 @@ mod tests {
             (layout(Source::MergeBase), MERGE_BASE_HINT),
             (top_level(Source::MergeBase), MERGE_BASE_HINT),
             (Error::EntryFileTooLarge { limit: 1 }, ENTRY_FILE_HINT),
+            (Error::RemoteKeyChanged, REMOTE_KEY_HINT),
             (
                 Error::EncodedTooLarge {
                     path: "~/.env".to_owned(),

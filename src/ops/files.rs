@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 use crate::crypto::sealed::SealedKey;
-use crate::crypto::{ContentHash, KeyId, StoreKeys};
+use crate::crypto::{ContentHash, StoreKeys};
 use crate::data::entry::{Encryption, Entry, EntryId};
 use crate::data::manifest::Manifest;
 use crate::data::syntax::dotenv::Assigned;
@@ -341,11 +341,8 @@ pub fn apply(
         codec::check_encodable(entry, &file.bytes)?;
         check_entry_file(entry)?;
     }
-    let Some(Encoded {
-        stores,
-        new_key,
-        new_keys,
-    }) = encode_new(ctx, sealed_key.as_ref(), session, prompts, &new)?
+    let Some(Encoded { stores, new_key }) =
+        encode_new(ctx, sealed_key.as_ref(), session, prompts, &new)?
     else {
         return Ok(None);
     };
@@ -357,9 +354,9 @@ pub fn apply(
     check_store_total(store_sizes.into_values().chain(new_sizes), Source::Change)?;
 
     let mut repo_write = RepoWrite::begin(ctx, &start)?;
-    if let Some(sealed_key) = new_key {
+    if let Some((sealed_key, _)) = &new_key {
         repo_write.write_manifest(&Manifest {
-            sealed_key: Some(sealed_key),
+            sealed_key: Some(sealed_key.clone()),
         })?;
     }
     for id in &changes.untrack {
@@ -374,8 +371,8 @@ pub fn apply(
     let untracked_refs: Vec<&HomePath> = untracked.iter().collect();
     let added_refs: Vec<&HomePath> = new.iter().map(|new_entry| &new_entry.entry.path).collect();
     repo_write.commit(&files_subject(&untracked_refs, &added_refs), &mut state)?;
-    if let Some((key_id, keys)) = new_keys {
-        session.remember_store_keys(key_id, keys);
+    if let Some((sealed_key, keys)) = new_key {
+        session.remember_store_keys(sealed_key, keys);
     }
     Ok(Some(Applied {
         untracked,
@@ -454,12 +451,11 @@ struct NewEntry<'f> {
     file: &'f HomeFile,
 }
 
-/// The stores of the entries to add, in their order, and the sealed key, key id and store keys of
-/// the data key created for them; `None` when no data key was created.
+/// The stores of the entries to add, in their order, and the sealed key and store keys of the data
+/// key created for them; `None` when no data key was created.
 struct Encoded {
     stores: Vec<Vec<u8>>,
-    new_key: Option<SealedKey>,
-    new_keys: Option<(KeyId, StoreKeys)>,
+    new_key: Option<(SealedKey, StoreKeys)>,
 }
 
 /// The entries of `changes.add`, whose home files are `files`, each with a new id that is not one
@@ -500,7 +496,6 @@ fn encode_new(
         return Ok(Some(Encoded {
             stores: Vec::new(),
             new_key: None,
-            new_keys: None,
         }));
     }
     if let Some(sealed_key) = sealed_key {
@@ -510,7 +505,6 @@ fn encode_new(
         return Ok(Some(Encoded {
             stores: encode_all(new, keys)?,
             new_key: None,
-            new_keys: None,
         }));
     }
     if upstream_has_sealed_key(ctx.git())? {
@@ -520,11 +514,9 @@ fn encode_new(
         return Ok(None);
     };
     let stores = encode_all(new, &keys)?;
-    let key_id = sealed_key.key_id();
     Ok(Some(Encoded {
         stores,
-        new_key: Some(sealed_key),
-        new_keys: Some((key_id, keys)),
+        new_key: Some((sealed_key, keys)),
     }))
 }
 

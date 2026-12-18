@@ -207,6 +207,9 @@ pub enum Error {
     )]
     SealedKeyConflict,
 
+    #[error("the remote changed the sealed key in kumo.toml")]
+    RemoteKeyChanged,
+
     #[error("the remote already has a data key; sync first, then add the file")]
     RemoteHasDataKey,
 

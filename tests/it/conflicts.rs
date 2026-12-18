@@ -1,8 +1,10 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use kumo::crypto::ContentHash;
+use kumo::crypto::sealed::SealedKey;
+use kumo::crypto::{ContentHash, SecretString};
 use kumo::data::entry::Encryption;
+use kumo::data::manifest::Manifest;
 use kumo::data::{ATTRIBUTES_CONTENTS, MAX_ENTRIES, MAX_STORE_BYTES, MAX_TEXT_BYTES};
 use kumo::git::{CommitId, MAX_BLOB_BYTES};
 use kumo::ops::files::{Changes, NewFile, apply, list_files};
@@ -13,7 +15,8 @@ use crate::support::{
     Answer, Machine, RawEntry, RawTreeItem, Remote, ScriptedPrompts, World, assert_no_merge,
     comment_manifest, commits, dotenv_values, expect_unchanged, home_path, item_named,
     many_assignments, new_pass, pass, pass_and_confirm, point_main_at, put_item, resolving,
-    same_entries, set_entries, started, sync_confirming, sync_counting, sync_plan, try_sync,
+    same_entries, set_entries, started, sync_confirming, sync_counting, sync_plan, test_kdf,
+    try_sync,
 };
 
 const BACKUP: &str = ".zshrc.kumo-mine";
@@ -799,11 +802,65 @@ fn a_corrupt_store_is_refused() {
     });
 }
 
+/// Whether `err` refuses a sealed key that the remote changed.
+fn remote_key_changed(err: &Error) -> bool {
+    matches!(err, Error::RemoteKeyChanged)
+}
+
 #[test]
 fn a_sealed_key_removed_on_the_remote_is_refused() {
     tampering_is_refused_before_the_key(
         |work| std::fs::write(work.join("kumo.toml"), "format = 1\n").unwrap(),
-        |err| matches!(err, Error::InvalidManifest(_)),
+        remote_key_changed,
+    );
+}
+
+#[test]
+fn a_sealed_key_removed_with_every_entry_on_the_remote_is_refused() {
+    tampering_is_refused_before_the_key(
+        |work| {
+            for dir in ["entries", "store"] {
+                std::fs::remove_dir_all(work.join(dir)).unwrap();
+            }
+            std::fs::write(work.join("kumo.toml"), "format = 1\n").unwrap();
+        },
+        remote_key_changed,
+    );
+}
+
+#[test]
+fn another_sealed_key_on_the_remote_is_refused() {
+    tampering_is_refused_before_the_key(
+        |work| {
+            let (sealed_key, _) =
+                SealedKey::create(&SecretString::from("other"), test_kdf()).unwrap();
+            let manifest = Manifest {
+                sealed_key: Some(sealed_key),
+            };
+            std::fs::write(work.join("kumo.toml"), manifest.to_toml().unwrap()).unwrap();
+        },
+        remote_key_changed,
+    );
+}
+
+#[test]
+fn a_sealed_key_with_a_changed_ciphertext_on_the_remote_is_refused() {
+    tampering_is_refused_before_the_key(
+        |work| {
+            let path = work.join("kumo.toml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let field = "ciphertext = \"";
+            let at = text.find(field).unwrap() + field.len();
+            let changed = if text.as_bytes()[at] == b'A' {
+                "B"
+            } else {
+                "A"
+            };
+            let text = format!("{}{changed}{}", &text[..at], &text[at + 1..]);
+            assert!(Manifest::from_toml(text.as_bytes()).is_ok(), "{text}");
+            std::fs::write(&path, text).unwrap();
+        },
+        remote_key_changed,
     );
 }
 

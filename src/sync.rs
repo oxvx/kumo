@@ -25,7 +25,7 @@ pub(crate) use status::{Tracked, TrackedEntry, tracked_at, tracked_entry_at};
 use crate::config::{Config, MachineName};
 use crate::crypto::kdf::KdfParams;
 use crate::crypto::sealed::SealedKey;
-use crate::crypto::{KeyId, SecretString, StoreKeys};
+use crate::crypto::{SecretString, StoreKeys};
 use crate::data::MANIFEST_FILE;
 use crate::data::entry::Entry;
 use crate::data::manifest::Manifest;
@@ -275,32 +275,32 @@ impl Ctx {
 /// given or the key created.
 #[derive(Debug, Default)]
 pub struct Session {
-    keys: Option<(KeyId, StoreKeys)>,
+    keys: Option<(SealedKey, StoreKeys)>,
 }
 
 impl Session {
-    /// The store keys of `sealed_key`, asking for the passphrase unless keys with the same key id
-    /// are already known. `None` when the user cancels; [`Error::WrongPassphrase`] after
+    /// The store keys of `sealed_key`, asking for the passphrase unless the keys of an equal sealed
+    /// key are already known. `None` when the user cancels; [`Error::WrongPassphrase`] after
     /// `PASSPHRASE_ATTEMPTS` wrong ones.
     pub fn unlock(
         &mut self,
         sealed_key: &SealedKey,
         prompts: &mut dyn Prompts,
     ) -> Result<Option<&StoreKeys>> {
-        let known = matches!(&self.keys, Some((id, _)) if *id == sealed_key.key_id());
+        let known = matches!(&self.keys, Some((known, _)) if known == sealed_key);
         if !known {
             let Some(keys) = ask_passphrase(sealed_key, prompts)? else {
                 return Ok(None);
             };
-            self.keys = Some((sealed_key.key_id(), keys));
+            self.keys = Some((sealed_key.clone(), keys));
         }
         Ok(self.keys.as_ref().map(|(_, keys)| keys))
     }
 
     /// Remembers the store keys of a data key created in this run. `keys` must be derived from the
-    /// data key `key_id` names.
-    pub(crate) fn remember_store_keys(&mut self, key_id: KeyId, keys: StoreKeys) {
-        self.keys = Some((key_id, keys));
+    /// data key `sealed_key` seals.
+    pub(crate) fn remember_store_keys(&mut self, sealed_key: SealedKey, keys: StoreKeys) {
+        self.keys = Some((sealed_key, keys));
     }
 }
 

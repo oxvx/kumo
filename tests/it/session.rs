@@ -71,6 +71,23 @@ fn another_data_key_is_asked_for_again() {
 }
 
 #[test]
+fn a_sealed_key_with_the_same_key_id_is_asked_for_again() {
+    let mut session = Session::default();
+    let a = sealed("a");
+    let data_key = a.open(&SecretString::from("a")).unwrap();
+    let resealed =
+        SealedKey::seal(a.key_id(), &data_key, &SecretString::from("b"), test_kdf()).unwrap();
+    session
+        .unlock(&a, &mut ScriptedPrompts::new([first("a")]))
+        .unwrap();
+    let keys = session
+        .unlock(&resealed, &mut ScriptedPrompts::new([first("b")]))
+        .unwrap()
+        .unwrap();
+    assert!(same_keys(keys, &resealed, "b"));
+}
+
+#[test]
 fn wrong_passphrases_are_asked_again_up_to_three_times() {
     let key = sealed("right");
     let mut session = Session::default();

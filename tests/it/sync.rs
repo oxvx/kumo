@@ -189,6 +189,17 @@ fn sealed_keys_made_on_two_machines_are_refused() {
 }
 
 #[test]
+fn a_sealed_key_made_after_the_merge_base_is_taken() {
+    let (remote, a, a_ctx) = started();
+    let b = Machine::new("Test B");
+    let b_ctx = b.first_run(&remote);
+    a.add(&a_ctx, ".a", b"a\n", 0o600, new_pass());
+    sync_confirming(&a_ctx);
+    sync_confirming(&b_ctx);
+    assert_eq!(b.read_home(".a").unwrap(), b"a\n");
+}
+
+#[test]
 fn an_up_to_date_sync_asks_nothing_and_records_the_time() {
     let w = World::new();
     w.b.mark_last_sync();
