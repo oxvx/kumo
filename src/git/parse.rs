@@ -149,14 +149,14 @@ pub(crate) fn push_stderr(stderr: &[u8]) -> String {
     sanitize_stderr(&kept.join(&b'\n'))
 }
 
-/// Makes git's error output safe to show: hides credentials in URLs, replaces control characters
-/// other than newlines with `?`, and keeps only the last lines.
+/// Makes git's error output safe to show: replaces control characters other than newlines with
+/// `?`, hides credentials in URLs, and keeps only the last lines.
 pub(crate) fn sanitize_stderr(stderr: &[u8]) -> String {
-    let text = String::from_utf8_lossy(stderr);
-    let text: String = redact_urls(&text)
+    let text: String = String::from_utf8_lossy(stderr)
         .chars()
         .map(|c| if c.is_control() && c != '\n' { '?' } else { c })
         .collect();
+    let text = redact_urls(&text);
     let lines: Vec<&str> = text.trim().lines().collect();
     let kept = lines[lines.len().saturating_sub(MAX_STDERR_LINES)..].join("\n");
     let mut start = kept.len().saturating_sub(MAX_STDERR_BYTES);
@@ -382,6 +382,7 @@ mod tests {
             "see https://***@host:8443"
         );
         assert_eq!(sanitize_stderr(b"ssh://u:p@h:22/x"), "ssh://***@h:22/x");
+        assert_eq!(sanitize_stderr(b"https://u\tp@h/x"), "https://***@h/x");
         for kept in ["git@host:x.git not found", "https://host/x.git not found"] {
             assert_eq!(sanitize_stderr(kept.as_bytes()), kept);
         }
