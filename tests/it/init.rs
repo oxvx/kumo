@@ -3,12 +3,13 @@ use std::time::{Duration, Instant};
 
 use kumo::Error;
 use kumo::config::{Appearance, Config};
+use kumo::data::ATTRIBUTES_CONTENTS;
 use kumo::git::Running;
 use kumo::ops::init::name_machine;
 use kumo::state::State;
 use kumo::sync::Ctx;
 
-use crate::support::{Machine, Remote, test_kdf};
+use crate::support::{Machine, RawTreeItem, Remote, test_kdf};
 
 /// Commits `files` on `main` of `remote` from a throwaway machine.
 fn seed(remote: &Remote, files: &[(&str, &[u8])]) {
@@ -118,6 +119,36 @@ fn an_existing_data_repository_is_used_as_it_is() {
     drop(c.first_run(&bare));
     assert!(!c.repo().join(".gitattributes").exists());
     assert_eq!(c.git().head().unwrap(), Some(bare.branch_tip("main")));
+}
+
+#[test]
+fn a_remote_with_a_name_twice_in_a_tree_is_refused_by_the_clone() {
+    let remote = Remote::new();
+    seed(
+        &remote,
+        &[
+            ("kumo.toml", b"format = 1\n"),
+            (".gitattributes", ATTRIBUTES_CONTENTS.as_bytes()),
+        ],
+    );
+    remote.commit_top(|remote, top| {
+        let other = remote.write_blob(b"* filter=evil\n");
+        top.push(RawTreeItem::new("100644", &other, ".gitattributes"));
+    });
+    let m = Machine::new("Test A");
+    let refused = m.try_first_run(&remote).err();
+    assert!(
+        matches!(
+            &refused,
+            Some(Error::Git {
+                command: "clone",
+                stderr,
+                ..
+            }) if stderr.contains("fsck error")
+        ),
+        "{refused:?}"
+    );
+    assert_nothing_left(&m);
 }
 
 #[test]

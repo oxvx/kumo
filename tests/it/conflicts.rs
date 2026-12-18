@@ -7,9 +7,9 @@ use kumo::ops::files::{Changes, apply};
 use kumo::sync::{Choice, ConflictKind, Resolved, Session, SyncOutcome, tracked_entries};
 
 use crate::support::{
-    Answer, Machine, ScriptedPrompts, World, assert_no_merge, comment_manifest, commits,
-    expect_unchanged, home_path, new_pass, pass, pass_and_confirm, resolving, started,
-    sync_confirming, sync_counting, sync_plan, try_sync,
+    Answer, Machine, RawTreeItem, Remote, ScriptedPrompts, World, assert_no_merge,
+    comment_manifest, commits, expect_unchanged, home_path, new_pass, pass, pass_and_confirm,
+    put_item, resolving, started, sync_confirming, sync_counting, sync_plan, try_sync,
 };
 
 const BACKUP: &str = ".zshrc.kumo-mine";
@@ -704,14 +704,32 @@ fn tampering_is_refused(
     answers: Vec<Answer>,
     expected: fn(&Error) -> bool,
 ) {
-    let w = World::new();
-    w.remote.edit(change);
+    refused_after(|remote| remote.edit(change), answers, expected);
+}
+
+/// Runs `tamper` on the remote, then checks that B's sync, answering `answers`, fails with
+/// `expected` before changing anything.
+fn refused_after(tamper: impl FnOnce(&Remote), answers: Vec<Answer>, expected: fn(&Error) -> bool) {
+    refused_on(&World::new(), tamper, answers, expected);
+}
+
+/// [`refused_after`] on `w`, whose remote branch then goes back to where it was, so that `w`
+/// serves the next case.
+fn refused_on(
+    w: &World,
+    tamper: impl FnOnce(&Remote),
+    answers: Vec<Answer>,
+    expected: fn(&Error) -> bool,
+) {
+    let tip = w.remote.branch_tip("main");
+    tamper(&w.remote);
     let check = expect_unchanged(&w.b, &w.remote);
     let err = try_sync(&w.b_ctx, answers).unwrap_err();
     assert!(expected(&err), "{err}");
     check();
     assert_eq!(w.b.read_home(".evil"), None);
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"zsh 1\n");
+    w.remote.reset_branch(&tip);
 }
 
 /// [`tampering_is_refused`] for a change that is found only once the stores are decoded with the
@@ -825,4 +843,80 @@ fn a_remote_with_a_linked_store_is_refused() {
             )
         },
     );
+}
+
+/// [`refused_on`] `w` after the commit [`Remote::commit_top`] makes with `change`, before the
+/// passphrase is asked.
+fn tree_tampering_is_refused(
+    w: &World,
+    change: impl FnOnce(&Remote, &mut Vec<RawTreeItem>),
+    expected: fn(&Error) -> bool,
+) {
+    refused_on(
+        w,
+        |remote| drop(remote.commit_top(change)),
+        Vec::new(),
+        expected,
+    );
+}
+
+/// Whether `err` is a fetch that git refused for what `transfer.fsckObjects` checks.
+fn fetch_refused(err: &Error) -> bool {
+    matches!(err, Error::Git { command: "fetch", stderr, .. } if stderr.contains("fsck error"))
+}
+
+#[test]
+fn a_tree_with_a_name_twice_or_a_file_that_is_a_folder_is_refused_at_the_fetch() {
+    let w = World::new();
+    tree_tampering_is_refused(
+        &w,
+        |remote, top| {
+            let other = remote.write_blob(b"* filter=evil\n");
+            top.push(RawTreeItem::new("100644", &other, ".gitattributes"));
+        },
+        fetch_refused,
+    );
+    tree_tampering_is_refused(
+        &w,
+        |remote, top| {
+            let mut items = remote.tree_of("main:store");
+            items.push(items[0].clone());
+            let tree = remote.write_tree(&items);
+            put_item(top, RawTreeItem::new("40000", &tree, "store"));
+        },
+        fetch_refused,
+    );
+    tree_tampering_is_refused(
+        &w,
+        |remote, top| {
+            let lone = lone_tree(remote);
+            put_item(top, RawTreeItem::new("100644", &lone, "kumo.toml"));
+        },
+        |err| {
+            matches!(err, Error::Git { command: "fetch", stderr, .. }
+                if stderr.contains("index-pack failed"))
+        },
+    );
+}
+
+#[test]
+fn a_user_config_that_skips_the_checks_of_a_fetch_is_overridden() {
+    let w = World::new();
+    w.b.run_git(&["config", "fetch.fsckObjects", "false"]);
+    w.b.run_git(&["config", "transfer.fsckObjects", "false"]);
+    tree_tampering_is_refused(
+        &w,
+        |remote, top| {
+            let other = remote.write_blob(b"* filter=evil\n");
+            top.push(RawTreeItem::new("100644", &other, ".gitattributes"));
+        },
+        fetch_refused,
+    );
+}
+
+/// A new tree object with one file. git sends a tree that a commit names as a file only when
+/// nothing names it as a tree.
+fn lone_tree(remote: &Remote) -> String {
+    let blob = remote.write_blob(b"lone\n");
+    remote.write_tree(&[RawTreeItem::new("100644", &blob, "x")])
 }

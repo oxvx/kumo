@@ -3,9 +3,10 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumo::config::Appearance;
@@ -140,28 +141,51 @@ const REPO_ENV_VARS: [&str; 6] = [
     "GIT_CONFIG_PARAMETERS",
 ];
 
-/// Runs git for test setup and inspection.
-fn git_output(cwd: &Path, env: &[(OsString, OsString)], args: &[&str]) -> Output {
+/// Runs git for test setup and inspection, with `input` on its standard input when given.
+fn git_output(
+    cwd: &Path,
+    env: &[(OsString, OsString)],
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Output {
     let mut cmd = Command::new("git");
     for var in REPO_ENV_VARS {
         cmd.env_remove(var);
     }
     cmd.envs(env.iter().map(|(key, value)| (key, value)))
         .args(args)
-        .current_dir(cwd)
-        .output()
-        .expect("run git")
+        .current_dir(cwd);
+    let Some(input) = input else {
+        return cmd.output().expect("run git");
+    };
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run git");
+    let mut stdin = child.stdin.take().unwrap();
+    let input = input.to_vec();
+    // Write errors are ignored: git reports its own failure.
+    let writer = std::thread::spawn(move || stdin.write_all(&input).ok());
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    out
 }
 
-/// Runs git for test setup and inspection. Panics unless it succeeds.
-pub fn run_git(cwd: &Path, env: &[(OsString, OsString)], args: &[&str]) -> Vec<u8> {
-    let out = git_output(cwd, env, args);
+/// The standard output of `out`, from `git args`. Panics unless git succeeded.
+fn succeeded(out: Output, args: &[&str]) -> Vec<u8> {
     assert!(
         out.status.success(),
         "git {args:?}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     out.stdout
+}
+
+/// Runs git for test setup and inspection. Panics unless it succeeds.
+pub fn run_git(cwd: &Path, env: &[(OsString, OsString)], args: &[&str]) -> Vec<u8> {
+    succeeded(git_output(cwd, env, args, None), args)
 }
 
 /// Makes `# <comment>` the first line of `kumo.toml` in the work tree `work`, in place of the
@@ -292,6 +316,121 @@ impl Remote {
     pub fn reset_branch(&self, id: &CommitId) {
         self.run_git(&["update-ref", "refs/heads/main", id.as_str()]);
     }
+
+    /// Runs git with `input` on its standard input in the bare repository; its output line.
+    fn run_git_input(&self, args: &[&str], input: &[u8]) -> String {
+        let out = succeeded(git_output(&self.path, &self.env, args, Some(input)), args);
+        String::from_utf8(out).unwrap().trim_end().to_owned()
+    }
+
+    /// Writes `bytes` as a blob; its id.
+    pub fn write_blob(&self, bytes: &[u8]) -> String {
+        self.run_git_input(&["hash-object", "-w", "--stdin"], bytes)
+    }
+
+    /// Writes a tree object of `items` as they are, even when a name appears twice or a mode does
+    /// not match the type of its object; its id. The items are sorted as git sorts them.
+    pub fn write_tree(&self, items: &[RawTreeItem]) -> String {
+        let mut sorted: Vec<&RawTreeItem> = items.iter().collect();
+        let key = |item: &RawTreeItem| {
+            let mut key = item.name.clone().into_bytes();
+            if item.mode == "40000" {
+                key.push(b'/');
+            }
+            key
+        };
+        sorted.sort_by_key(|item| key(item));
+        let mut raw = Vec::new();
+        for item in sorted {
+            raw.extend(format!("{} {}\0", item.mode, item.name).bytes());
+            raw.extend(hex_bytes(&item.id));
+        }
+        let args = ["hash-object", "-t", "tree", "-w", "--stdin", "--literally"];
+        self.run_git_input(&args, &raw)
+    }
+
+    /// The items of the tree `rev` names.
+    pub fn tree_of(&self, rev: &str) -> Vec<RawTreeItem> {
+        self.run_git(&["ls-tree", "-z", rev])
+            .split_terminator('\0')
+            .map(|record| {
+                let (info, name) = record.split_once('\t').unwrap();
+                let fields: Vec<&str> = info.split(' ').collect();
+                RawTreeItem::new(fields[0].trim_start_matches('0'), fields[2], name)
+            })
+            .collect()
+    }
+
+    /// Moves `main` to a commit on it whose top level is that of `main` after `change`, as a push
+    /// would.
+    pub fn commit_top(&self, change: impl FnOnce(&Remote, &mut Vec<RawTreeItem>)) -> CommitId {
+        let mut top = self.tree_of("main");
+        change(self, &mut top);
+        let tree = self.write_tree(&top);
+        self.commit_tree(&tree)
+    }
+
+    /// Commits the tree `tree` on `main` and moves `main` to it, as a push would.
+    pub fn commit_tree(&self, tree: &str) -> CommitId {
+        let parent = self.branch_tip("main");
+        self.commit_tree_on(&parent, tree)
+    }
+
+    /// Commits the tree `tree` with the parent `parent` and moves `main` to it, as a force push
+    /// would.
+    pub fn commit_tree_on(&self, parent: &CommitId, tree: &str) -> CommitId {
+        let commit: CommitId = self
+            .run_git(&[
+                "-c",
+                "user.name=Test Other",
+                "-c",
+                "user.email=test.other@example.com",
+                "commit-tree",
+                "-p",
+                parent.as_str(),
+                "-m",
+                "Edit",
+                tree,
+            ])
+            .trim_end()
+            .parse()
+            .unwrap();
+        self.reset_branch(&commit);
+        commit
+    }
+}
+
+/// One item of a tree for [`Remote::write_tree`]: its mode as a tree object stores it (`100644`,
+/// `100755`, `120000`, `40000` or `160000`), the id of its object and its name.
+#[derive(Clone, Debug)]
+pub struct RawTreeItem {
+    pub mode: String,
+    pub id: String,
+    pub name: String,
+}
+
+impl RawTreeItem {
+    pub fn new(mode: &str, id: &str, name: &str) -> Self {
+        Self {
+            mode: mode.to_owned(),
+            id: id.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+}
+
+/// `top` with `new` in place of the items of the same name, or added.
+pub fn put_item(top: &mut Vec<RawTreeItem>, new: RawTreeItem) {
+    top.retain(|item| item.name != new.name);
+    top.push(new);
+}
+
+/// The bytes the hex digits `hex` stand for.
+fn hex_bytes(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 /// Commits whatever `change` does to a fresh clone of `url` and pushes it, as another machine
@@ -409,7 +548,9 @@ impl UserGit {
 
     /// Runs git and returns whether it succeeded.
     pub fn run(&self, args: &[&str]) -> bool {
-        git_output(&self.repo, &self.env, args).status.success()
+        git_output(&self.repo, &self.env, args, None)
+            .status
+            .success()
     }
 
     fn text(&self, args: &[&str]) -> String {
@@ -803,7 +944,7 @@ impl Machine {
 
     /// Runs git in the data repository and returns whether it succeeded.
     pub fn try_git(&self, args: &[&str]) -> bool {
-        git_output(&self.repo(), &self.env.git_env, args)
+        git_output(&self.repo(), &self.env.git_env, args, None)
             .status
             .success()
     }

@@ -51,6 +51,14 @@ const MERGE_HINT: &str = "kumo merges only the files it tracks. Merge the remote
 
 const CANNOT_ENCODE_HINT: &str = "Fix the file, or choose another encryption for it in Files.";
 
+/// What git writes when it refuses the objects a fetch or a clone receives: when they fail
+/// `transfer.fsckObjects`, and when an item's mode does not match the type of its object.
+const FSCK_REFUSALS: [&str; 2] = ["fsck error", "index-pack failed"];
+
+/// The hint for a commit from the remote with files kumo does not write.
+const REMOTE_LAYOUT_HINT: &str =
+    "Nothing was changed. The remote has files kumo does not write; undo the change on the remote.";
+
 /// What a cancelled sync, apply of the files or change of an encryption tells the user.
 pub(crate) const CANCELLED: &str = "Cancelled. Nothing was changed.";
 
@@ -587,6 +595,13 @@ fn hint(error: &Error) -> Option<&'static str> {
             ..
         } if SSH_REFUSALS.iter().any(|refusal| stderr.contains(refusal)) => Some(SSH_HINT),
         Error::Git {
+            command: "clone" | "fetch",
+            stderr,
+            ..
+        } if FSCK_REFUSALS.iter().any(|refusal| stderr.contains(refusal)) => {
+            Some(REMOTE_LAYOUT_HINT)
+        }
+        Error::Git {
             command: "clone" | "fetch" | "push",
             ..
         } => Some(NETWORK_HINT),
@@ -667,6 +682,21 @@ mod tests {
         assert_eq!(Report::from_error(&Error::PushRejected).hint, None);
         let network = Report::from_first_run_error(&git("push", "fatal: unable to access"));
         assert_eq!(network.hint, Some(NETWORK_HINT));
+    }
+
+    #[test]
+    fn objects_that_git_refuses_get_the_hint_of_the_remote() {
+        let fsck = "error: object 4f8f: duplicateEntries: contains duplicate file entries\n\
+                    fatal: fsck error in packed object";
+        let mode = "error: object 6003 is a tree, not a blob\nfatal: index-pack failed";
+        for stderr in [fsck, mode] {
+            for command in ["fetch", "clone"] {
+                assert_eq!(
+                    Report::from_error(&git(command, stderr)).hint,
+                    Some(REMOTE_LAYOUT_HINT)
+                );
+            }
+        }
     }
 
     #[test]

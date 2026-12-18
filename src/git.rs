@@ -57,9 +57,12 @@ const PATHSPEC_ENV_VARS: [&str; 4] = [
 const SSH_COMMAND: &str = "ssh -o BatchMode=yes";
 
 /// `-c` options on every command: no commit signing, rerere, hooks, filesystem monitor, global
-/// attributes file or line-ending conversion, and symlinks checked out as plain files.
+/// attributes file or line-ending conversion, symlinks checked out as plain files, and objects
+/// received by a fetch or a clone checked as `git fsck` does, which refuses trees with duplicate
+/// names, unsorted items or items whose mode does not match their object.
 /// `core.fsmonitor` is empty rather than `false`: git before 2.36 reads the value as a hook path.
-const FIXED_CONFIG: [&str; 14] = [
+/// `fetch.fsckObjects` is set as well as `transfer.fsckObjects`, which it overrides.
+const FIXED_CONFIG: [&str; 18] = [
     "-c",
     "commit.gpgsign=false",
     "-c",
@@ -74,6 +77,10 @@ const FIXED_CONFIG: [&str; 14] = [
     "core.attributesFile=/dev/null",
     "-c",
     "core.autocrlf=false",
+    "-c",
+    "transfer.fsckObjects=true",
+    "-c",
+    "fetch.fsckObjects=true",
 ];
 
 /// The watchdog of a network command: the leader of the command's process group. It ignores
@@ -369,6 +376,8 @@ impl Git {
         cmd.arg("-C").arg(parent).args([
             "clone",
             "--quiet",
+            // A local clone copies objects without the checks of `transfer.fsckObjects`.
+            "--no-local",
             "--no-tags",
             "--origin=origin",
             "--no-recurse-submodules",
@@ -993,6 +1002,10 @@ mod tests {
                 "core.attributesFile=/dev/null",
                 "-c",
                 "core.autocrlf=false",
+                "-c",
+                "transfer.fsckObjects=true",
+                "-c",
+                "fetch.fsckObjects=true",
             ]
         );
         assert_eq!(cmd.get_current_dir(), None);
