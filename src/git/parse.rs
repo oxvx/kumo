@@ -150,7 +150,7 @@ pub(crate) fn push_stderr(stderr: &[u8]) -> String {
 }
 
 /// Makes git's error output safe to show: replaces control characters other than newlines with
-/// `?`, hides credentials in URLs, and keeps only the last lines.
+/// `?`, hides credentials in URLs, and keeps only the last lines, without spaces at either end.
 pub(crate) fn sanitize_stderr(stderr: &[u8]) -> String {
     let text: String = String::from_utf8_lossy(stderr)
         .chars()
@@ -163,7 +163,7 @@ pub(crate) fn sanitize_stderr(stderr: &[u8]) -> String {
     while !kept.is_char_boundary(start) {
         start += 1;
     }
-    kept[start..].to_owned()
+    kept[start..].trim_start().to_owned()
 }
 
 /// Replaces the user information in every `scheme://user:password@host` with `***`.
@@ -401,5 +401,10 @@ mod tests {
         let long = "가".repeat(1000);
         let kept = sanitize_stderr(long.as_bytes());
         assert!(kept.len() <= MAX_STDERR_BYTES && kept.chars().all(|c| c == '가'));
+        let cut_before_a_space = format!("a {}", "b".repeat(MAX_STDERR_BYTES - 1));
+        assert_eq!(
+            sanitize_stderr(cut_before_a_space.as_bytes()),
+            "b".repeat(MAX_STDERR_BYTES - 1)
+        );
     }
 }
