@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use kumo::Error;
 use kumo::data::KUMO_PATHS;
 use kumo::git::{
-    CommitId, Divergence, Git, ItemKind, MAX_BLOB_BYTES, MergeOutcome, ObjectId, Running,
+    CommitId, Divergence, Git, ItemKind, ItemMode, MAX_BLOB_BYTES, MergeOutcome, ObjectId, Running,
 };
 
 use crate::support::{Machine, Remote, run_git};
@@ -617,19 +617,24 @@ fn list_dir_names_the_items_of_one_directory() {
     let a = Machine::new("Test A");
     let git = a.clone_remote(&remote);
     a.write("entries/a.toml", b"a");
+    a.write("entries/big", &[0; 5000]);
     a.write("entries/sub/b", b"b");
     a.write("other", b"o");
     git.stage(&["entries", "other"]).unwrap();
     let id = git.commit("Files").unwrap().unwrap();
 
     let items = git.list_dir(&id, "entries").unwrap();
-    let summary: Vec<(&str, ItemKind)> = items
+    let summary: Vec<_> = items
         .iter()
-        .map(|item| (item.name.as_str(), item.kind))
+        .map(|item| (item.name.as_str(), item.mode, item.size))
         .collect();
     assert_eq!(
         summary,
-        [("a.toml", ItemKind::Blob), ("sub", ItemKind::Tree)]
+        [
+            ("a.toml", ItemMode::Regular, Some(1)),
+            ("big", ItemMode::Regular, Some(5000)),
+            ("sub", ItemMode::Tree, None),
+        ]
     );
     assert_eq!(git.read_blobs(&[items[0].object.clone()]).unwrap(), [b"a"]);
     assert_eq!(git.list_dir(&id, "store").unwrap(), []);
@@ -637,30 +642,96 @@ fn list_dir_names_the_items_of_one_directory() {
 }
 
 #[test]
-fn top_item_names_the_kind_of_a_top_level_path() {
+fn top_item_names_the_mode_of_a_top_level_path() {
     let remote = Remote::new();
     let a = Machine::new("Test A");
     let git = a.clone_remote(&remote);
     a.write("entries/a", b"a");
     a.write("other", b"o");
     a.write("storeX", b"s");
+    a.write("run", b"#!/bin/sh\n");
+    let run = a.repo().join("run");
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink("missing", a.repo().join("link")).unwrap();
-    git.stage(&["entries", "other", "storeX", "link"]).unwrap();
+    git.stage(&["entries", "other", "storeX", "run", "link"])
+        .unwrap();
     let first = git.commit("Files").unwrap().unwrap();
     let cacheinfo = format!("160000,{first},sub");
     a.run_git(&["update-index", "--add", "--cacheinfo", &cacheinfo]);
     let id = git.commit("Submodule").unwrap().unwrap();
 
-    let kind = |name: &str| git.top_item(&id, name).unwrap().map(|item| item.kind);
-    assert_eq!(kind("entries"), Some(ItemKind::Tree));
-    assert_eq!(kind("other"), Some(ItemKind::Blob));
-    assert_eq!(kind("link"), Some(ItemKind::Blob));
-    assert_eq!(kind("sub"), Some(ItemKind::Submodule));
-    assert_eq!(kind("missing"), None);
-    assert_eq!(kind("store"), None);
+    let mode = |name: &str| git.top_item(&id, name).unwrap().map(|item| item.mode);
+    assert_eq!(mode("entries"), Some(ItemMode::Tree));
+    assert_eq!(mode("other"), Some(ItemMode::Regular));
+    assert_eq!(mode("run"), Some(ItemMode::Executable));
+    assert_eq!(mode("link"), Some(ItemMode::Symlink));
+    assert_eq!(mode("sub"), Some(ItemMode::Submodule));
+    assert_eq!(mode("missing"), None);
+    assert_eq!(mode("store"), None);
     let sub = git.top_item(&id, "sub").unwrap().unwrap();
     assert_eq!(sub.name, "sub");
     assert_eq!(sub.object.as_str(), first.as_str());
+}
+
+#[test]
+fn list_top_names_the_mode_and_size_of_each_top_level_item() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    let git = a.clone_remote(&remote);
+    a.write("kumo.toml", b"version = 1\n");
+    a.write(".gitattributes", b"store/* binary\n");
+    a.write("entries/a.toml", b"a");
+    a.write("store/x", &[0; 5000]);
+    a.write("sub/f", b"f");
+    a.write("run", b"#!/bin/sh\n");
+    let run = a.repo().join("run");
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("missing target", a.repo().join("link")).unwrap();
+    let paths = [
+        "kumo.toml",
+        ".gitattributes",
+        "entries",
+        "store",
+        "sub",
+        "run",
+        "link",
+    ];
+    git.stage(&paths).unwrap();
+    let first = git.commit("Files").unwrap().unwrap();
+    let cacheinfo = format!("160000,{first},module");
+    a.run_git(&["update-index", "--add", "--cacheinfo", &cacheinfo]);
+    let id = git.commit("Submodule").unwrap().unwrap();
+
+    let items = git.list_top(&id).unwrap();
+    let summary: Vec<_> = items
+        .iter()
+        .map(|item| (item.name.as_str(), item.mode))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (".gitattributes", ItemMode::Regular),
+            ("entries", ItemMode::Tree),
+            ("kumo.toml", ItemMode::Regular),
+            ("link", ItemMode::Symlink),
+            ("module", ItemMode::Submodule),
+            ("run", ItemMode::Executable),
+            ("store", ItemMode::Tree),
+            ("sub", ItemMode::Tree),
+        ]
+    );
+    for item in &items {
+        let expected = match item.mode.kind() {
+            ItemKind::Blob => Some(
+                a.run_git(&["cat-file", "-s", item.object.as_str()])
+                    .trim_end()
+                    .parse()
+                    .unwrap(),
+            ),
+            ItemKind::Tree | ItemKind::Submodule => None,
+        };
+        assert_eq!(item.size, expected, "{}", item.name);
+    }
 }
 
 #[test]

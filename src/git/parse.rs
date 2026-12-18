@@ -1,6 +1,6 @@
 //! Parsers for git's machine-readable output, and the cleanup applied to its error output.
 
-use crate::git::{CommitId, Divergence, ItemKind, ObjectId, TreeItem};
+use crate::git::{CommitId, Divergence, ItemKind, ItemMode, ObjectId, TreeItem};
 
 /// Lines of git's error output kept in an error.
 const MAX_STDERR_LINES: usize = 10;
@@ -30,39 +30,63 @@ pub(crate) fn left_right_counts(out: &[u8]) -> Option<Divergence> {
     })
 }
 
-/// `ls-tree -z --full-tree <commit> -- <dir>/`: records of `<mode> <type> <id>\t<path>` ending in
-/// NUL, each path starting with `dir_prefix` and each type `blob`, `tree` or `commit`.
+/// The mode and type fields `ls-tree` writes for each [`ItemMode`].
+const TREE_MODES: [(&str, &str, ItemMode); 5] = [
+    ("100644", "blob", ItemMode::Regular),
+    ("100755", "blob", ItemMode::Executable),
+    ("120000", "blob", ItemMode::Symlink),
+    ("040000", "tree", ItemMode::Tree),
+    ("160000", "commit", ItemMode::Submodule),
+];
+
+/// `ls-tree -l -z --full-tree <commit> [-- <path>]`: records of `<mode> <type> <id> <size>\t<path>`
+/// ending in NUL, where the size is right-aligned with spaces and is `-` for a tree or a commit.
+/// Each path starts with `dir_prefix`, has no `/` after it, and has a mode and type pair from
+/// [`TREE_MODES`].
 pub(crate) fn tree_items(out: &[u8], dir_prefix: &str) -> Option<Vec<TreeItem>> {
     if out.is_empty() {
         return Some(Vec::new());
     }
     out.strip_suffix(b"\0")?
         .split(|&b| b == 0)
-        .map(|record| {
-            let record = std::str::from_utf8(record).ok()?;
-            let (info, path) = record.split_once('\t')?;
-            let mut fields = info.split(' ');
-            let (_mode, kind, object) = (fields.next()?, fields.next()?, fields.next()?);
-            if fields.next().is_some() {
-                return None;
-            }
-            let kind = match kind {
-                "blob" => ItemKind::Blob,
-                "tree" => ItemKind::Tree,
-                "commit" => ItemKind::Submodule,
-                _ => return None,
-            };
-            let name = path.strip_prefix(dir_prefix)?;
-            if name.is_empty() || name.contains('/') {
-                return None;
-            }
-            Some(TreeItem {
-                name: name.to_owned(),
-                kind,
-                object: object.parse().ok()?,
-            })
-        })
+        .map(|record| tree_item(record, dir_prefix))
         .collect()
+}
+
+/// One record of [`tree_items`], without its NUL.
+fn tree_item(record: &[u8], dir_prefix: &str) -> Option<TreeItem> {
+    let record = std::str::from_utf8(record).ok()?;
+    let (info, path) = record.split_once('\t')?;
+    let mut fields = info.split_ascii_whitespace();
+    let (mode, kind, object, size) = (
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+    );
+    if fields.next().is_some() {
+        return None;
+    }
+    let &(_, _, mode) = TREE_MODES
+        .iter()
+        .find(|&&(m, k, _)| (m, k) == (mode, kind))?;
+    let size = match (mode.kind(), size) {
+        (ItemKind::Blob, size) if size.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(size.parse().ok()?)
+        }
+        (ItemKind::Tree | ItemKind::Submodule, "-") => None,
+        _ => return None,
+    };
+    let name = path.strip_prefix(dir_prefix)?;
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    Some(TreeItem {
+        name: name.to_owned(),
+        mode,
+        object: object.parse().ok()?,
+        size,
+    })
 }
 
 /// `cat-file --batch-check` for `ids`: one `<id> blob <size>` line for each. The sizes, or `None`
@@ -242,34 +266,87 @@ mod tests {
     fn reads_tree_items() {
         let (a, b) = (object('a'), object('b'));
         let out = format!(
-            "100644 blob {a}\tentries/x.toml\0040000 tree {b}\tentries/sub\0120000 blob {b}\tentries/l\0160000 commit {a}\tentries/m\0"
+            "100644 blob {a}      12\tentries/x.toml\0\
+             100755 blob {b} 12345678\tentries/run me\0\
+             040000 tree {b}       -\tentries/sub\0\
+             120000 blob {b}       7\tentries/l\0\
+             160000 commit {a}       -\tentries/m\0\
+             100644 blob {a}       0\tentries/e\0"
         );
-        let items = tree_items(out.as_bytes(), "entries/").unwrap();
-        let summary: Vec<(&str, ItemKind, &ObjectId)> = items
-            .iter()
-            .map(|item| (item.name.as_str(), item.kind, &item.object))
-            .collect();
+        let item = |name: &str, mode, object: &ObjectId, size| TreeItem {
+            name: name.to_owned(),
+            mode,
+            object: object.clone(),
+            size,
+        };
         assert_eq!(
-            summary,
+            tree_items(out.as_bytes(), "entries/").unwrap(),
             [
-                ("x.toml", ItemKind::Blob, &a),
-                ("sub", ItemKind::Tree, &b),
-                ("l", ItemKind::Blob, &b),
-                ("m", ItemKind::Submodule, &a),
+                item("x.toml", ItemMode::Regular, &a, Some(12)),
+                item("run me", ItemMode::Executable, &b, Some(12_345_678)),
+                item("sub", ItemMode::Tree, &b, None),
+                item("l", ItemMode::Symlink, &b, Some(7)),
+                item("m", ItemMode::Submodule, &a, None),
+                item("e", ItemMode::Regular, &a, Some(0)),
             ]
         );
+        let top = format!("100644 blob {a}       9\tkumo.toml\0");
+        assert_eq!(tree_items(top.as_bytes(), "").unwrap()[0].name, "kumo.toml");
         assert_eq!(tree_items(b"", "entries/").unwrap(), []);
         for bad in [
-            format!("100644 blob {a}\tentries/x"),
-            format!("100644 blob {a}\tstore/x\0"),
-            format!("100644 blob {a}\tentries/a/b\0"),
-            format!("100644 blob {a}\tentries/\0"),
-            "100644 blob abc\tentries/x\0".to_owned(),
-            format!("100644 blob {a} x\tentries/x\0"),
-            format!("100644 tag {a}\tentries/x\0"),
+            format!("100644 blob {a}       1\tentries/x"),
+            format!("100644 blob {a}       1 entries/x\0"),
+            format!("100644 blob {a}       1\tstore/x\0"),
+            format!("100644 blob {a}       1\tentries/a/b\0"),
+            format!("100644 blob {a}       1\tentries/\0"),
+            "100644 blob abc       1\tentries/x\0".to_owned(),
+            format!("100644 blob {a}\tentries/x\0"),
+            format!("100644 blob {a}       1 x\tentries/x\0"),
+            format!("100644 tag {a}       1\tentries/x\0"),
+            format!("100644 tree {a}       -\tentries/x\0"),
+            format!("040000 blob {a}       1\tentries/x\0"),
+            format!("160000 blob {a}       1\tentries/x\0"),
+            format!("100664 blob {a}       1\tentries/x\0"),
+            format!("40000 tree {a}       -\tentries/x\0"),
+            format!("100644 blob {a}       -\tentries/x\0"),
+            format!("040000 tree {a}       0\tentries/x\0"),
+            format!("160000 commit {a}       5\tentries/x\0"),
+            format!("100644 blob {a}      +1\tentries/x\0"),
+            format!("100644 blob {a}      -1\tentries/x\0"),
+            format!("100644 blob {a}     1.5\tentries/x\0"),
+            format!("100644 blob {a} 99999999999999999999\tentries/x\0"),
         ] {
             assert_eq!(tree_items(bad.as_bytes(), "entries/"), None, "{bad:?}");
         }
+    }
+
+    /// A tree item whose name has any characters git allows in a name.
+    fn any_tree_item() -> impl Strategy<Value = TreeItem> {
+        let name = prop_oneof![
+            "[a-z0-9 ._-]{1,12}",
+            "[^/\u{0}]{1,12}",
+            "[a-z \n\t가é]{1,8}",
+        ];
+        let mode = prop::sample::select(TREE_MODES.map(|(_, _, mode)| mode).to_vec());
+        let size = prop_oneof![0..10_000_000u64, any::<u64>()];
+        (name, mode, "[0-9a-f]{40}", size).prop_map(|(name, mode, object, size)| TreeItem {
+            name,
+            mode,
+            object: object.parse().unwrap(),
+            size: (mode.kind() == ItemKind::Blob).then_some(size),
+        })
+    }
+
+    /// `item` at `path` as `ls-tree -l -z` writes it.
+    fn ls_tree_record(item: &TreeItem, path: &str) -> String {
+        let &(mode, kind, _) = TREE_MODES
+            .iter()
+            .find(|&&(_, _, mode)| mode == item.mode)
+            .unwrap();
+        let size = item
+            .size
+            .map_or_else(|| "-".to_owned(), |size| size.to_string());
+        format!("{mode} {kind} {} {size:>7}\t{path}\0", item.object)
     }
 
     #[test]
@@ -516,6 +593,18 @@ mod tests {
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn tree_items_read_back_what_git_writes(
+            items in prop::collection::vec(any_tree_item(), 0..8),
+            dir_prefix in prop::sample::select(vec!["", "entries/", "a b/c\n/"]),
+        ) {
+            let out: String = items
+                .iter()
+                .map(|item| ls_tree_record(item, &format!("{dir_prefix}{}", item.name)))
+                .collect();
+            prop_assert_eq!(tree_items(out.as_bytes(), dir_prefix), Some(items));
+        }
 
         #[test]
         fn sanitized_stderr_is_printable_bounded_trimmed_and_stable(stderr in any_stderr()) {

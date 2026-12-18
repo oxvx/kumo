@@ -175,13 +175,41 @@ pub enum ItemKind {
     Submodule,
 }
 
+/// The mode of a tree item, from the mode field of `ls-tree`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ItemMode {
+    /// `100644`: a file that is not executable.
+    Regular,
+    /// `100755`: an executable file.
+    Executable,
+    /// `120000`: a symlink.
+    Symlink,
+    /// `040000`: a directory.
+    Tree,
+    /// `160000`: a submodule.
+    Submodule,
+}
+
+impl ItemMode {
+    /// What an item of this mode is.
+    pub fn kind(self) -> ItemKind {
+        match self {
+            Self::Regular | Self::Executable | Self::Symlink => ItemKind::Blob,
+            Self::Tree => ItemKind::Tree,
+            Self::Submodule => ItemKind::Submodule,
+        }
+    }
+}
+
 /// One item directly inside a directory of a commit.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TreeItem {
     /// The file name, without the directory.
     pub name: String,
-    pub kind: ItemKind,
+    pub mode: ItemMode,
     pub object: ObjectId,
+    /// The size of the blob in bytes. `None` for a directory or a submodule.
+    pub size: Option<u64>,
 }
 
 /// Result of a merge. Already up to date and fast-forward count as merged.
@@ -672,28 +700,38 @@ impl Git {
     /// there.
     pub fn list_dir(&self, commit: &CommitId, dir: &str) -> Result<Vec<TreeItem>> {
         let pathspec = format!("{dir}/");
-        let args = [
-            "ls-tree",
-            "-z",
-            "--full-tree",
-            commit.as_str(),
-            "--",
-            pathspec.as_str(),
-        ];
-        parse::tree_items(&self.run("ls-tree", &args)?, &pathspec)
-            .ok_or(Error::GitOutput { command: "ls-tree" })
+        self.ls_tree(commit, Some(&pathspec), &pathspec)
+    }
+
+    /// The items at the top of the tree of `commit`.
+    pub fn list_top(&self, commit: &CommitId) -> Result<Vec<TreeItem>> {
+        self.ls_tree(commit, None, "")
     }
 
     /// The item named `name` at the top of the tree of `commit`. `None` when there is none.
     pub fn top_item(&self, commit: &CommitId, name: &str) -> Result<Option<TreeItem>> {
-        let args = ["ls-tree", "-z", "--full-tree", commit.as_str(), "--", name];
-        let items = parse::tree_items(&self.run("ls-tree", &args)?, "")
-            .ok_or(Error::GitOutput { command: "ls-tree" })?;
+        let items = self.ls_tree(commit, Some(name), "")?;
         match <[TreeItem; 1]>::try_from(items) {
             Ok([item]) if item.name == name => Ok(Some(item)),
             Err(items) if items.is_empty() => Ok(None),
             _ => Err(Error::GitOutput { command: "ls-tree" }),
         }
+    }
+
+    /// `ls-tree -l -z --full-tree <commit> [-- <path>]`, read as [`parse::tree_items`] does with
+    /// `dir_prefix`.
+    fn ls_tree(
+        &self,
+        commit: &CommitId,
+        path: Option<&str>,
+        dir_prefix: &str,
+    ) -> Result<Vec<TreeItem>> {
+        let mut args = vec!["ls-tree", "-l", "-z", "--full-tree", commit.as_str()];
+        if let Some(path) = path {
+            args.extend(["--", path]);
+        }
+        parse::tree_items(&self.run("ls-tree", &args)?, dir_prefix)
+            .ok_or(Error::GitOutput { command: "ls-tree" })
     }
 
     /// The contents of the blobs `ids`, in the same order. [`Error::BlobTooLarge`] when one is

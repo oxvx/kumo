@@ -34,7 +34,7 @@ pub(crate) fn entry_tree(git: &Git, commit: &CommitId) -> Result<EntryTree> {
         "entries/ is a file, a symlink or a submodule",
     )?;
     for item in entry_items {
-        if item.kind != ItemKind::Blob {
+        if item.mode.kind() != ItemKind::Blob {
             return Err(Error::InvalidRepoLayout(
                 "an item in entries/ is a directory or a submodule",
             ));
@@ -49,7 +49,7 @@ pub(crate) fn entry_tree(git: &Git, commit: &CommitId) -> Result<EntryTree> {
         "store/ is a file, a symlink or a submodule",
     )?;
     for item in store_items {
-        if item.kind != ItemKind::Blob {
+        if item.mode.kind() != ItemKind::Blob {
             return Err(Error::InvalidRepoLayout(
                 "an item in store/ is a directory or a submodule",
             ));
@@ -89,7 +89,7 @@ fn dir_items(
     let items = git.list_dir(commit, dir)?;
     if items.is_empty()
         && let Some(item) = git.top_item(commit, dir)?
-        && item.kind != ItemKind::Tree
+        && item.mode.kind() != ItemKind::Tree
     {
         return Err(Error::InvalidRepoLayout(not_a_dir));
     }
