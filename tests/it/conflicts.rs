@@ -7,9 +7,9 @@ use kumo::ops::files::{Changes, apply};
 use kumo::sync::{Choice, ConflictKind, Resolved, Session, SyncOutcome, tracked_entries};
 
 use crate::support::{
-    Answer, Machine, ScriptedPrompts, World, assert_no_merge, commits, expect_unchanged, home_path,
-    new_pass, pass, pass_and_confirm, resolving, started, sync_confirming, sync_counting,
-    sync_plan, try_sync,
+    Answer, Machine, ScriptedPrompts, World, assert_no_merge, comment_manifest, commits,
+    expect_unchanged, home_path, new_pass, pass, pass_and_confirm, resolving, started,
+    sync_confirming, sync_counting, sync_plan, try_sync,
 };
 
 const BACKUP: &str = ".zshrc.kumo-mine";
@@ -490,9 +490,8 @@ fn a_merge_that_cannot_be_committed_for_lack_of_an_identity_is_undone() {
     let w = World::new();
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     sync_confirming(&w.a_ctx);
-    w.b.write("README", b"b\n");
-    w.b.run_git(&["add", "README"]);
-    w.b.run_git(&["commit", "--quiet", "-m", "Readme"]);
+    comment_manifest(&w.b.repo(), "b");
+    w.b.run_git(&["commit", "--quiet", "-am", "Comment"]);
     let World { b, b_ctx, .. } = w;
     let head = b.git().head().unwrap();
     drop(b_ctx);
@@ -636,16 +635,14 @@ fn two_entries_for_one_file_through_a_hard_link_stop() {
 #[test]
 fn a_conflict_outside_the_entries_is_aborted_and_keeps_the_local_commit() {
     let w = World::new();
-    // Both sides add `README` with different contents: an add/add conflict.
-    w.remote
-        .edit(|work| std::fs::write(work.join("README"), "theirs\n").unwrap());
-    w.b.write("README", b"mine\n");
-    w.b.run_git(&["add", "README"]);
-    w.b.run_git(&["commit", "--quiet", "-m", "Readme"]);
+    // Both sides add a different comment to `kumo.toml`.
+    w.remote.edit(|work| comment_manifest(work, "theirs"));
+    comment_manifest(&w.b.repo(), "mine");
+    w.b.run_git(&["commit", "--quiet", "-am", "Comment"]);
     w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
     w.b.mark_last_sync();
     let tip = w.remote.branch_tip("main");
-    // The `Update` commit is made on the `Readme` commit, not on the base, so the base stays.
+    // The `Update` commit is made on the `Comment` commit, not on the base, so the base stays.
     let base = w.b.state().base_commit;
 
     for _ in 0..2 {

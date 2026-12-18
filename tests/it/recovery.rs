@@ -10,9 +10,9 @@ use kumo::state::Recorded;
 use kumo::sync::{Session, SyncOutcome};
 
 use crate::support::{
-    Answer, Machine, RepoSnapshot, ScriptedPrompts, UserGit, World, add, assert_no_merge, commits,
-    expect_unchanged, home_path, pass, pass_and_confirm, push_change, sync_confirming,
-    sync_counting, try_sync,
+    Answer, Machine, RepoSnapshot, ScriptedPrompts, UserGit, World, add, assert_no_merge,
+    comment_manifest, commits, expect_unchanged, home_path, pass, pass_and_confirm, push_change,
+    sync_confirming, sync_counting, try_sync,
 };
 
 #[test]
@@ -40,9 +40,7 @@ fn a_push_that_loses_the_race_is_finished_by_the_next_sync() {
     let url = w.remote.url().to_owned();
     let race = Answer::ConfirmAfter(
         Box::new(move || {
-            push_change(&url, |work| {
-                std::fs::write(work.join("README"), "other\n").unwrap();
-            });
+            push_change(&url, |work| comment_manifest(work, "other"));
         }),
         true,
     );
@@ -63,7 +61,8 @@ fn a_push_that_loses_the_race_is_finished_by_the_next_sync() {
     );
     sync_confirming(&w.a_ctx);
     assert_eq!(w.a.read_home(".zshrc").unwrap(), b"zsh 2\n");
-    assert!(w.a.repo().join("README").exists());
+    let manifest = std::fs::read_to_string(w.a.repo().join("kumo.toml")).unwrap();
+    assert!(manifest.starts_with("# other\n"), "{manifest}");
 }
 
 #[test]
@@ -286,9 +285,8 @@ fn an_operation_in_progress_or_a_detached_head_is_refused() {
 fn unfinished_merge(w: &World, marked: Option<&str>) -> String {
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     sync_confirming(&w.a_ctx);
-    w.b.write("README", b"b\n");
-    w.b.run_git(&["add", "README"]);
-    w.b.run_git(&["commit", "--quiet", "-m", "Readme"]);
+    comment_manifest(&w.b.repo(), "b");
+    w.b.run_git(&["commit", "--quiet", "-am", "Comment"]);
     w.b.run_git(&["fetch", "--quiet", "origin"]);
     w.b.run_git(&["merge", "--quiet", "--no-commit", "--no-ff", "origin/main"]);
     let merge_head = w.b.run_git(&["rev-parse", "MERGE_HEAD"]);
@@ -339,18 +337,17 @@ fn a_merge_without_kumos_marker_is_left_to_the_user() {
     }
 }
 
-/// Commits a README on `main` of `m`, then branch `side` that changes it; with `conflict`, `main`
-/// changes it too after `side` branches off. `main` stays checked out.
+/// Commits a comment in `kumo.toml` on `main` of `m`, then branch `side` that changes it; with
+/// `conflict`, `main` changes it too after `side` branches off. `main` stays checked out.
 fn user_branch(m: &Machine, conflict: bool) {
-    m.write("README", b"base\n");
-    m.run_git(&["add", "README"]);
-    m.run_git(&["commit", "--quiet", "-m", "Readme"]);
+    comment_manifest(&m.repo(), "base");
+    m.run_git(&["commit", "--quiet", "-am", "Comment"]);
     m.run_git(&["checkout", "--quiet", "-b", "side"]);
-    m.write("README", b"side\n");
+    comment_manifest(&m.repo(), "side");
     m.run_git(&["commit", "--quiet", "-am", "Side"]);
     m.run_git(&["checkout", "--quiet", "main"]);
     if conflict {
-        m.write("README", b"main\n");
+        comment_manifest(&m.repo(), "main");
         m.run_git(&["commit", "--quiet", "-am", "Main"]);
     }
 }
@@ -371,7 +368,7 @@ fn user_runs(
 }
 
 /// While B confirms a sync that sends `~/.zshrc` (`sends`) or only receives it, B's user runs
-/// `args` on the README branches [`user_branch`] makes. The sync fails with
+/// `args` on the branches [`user_branch`] makes. The sync fails with
 /// [`Error::OperationInProgress`] of `operation` and leaves the data repository as the user left
 /// it, and the home file, the state and the remote as they were. After the user runs `abort`, the
 /// sync goes ahead.
@@ -625,11 +622,9 @@ fn a_merge_started_while_converting_is_left_to_the_user() {
 #[test]
 fn a_conflict_outside_the_entries_merged_by_hand_is_pushed_by_the_next_sync() {
     let w = World::new();
-    w.remote
-        .edit(|work| std::fs::write(work.join("README"), "theirs\n").unwrap());
-    w.b.write("README", b"mine\n");
-    w.b.run_git(&["add", "README"]);
-    w.b.run_git(&["commit", "--quiet", "-m", "Readme"]);
+    w.remote.edit(|work| comment_manifest(work, "theirs"));
+    comment_manifest(&w.b.repo(), "mine");
+    w.b.run_git(&["commit", "--quiet", "-am", "Comment"]);
     assert_eq!(
         try_sync(&w.b_ctx, pass_and_confirm()).unwrap(),
         SyncOutcome::NonEntryConflict
@@ -637,8 +632,9 @@ fn a_conflict_outside_the_entries_merged_by_hand_is_pushed_by_the_next_sync() {
 
     w.b.run_git(&["fetch", "--quiet", "origin"]);
     assert!(!w.b.try_git(&["merge", "--quiet", "origin/main"]));
-    w.b.write("README", b"both\n");
-    w.b.run_git(&["add", "README"]);
+    w.b.run_git(&["checkout", "--theirs", "kumo.toml"]);
+    comment_manifest(&w.b.repo(), "both");
+    w.b.run_git(&["add", "kumo.toml"]);
     w.b.run_git(&["commit", "--quiet", "--no-edit"]);
     let plan = sync_counting(&w.b, &w.b_ctx, &w.remote, commits(2, 0), pass_and_confirm());
     assert!(plan.send.is_empty() && plan.receive.is_empty());
@@ -646,7 +642,8 @@ fn a_conflict_outside_the_entries_merged_by_hand_is_pushed_by_the_next_sync() {
         w.remote.branch_tip("main"),
         w.b.git().head().unwrap().unwrap()
     );
-    assert_eq!(std::fs::read(w.b.repo().join("README")).unwrap(), b"both\n");
+    let manifest = std::fs::read_to_string(w.b.repo().join("kumo.toml")).unwrap();
+    assert!(manifest.starts_with("# both\nformat = 1\n"), "{manifest}");
     assert_no_merge(&w.b);
     w.b.assert_clean();
     assert_eq!(w.b.state().base_commit, w.b.git().head().unwrap());

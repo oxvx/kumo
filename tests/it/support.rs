@@ -164,6 +164,22 @@ pub fn run_git(cwd: &Path, env: &[(OsString, OsString)], args: &[&str]) -> Vec<u
     out.stdout
 }
 
+/// Makes `# <comment>` the first line of `kumo.toml` in the work tree `work`, in place of the
+/// comment lines it starts with. Two such edits with different comments conflict in a merge, and
+/// the file stays a valid `kumo.toml`.
+pub fn comment_manifest(work: &Path, comment: &str) {
+    let path = work.join("kumo.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines = vec![format!("# {comment}")];
+    lines.extend(
+        text.lines()
+            .skip_while(|line| line.starts_with('#'))
+            .map(str::to_owned),
+    );
+    lines.push(String::new());
+    std::fs::write(&path, lines.join("\n")).unwrap();
+}
+
 /// Git environment for a test HOME. With `identity`, git commits as that identity through
 /// `user.name` and `user.email`; without it, git refuses to guess an identity.
 fn git_env(home: &Path, identity: Option<(&str, &str)>) -> Vec<(OsString, OsString)> {
@@ -379,7 +395,7 @@ pub struct RepoSnapshot {
     index: String,
     head: String,
     main: String,
-    readme: Option<Vec<u8>>,
+    manifest: Option<Vec<u8>>,
     operation_files: Vec<(&'static str, Option<Vec<u8>>)>,
 }
 
@@ -400,7 +416,7 @@ impl UserGit {
         String::from_utf8(run_git(&self.repo, &self.env, args)).unwrap()
     }
 
-    /// The status, the index with its conflict stages, `HEAD`, `main`, `README`, and the files git
+    /// The status, the index with its conflict stages, `HEAD`, `main`, `kumo.toml`, and the files git
     /// keeps in `.git` while an operation is stopped halfway.
     pub fn snapshot(&self) -> RepoSnapshot {
         let git_dir = self.repo.join(".git");
@@ -413,7 +429,7 @@ impl UserGit {
             index: self.text(&["ls-files", "-s"]),
             head: self.text(&["rev-parse", "HEAD"]),
             main: self.text(&["rev-parse", "refs/heads/main"]),
-            readme: std::fs::read(self.repo.join("README")).ok(),
+            manifest: std::fs::read(self.repo.join("kumo.toml")).ok(),
             operation_files,
         }
     }
