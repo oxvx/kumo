@@ -6,48 +6,17 @@ use kumo::data::manifest::Manifest;
 use kumo::data::{MAX_STORE_BYTES, MAX_TEXT_BYTES, codec};
 use kumo::git::MAX_BLOB_BYTES;
 use kumo::ops::convert::{Converted, Inspection, convert, inspect};
-use kumo::ops::files::{Changes, NewFile, Scan, Variable, Variables, apply};
+use kumo::ops::files::{Scan, Variable, Variables};
 use kumo::sync::{Choice, Conflict, ConflictKind, Ctx, Session, tracked_entries};
 use kumo::{Error, Source};
 
 use crate::support::{
     Answer, Machine, PASSPHRASE, ScriptedPrompts, World, dotenv_values, expect_unchanged,
     home_path, many_variables, new_pass, pass, point_main_at, resolving, run_git, set_entries,
-    snapshot, started, sync_confirming, sync_plan, try_sync, valid_entries,
+    snapshot, started, sync_confirming, sync_plan, track, try_sync, valid_entries,
 };
 
 const ENV: &[u8] = b"API_TOKEN=s3cr3t\nDB_PASSWORD=\"p w\"\nPORT=8080\n";
-
-/// Writes each `(rel, content, encryption)` to the home directory of `m` and adds them in one
-/// commit with `answer`; returns their ids in the same order.
-fn track(
-    m: &Machine,
-    ctx: &Ctx,
-    files: &[(&str, &[u8], Encryption)],
-    answer: Answer,
-) -> Vec<EntryId> {
-    let mut add = Vec::new();
-    for (rel, content, encryption) in files {
-        m.write_home(rel, content, 0o600);
-        add.push(NewFile {
-            path: home_path(rel),
-            encryption: encryption.clone(),
-        });
-    }
-    let changes = Changes {
-        untrack: Vec::new(),
-        add,
-    };
-    let applied = apply(
-        ctx,
-        &mut Session::default(),
-        &mut ScriptedPrompts::new([answer]),
-        &changes,
-    )
-    .unwrap()
-    .unwrap();
-    applied.added.iter().map(|file| file.id).collect()
-}
 
 /// [`convert`] with `session` and scripted answers.
 fn convert_with(

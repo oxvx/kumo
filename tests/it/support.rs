@@ -601,6 +601,37 @@ pub fn add(
     Ok(applied.map(|applied| applied.added[0].id))
 }
 
+/// Writes each `(rel, content, encryption)` to the home directory of `m` and adds them in one
+/// commit with `answer`; returns their ids in the same order.
+pub fn track(
+    m: &Machine,
+    ctx: &Ctx,
+    files: &[(&str, &[u8], Encryption)],
+    answer: Answer,
+) -> Vec<EntryId> {
+    let mut add = Vec::new();
+    for (rel, content, encryption) in files {
+        m.write_home(rel, content, 0o600);
+        add.push(NewFile {
+            path: home_path(rel),
+            encryption: encryption.clone(),
+        });
+    }
+    let changes = Changes {
+        untrack: Vec::new(),
+        add,
+    };
+    let applied = apply(
+        ctx,
+        &mut Session::default(),
+        &mut ScriptedPrompts::new([answer]),
+        &changes,
+    )
+    .unwrap()
+    .unwrap();
+    applied.added.iter().map(|file| file.id).collect()
+}
+
 /// [`try_sync`] that must end with [`SyncOutcome::Synced`]; returns the plan.
 pub fn sync_plan(ctx: &Ctx, answers: impl IntoIterator<Item = Answer>) -> SyncPlan {
     match try_sync(ctx, answers).unwrap() {
