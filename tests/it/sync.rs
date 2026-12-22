@@ -1,6 +1,10 @@
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+
 use kumo::Error;
 use kumo::crypto::ContentHash;
-use kumo::sync::{SyncOutcome, SyncPlan, status};
+use kumo::fs::Permissions;
+use kumo::sync::{Incoming, SyncOutcome, SyncPlan, status};
 
 use crate::support::{
     Answer, Machine, Remote, World, commits, expect_unchanged, home_path, new_pass, pass,
@@ -228,6 +232,44 @@ fn an_existing_file_with_the_same_content_only_records_its_hash() {
     assert_eq!(state.recorded[&id].hash, ContentHash::of(b"z\n"));
     assert_eq!(state.base_commit, b.git().head().unwrap());
     assert_eq!(try_sync(&b_ctx, []).unwrap(), SyncOutcome::UpToDate);
+}
+
+#[test]
+fn received_files_name_the_permissions_they_had_and_get() {
+    let (remote, a, a_ctx) = started();
+    a.add(&a_ctx, ".zshrc", b"z\n", 0o640, new_pass());
+    a.add(&a_ctx, ".run", b"r\n", 0o755, pass());
+    sync_confirming(&a_ctx);
+    let b = Machine::new("Test B");
+    let b_ctx = b.first_run(&remote);
+    let mode = |m: &str| -> Permissions { m.parse().unwrap() };
+
+    let plan = sync_confirming(&b_ctx);
+    let new = |after| Incoming {
+        before: None,
+        after: mode(after),
+    };
+    let expected: BTreeMap<_, _> = [
+        (home_path(".run"), new("0755")),
+        (home_path(".zshrc"), new("0640")),
+    ]
+    .into();
+    assert_eq!(plan.incoming, expected);
+
+    a.write_home(".zshrc", b"z 2\n", 0o640);
+    sync_confirming(&a_ctx);
+    std::fs::set_permissions(
+        b.home().join(".zshrc"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let plan = sync_confirming(&b_ctx);
+    let changed = Incoming {
+        before: Some(mode("0600")),
+        after: mode("0640"),
+    };
+    assert_eq!(plan.incoming, [(home_path(".zshrc"), changed)].into());
+    assert_eq!(b.home_mode(".zshrc"), 0o640);
 }
 
 #[test]

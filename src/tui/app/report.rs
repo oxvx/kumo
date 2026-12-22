@@ -11,8 +11,8 @@ use crate::ops::convert::{Converted, Inspection};
 use crate::ops::files::{Applied, FileState, Scan, Variable, Variables};
 use crate::sync::safety::SecretWarning;
 use crate::sync::{
-    BackupReport, Conflict, ConflictKind, Exposed, Resolved, SyncFailure, SyncOutcome, SyncPlan,
-    Weakened,
+    BackupReport, Conflict, ConflictKind, Exposed, Incoming, Resolved, SyncFailure, SyncOutcome,
+    SyncPlan, Weakened,
 };
 use crate::tui::wording::{
     FORGET_EDITED_NOTE, choice_label, count, refusal_sentence, values_encrypted,
@@ -171,9 +171,17 @@ impl Report {
                 let [sent, received, forgot] = unresolved(plan);
                 let details = &mut report.details;
                 details.extend(sent.iter().map(|path| format!("Sent {path}")));
-                details.extend(received.iter().map(|path| format!("Received {path}")));
+                details.extend(
+                    received
+                        .iter()
+                        .map(|path| format!("Received {path}{}", incoming_note(plan, path))),
+                );
                 details.extend(forgot.iter().map(|path| format!("Forgot {path}")));
-                details.extend(plan.resolved.iter().map(report_resolution));
+                details.extend(
+                    plan.resolved
+                        .iter()
+                        .map(|resolved| report_resolution(plan, resolved)),
+                );
                 details.extend(backups.as_ref().map(backed_up));
                 report.warnings = plan_warnings(plan, "now");
                 report
@@ -283,15 +291,18 @@ pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
         notes.push(Note::Info(counts.join(" · ")));
         for (kind, paths) in [("send", send), ("receive", receive), ("forget", forget)] {
             for path in paths {
-                let edited = kind == "forget" && plan.forget_edited.contains(path);
-                let note = if edited { FORGET_EDITED_NOTE } else { "" };
+                let note = match kind {
+                    "receive" => incoming_note(plan, path),
+                    "forget" if plan.forget_edited.contains(path) => FORGET_EDITED_NOTE.to_owned(),
+                    _ => String::new(),
+                };
                 notes.push(Note::Detail(format!(
                     "{kind:<PLAN_LABEL_CELLS$}{path}{note}"
                 )));
             }
         }
         for resolved in &plan.resolved {
-            notes.push(Note::Detail(plan_resolution(resolved)));
+            notes.push(Note::Detail(plan_resolution(plan, resolved)));
         }
     }
     let warnings = plan_warnings(plan, "after Sync");
@@ -655,8 +666,8 @@ fn unresolved(plan: &SyncPlan) -> [Vec<&HomePath>; 3] {
     [&plan.send, &plan.receive, &plan.forget].map(|paths| paths.iter().filter(unresolved).collect())
 }
 
-/// The confirmation's line for `resolved`, padded like the other lines of the plan.
-fn plan_resolution(resolved: &Resolved) -> String {
+/// The confirmation's line for `resolved`, one of `plan`, padded like the other lines of the plan.
+fn plan_resolution(plan: &SyncPlan, resolved: &Resolved) -> String {
     let Resolved {
         path, kind, choice, ..
     } = resolved;
@@ -664,12 +675,13 @@ fn plan_resolution(resolved: &Resolved) -> String {
     if resolved.removed {
         format!("{:<PLAN_LABEL_CELLS$}{path}, as on {side}", "forget")
     } else {
-        format!("{:<PLAN_LABEL_CELLS$}{path} from {side}", "keep")
+        let note = incoming_note(plan, path);
+        format!("{:<PLAN_LABEL_CELLS$}{path} from {side}{note}", "keep")
     }
 }
 
-/// The report's line for `resolved`.
-fn report_resolution(resolved: &Resolved) -> String {
+/// The report's line for `resolved`, one of `plan`.
+fn report_resolution(plan: &SyncPlan, resolved: &Resolved) -> String {
     let Resolved {
         path, kind, choice, ..
     } = resolved;
@@ -677,7 +689,25 @@ fn report_resolution(resolved: &Resolved) -> String {
     if resolved.removed {
         format!("Forgot {path}, as on {side}")
     } else {
-        format!("Kept {path} from {side}")
+        format!("Kept {path} from {side}{}", incoming_note(plan, path))
+    }
+}
+
+/// What the write of `plan` to the home file at `path` does: `, new on this Mac` when there was no
+/// file, then the permissions when they have an execute bit; else `, <before> → <after>` when the
+/// permissions change, or `, <after>` when they keep an execute bit. Empty otherwise, and when
+/// `plan` does not write `path`.
+fn incoming_note(plan: &SyncPlan, path: &HomePath) -> String {
+    let Some(Incoming { before, after }) = plan.incoming.get(path).copied() else {
+        return String::new();
+    };
+    let executable = after.mode() & 0o111 != 0;
+    match before {
+        None if executable => format!(", new on this Mac, {after}"),
+        None => ", new on this Mac".to_owned(),
+        Some(before) if before != after => format!(", {before} → {after}"),
+        Some(_) if executable => format!(", {after}"),
+        Some(_) => String::new(),
     }
 }
 
@@ -922,6 +952,71 @@ mod tests {
             folder: "20231114T221320Z-2".to_owned(),
             count,
         }
+    }
+
+    #[test]
+    fn received_files_note_new_files_and_permissions() {
+        let mode = |m: &str| -> crate::fs::Permissions { m.parse().unwrap() };
+        let cases = [
+            (None, "0644", ", new on this Mac"),
+            (None, "0755", ", new on this Mac, 0755"),
+            (Some("0644"), "0755", ", 0644 → 0755"),
+            (Some("0755"), "0644", ", 0755 → 0644"),
+            (Some("0755"), "0755", ", 0755"),
+            (Some("0644"), "0644", ""),
+        ];
+        for (before, after, note) in cases {
+            let plan = SyncPlan {
+                receive: vec![path("~/.b")],
+                forget: vec![path("~/.b")],
+                incoming: [(
+                    path("~/.b"),
+                    Incoming {
+                        before: before.map(mode),
+                        after: mode(after),
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                plan_notes(&plan)[1..3],
+                [
+                    Note::Detail(format!("receive ~/.b{note}")),
+                    Note::Detail("forget  ~/.b".to_owned()),
+                ],
+                "{before:?} {after}"
+            );
+            assert_eq!(
+                Report::from_sync(&synced(plan)).details,
+                [format!("Received ~/.b{note}"), "Forgot ~/.b".to_owned()]
+            );
+        }
+    }
+
+    #[test]
+    fn a_kept_version_that_is_written_notes_its_permissions() {
+        let mut plan = resolving_plan();
+        plan.incoming = [(
+            path("~/.b"),
+            Incoming {
+                before: Some("0600".parse().unwrap()),
+                after: "0640".parse().unwrap(),
+            },
+        )]
+        .into();
+        assert!(
+            plan_notes(&plan).contains(&Note::Detail(
+                "keep    ~/.b from the synced version, 0600 → 0640".to_owned()
+            )),
+            "{:?}",
+            plan_notes(&plan)
+        );
+        assert!(
+            Report::from_sync(&synced(plan))
+                .details
+                .contains(&"Kept ~/.b from the synced version, 0600 → 0640".to_owned())
+        );
     }
 
     #[test]

@@ -22,8 +22,8 @@ use crate::sync::detect::{self, Decision};
 use crate::sync::layout::{self, EntryTree};
 use crate::sync::merge::MergeSession;
 use crate::sync::{
-    Choice, Conflict, ConflictKind, Ctx, NO_SEALED_KEY, Prompts, Resolved, Session, SyncFailure,
-    SyncOutcome, SyncPlan, Version,
+    Choice, Conflict, ConflictKind, Ctx, Incoming, NO_SEALED_KEY, Prompts, Resolved, Session,
+    SyncFailure, SyncOutcome, SyncPlan, Version,
 };
 use crate::{Error, Result, Source};
 
@@ -567,6 +567,11 @@ impl<'a> Actions<'a> {
     /// did not exist.
     fn write(&mut self, id: EntryId, entry: &Entry, bytes: &[u8], local: Option<&HomeFile>) {
         self.plan.receive.push(entry.path.clone());
+        let incoming = Incoming {
+            before: local.map(|file| file.permissions),
+            after: entry.permissions,
+        };
+        self.plan.incoming.insert(entry.path.clone(), incoming);
         self.home.write.push(HomeWrite {
             id,
             path: entry.path.clone(),

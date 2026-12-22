@@ -11,7 +11,7 @@ mod run;
 pub mod safety;
 mod status;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use secrecy::ExposeSecret;
@@ -32,6 +32,7 @@ use crate::data::MANIFEST_FILE;
 use crate::data::entry::{Encryption, Entry};
 use crate::data::manifest::Manifest;
 use crate::env::{Env, Paths};
+use crate::fs::Permissions;
 use crate::fs::home::HomePath;
 use crate::fs::lock::Lock;
 use crate::git::{Divergence, Git, Running};
@@ -159,6 +160,14 @@ pub struct Exposed {
     pub warning: SecretWarning,
 }
 
+/// The permissions a write in [`SyncPlan::receive`] gives a home file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Incoming {
+    /// The home file's permissions when its entry was judged; `None` when it did not exist.
+    pub before: Option<Permissions>,
+    pub after: Permissions,
+}
+
 /// What a sync is about to do.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct SyncPlan {
@@ -166,6 +175,8 @@ pub struct SyncPlan {
     pub send: Vec<HomePath>,
     /// Home files written with content from the remote.
     pub receive: Vec<HomePath>,
+    /// What each write of `receive` does to the permissions of its home file, by path.
+    pub incoming: BTreeMap<HomePath, Incoming>,
     /// Recorded entries the merge removes. Their home files stay.
     pub forget: Vec<HomePath>,
     /// The paths in `forget` of entries forgotten without a question whose home files read and
