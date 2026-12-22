@@ -1,8 +1,10 @@
-//! Signs that a file holds secrets, to warn before it is added without encryption. A warning names
-//! variables but never holds their values, and never decides the encryption.
+//! Signs that a file holds secrets, to warn before it is added without encryption or sent where
+//! the remote can read them. A warning names variables but never holds their values, and never
+//! decides the encryption.
 
 use std::collections::BTreeSet;
 
+use crate::data::entry::Encryption;
 use crate::data::syntax::dotenv::{self, LineKind};
 
 /// Words that mark a secret anywhere in a lowercase name.
@@ -86,6 +88,42 @@ pub fn scan(bytes: &[u8]) -> SecretWarning {
     }
 }
 
+/// What of [`scan`] the store of `bytes` under `encryption` leaves readable: nothing for file
+/// encryption, everything for none, and for values encryption the names whose values it does not
+/// encrypt.
+pub fn readable(encryption: &Encryption, bytes: &[u8]) -> SecretWarning {
+    match encryption {
+        Encryption::File => SecretWarning::default(),
+        Encryption::None => scan(bytes),
+        Encryption::Values(secrets) => {
+            let encrypted = secrets.identifiers();
+            let mut names = scan(bytes).names;
+            names.retain(|name| !encrypted.contains(&name.as_str()));
+            SecretWarning {
+                names,
+                private_key: false,
+            }
+        }
+    }
+}
+
+/// What `sent` leaves readable that some of `baselines` did not: its names missing from any
+/// baseline, and its private key when a baseline has none. All of `sent` without baselines.
+pub fn newly_readable(baselines: &[SecretWarning], sent: &SecretWarning) -> SecretWarning {
+    let all = baselines.is_empty();
+    let names = sent
+        .names
+        .iter()
+        .filter(|name| all || baselines.iter().any(|b| !b.names.contains(name)))
+        .cloned()
+        .collect();
+    let new_key = all || baselines.iter().any(|b| !b.private_key);
+    SecretWarning {
+        names,
+        private_key: sent.private_key && new_key,
+    }
+}
+
 /// Whether `name`, compared without ASCII case, looks like it names a secret.
 fn is_secret_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -115,7 +153,99 @@ fn opens_private_key(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
+    use crate::data::syntax::{Secrets, Syntax};
+
+    fn values(names: &[&str]) -> Encryption {
+        let names = names.iter().map(|name| (*name).to_owned()).collect();
+        Encryption::Values(Secrets::new(Syntax::Dotenv, names).unwrap())
+    }
+
+    fn warning(names: &[&str], private_key: bool) -> SecretWarning {
+        SecretWarning {
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            private_key,
+        }
+    }
+
+    #[test]
+    fn the_remote_reads_what_the_encryption_leaves() {
+        let text = b"API_KEY=1\nDB_PASS=2\nPATH=/bin\n";
+        assert!(readable(&Encryption::File, text).is_empty());
+        assert_eq!(
+            readable(&Encryption::None, text),
+            warning(&["API_KEY", "DB_PASS"], false)
+        );
+        assert_eq!(
+            readable(&values(&["API_KEY"]), text),
+            warning(&["DB_PASS"], false)
+        );
+        let key = b"-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n-----END OPENSSH PRIVATE KEY-----\n";
+        assert!(readable(&Encryption::None, key).private_key);
+        assert!(readable(&Encryption::File, key).is_empty());
+    }
+
+    #[test]
+    fn only_what_some_baseline_did_not_leave_readable_is_new() {
+        let sent = warning(&["API_KEY", "TOKEN"], true);
+        assert_eq!(newly_readable(&[], &sent), sent, "no baseline");
+        assert!(newly_readable(std::slice::from_ref(&sent), &sent).is_empty());
+        assert_eq!(
+            newly_readable(&[warning(&["TOKEN"], true)], &sent),
+            warning(&["API_KEY"], false)
+        );
+        assert_eq!(
+            newly_readable(&[sent.clone(), warning(&["TOKEN"], false)], &sent),
+            warning(&["API_KEY"], true),
+            "missing from one of several baselines"
+        );
+        assert!(newly_readable(&[warning(&[], false)], &SecretWarning::default()).is_empty());
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn warnings_never_hold_values(
+            lines in prop::collection::vec(
+                (
+                    prop::sample::select(vec!["API_KEY", "TOKEN", "PATH", "db_url", "x"]),
+                    prop::sample::select(vec!["=", " = "]),
+                    prop::sample::select(vec!["", "export ", "# "]),
+                    any::<bool>(),
+                    prop::sample::select(vec![
+                        "",
+                        "-----BEGIN RSA PRIVATE KEY-----\n",
+                        "-----END RSA PRIVATE KEY-----\n",
+                    ]),
+                ),
+                0..8,
+            ),
+            noise in prop::collection::vec(any::<u8>(), 0..64),
+            encrypted in prop::sample::subsequence(vec!["API_KEY", "TOKEN"], 1..=2),
+        ) {
+            let mut bytes = Vec::new();
+            for (index, (name, equals, prefix, quoted, pem)) in lines.iter().enumerate() {
+                bytes.extend(pem.as_bytes());
+                let value = format!("VALUE{index}MARK");
+                let value = if *quoted { format!("\"{value}\"") } else { value };
+                bytes.extend(format!("{prefix}{name}{equals}{value}\n").into_bytes());
+            }
+            bytes.extend(&noise);
+            let warnings = [
+                scan(&bytes),
+                readable(&Encryption::None, &bytes),
+                readable(&values(&encrypted), &bytes),
+            ];
+            for warning in &warnings {
+                prop_assert!(!warning.names.iter().any(|name| name.contains("MARK")));
+            }
+            let new = newly_readable(&warnings[1..], &warnings[0]);
+            prop_assert!(new.names.iter().all(|name| warnings[0].names.contains(name)));
+        }
+    }
 
     #[test]
     fn secret_names_are_judged_by_the_table() {
