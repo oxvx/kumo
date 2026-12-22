@@ -172,7 +172,7 @@ fn ask_conflicts<'a>(
     for (id, kind) in questions(sides, predicted, at_head, at_upstream, actions) {
         let conflict = match kind {
             ConflictKind::Repository => repository_conflict(id, at_head, at_upstream),
-            ConflictKind::Home => home_conflict(id, predicted),
+            ConflictKind::Home => home_conflict(id, predicted, state),
         };
         let Some(choice) = prompts.choose(&conflict) else {
             return Ok(false);
@@ -400,11 +400,13 @@ fn repository_conflict(id: EntryId, at_head: &Part, at_upstream: &Part) -> Confl
         kind: ConflictKind::Repository,
         mine,
         theirs,
+        first_sync: false,
     }
 }
 
-/// The home file against the predicted content, both under the predicted entry.
-fn home_conflict(id: EntryId, predicted: &Part) -> Conflict {
+/// The home file against the predicted content, both under the predicted entry. A first sync when
+/// `state` records nothing for the entry at its path.
+fn home_conflict(id: EntryId, predicted: &Part, state: &State) -> Conflict {
     let entry = &predicted.entries[&id];
     let file = predicted
         .home_file(id)
@@ -417,6 +419,7 @@ fn home_conflict(id: EntryId, predicted: &Part) -> Conflict {
         kind: ConflictKind::Home,
         mine: Some(version(&file.bytes)),
         theirs: Some(version(predicted.content(id))),
+        first_sync: detect::recorded_hash(state, id, entry).is_none(),
     }
 }
 

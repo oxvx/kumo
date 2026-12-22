@@ -9,6 +9,9 @@ use crate::tui::wording::{MINE_LABEL, REMOTE_LABEL, SYNC_QUESTION, SYNCED_LABEL,
 /// The description of a conflict question: what choosing the other side does to the home file.
 const REPLACE_BACKS_UP: &str = "r backs up this Mac's file if it replaces it.";
 
+/// [`REPLACE_BACKS_UP`] for a file this Mac syncs for the first time.
+const FIRST_SYNC_BACKS_UP: &str = "First sync of this file on this Mac; r backs up its content.";
+
 pub(super) fn page(ask: &Ask, theme: &Theme) -> Page {
     let mut page = Page {
         keys: &[("Enter", "continue"), ("Esc", "cancel")],
@@ -30,13 +33,21 @@ pub(super) fn page(ask: &Ask, theme: &Theme) -> Page {
             page.row(Line::styled(format!("{SYNC_QUESTION} (y/n)"), theme.title));
             page.keys = &[("y/Enter", "sync"), ("n/Esc", "cancel")];
         }
-        Ask::Choose { path, kind } => {
+        Ask::Choose {
+            path,
+            kind,
+            first_sync,
+        } => {
             page.row(Line::from(vec![
                 Span::styled("Keep which version of ", theme.title),
                 Span::styled(path.to_string(), theme.value),
                 Span::styled("?", theme.title),
             ]));
-            page.description(REPLACE_BACKS_UP);
+            page.description(if *first_sync {
+                FIRST_SYNC_BACKS_UP
+            } else {
+                REPLACE_BACKS_UP
+            });
             page.keys = match kind {
                 ConflictKind::Repository => {
                     &[("m", MINE_LABEL), ("r", REMOTE_LABEL), ("Esc", "cancel")]

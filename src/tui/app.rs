@@ -226,10 +226,12 @@ pub(crate) enum Ask {
         confirming: bool,
     },
     Confirm,
-    /// Which version of the conflicting entry at `path`, a conflict of `kind`, to keep.
+    /// Which version of the conflicting entry at `path`, a conflict of `kind`, to keep;
+    /// `first_sync` as in [`Conflict`](crate::sync::Conflict).
     Choose {
         path: HomePath,
         kind: ConflictKind,
+        first_sync: bool,
     },
 }
 
@@ -249,6 +251,7 @@ impl Ask {
             Question::Choose(conflict) => Self::Choose {
                 path: conflict.path().clone(),
                 kind: conflict.kind,
+                first_sync: conflict.first_sync,
             },
         }
     }
@@ -1042,11 +1045,22 @@ impl App {
                 }
                 _ => (Screen::Ask(Ask::Confirm), None),
             },
-            Ask::Choose { path, kind } => {
+            Ask::Choose {
+                path,
+                kind,
+                first_sync,
+            } => {
                 let choice = match key.code {
                     KeyCode::Char('m') => Choice::Mine,
                     KeyCode::Char('r') => Choice::Theirs,
-                    _ => return (Screen::Ask(Ask::Choose { path, kind }), None),
+                    _ => {
+                        let ask = Ask::Choose {
+                            path,
+                            kind,
+                            first_sync,
+                        };
+                        return (Screen::Ask(ask), None);
+                    }
                 };
                 self.note(Note::entered("Keep", choice_label(kind, choice)));
                 (

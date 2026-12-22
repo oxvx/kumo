@@ -2278,7 +2278,8 @@ fn a_conflict_is_noted_with_its_diff_then_asked() {
     );
     assert!(matches!(
         app.screen(),
-        Screen::Ask(Ask::Choose { path, kind: ConflictKind::Home }) if path.as_str() == "~/.zshrc"
+        Screen::Ask(Ask::Choose { path, kind: ConflictKind::Home, first_sync: false })
+            if path.as_str() == "~/.zshrc"
     ));
 
     let cases = [

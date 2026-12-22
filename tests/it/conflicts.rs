@@ -103,6 +103,7 @@ fn the_question_shows_both_versions_and_their_entries() {
         assert_eq!(mine.bytes, b"from b\n");
         assert_eq!(theirs.bytes, b"from a\n");
         assert_eq!(mine.entry, theirs.entry);
+        assert!(!conflict.first_sync, "synced before");
     });
     let answers = [pass(), Answer::Inspect(inspect, None)];
     assert_eq!(try_sync(&w.b_ctx, answers).unwrap(), SyncOutcome::Cancelled);
@@ -390,7 +391,12 @@ fn a_different_file_on_the_first_sync_is_asked_about() {
         b.write_home(".zshrc", b"from b\n", 0o600);
 
         let sent = u32::from(choice == Choice::Mine);
-        let answers = resolving(".zshrc", choice);
+        let first_sync = Box::new(|conflict: &kumo::sync::Conflict| assert!(conflict.first_sync));
+        let answers = [
+            pass(),
+            Answer::Inspect(first_sync, Some(choice)),
+            Answer::Confirm(true),
+        ];
         let plan = sync_counting(&b, &b_ctx, &remote, commits(sent, 0), answers);
         assert_eq!(plan.resolved[0].kind, ConflictKind::Home);
         match choice {
@@ -439,7 +445,15 @@ fn a_recorded_hash_for_another_path_is_not_used() {
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     sync_confirming(&w.a_ctx);
 
-    sync_plan(&w.b_ctx, resolving(".zshrc", Choice::Theirs));
+    let first_sync = Box::new(|conflict: &kumo::sync::Conflict| {
+        assert!(conflict.first_sync, "recorded for another path");
+    });
+    let answers = [
+        pass(),
+        Answer::Inspect(first_sync, Some(Choice::Theirs)),
+        Answer::Confirm(true),
+    ];
+    sync_plan(&w.b_ctx, answers);
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from a\n");
     assert_eq!(w.b.only_backup(".zshrc"), b"zsh 1\n");
 }

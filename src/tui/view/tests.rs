@@ -10,7 +10,7 @@ use super::*;
 use crate::Error;
 use crate::data::entry::Encryption;
 use crate::ops::files::{FileState, Group, Refusal};
-use crate::sync::ConflictKind;
+use crate::sync::{Conflict, ConflictKind};
 use crate::tui::Event;
 use crate::tui::app::{DiffKind, DiffLine, MenuItem, Note, SettingsInfo};
 use crate::tui::testing::{self, addable, done, file_row, file_rows, listing, on_menu};
@@ -360,6 +360,24 @@ fn a_repository_conflict_question_names_the_remote() {
     assert_eq!(lines[2], "Keep which version of ~/.zshrc?");
     assert_eq!(lines[4], "r backs up this Mac's file if it replaces it.");
     assert_eq!(lines[5], "m this Mac · r the remote · Esc cancel");
+}
+
+#[test]
+fn a_conflict_on_the_first_sync_of_a_file_says_so() {
+    let mut app = on_menu(None);
+    press(&mut app, KeyCode::Char('s'));
+    let conflict = Conflict {
+        first_sync: true,
+        ..testing::conflict(ConflictKind::Home, Some(b"a\n"), Some(b"b\n"))
+    };
+    app.update(Event::from(FromWorker::Ask(Question::Choose(conflict))));
+    let terminal = drawn_rows(&app, LIVE_ROWS);
+    let lines = text(terminal.backend().buffer());
+    assert_eq!(
+        lines[4],
+        "First sync of this file on this Mac; r backs up its content."
+    );
+    assert_eq!(lines[5], "m this Mac · r the synced version · Esc cancel");
 }
 
 #[test]

@@ -106,6 +106,8 @@ pub struct Conflict {
     /// `None` when the upstream removed the entry. For a home conflict, the predicted content,
     /// which may come from either side.
     pub theirs: Option<Version>,
+    /// Whether this is a home conflict of an entry this machine has synced nothing of at its path.
+    pub first_sync: bool,
 }
 
 impl Conflict {
@@ -124,6 +126,7 @@ impl fmt::Debug for Conflict {
             .field("path", self.path())
             .field("mine_len", &len(&self.mine))
             .field("theirs_len", &len(&self.theirs))
+            .field("first_sync", &self.first_sync)
             .finish()
     }
 }

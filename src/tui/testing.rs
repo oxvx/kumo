@@ -229,6 +229,7 @@ pub(crate) fn conflict(kind: ConflictKind, mine: Option<&[u8]>, theirs: Option<&
         kind,
         mine: mine.map(version),
         theirs: theirs.map(version),
+        first_sync: false,
     }
 }
 
