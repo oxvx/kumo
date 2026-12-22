@@ -192,7 +192,7 @@ impl Worker {
         for job in jobs {
             let outcome = self.handle(job);
             let status = self.ctx.as_ref().and_then(|ctx| status(ctx).ok());
-            let event = Event::Worker(FromWorker::Done(Done { outcome, status }));
+            let event = Event::from(FromWorker::Done(Done { outcome, status }));
             if self.events.send(event).is_err() {
                 break;
             }
@@ -314,7 +314,7 @@ struct ChannelPrompts {
 impl ChannelPrompts {
     fn ask(&mut self, question: Question) -> Option<Answer> {
         self.events
-            .send(Event::Worker(FromWorker::Ask(question)))
+            .send(Event::from(FromWorker::Ask(question)))
             .ok()?;
         self.answers.recv().ok()
     }
@@ -376,7 +376,10 @@ mod tests {
 
     fn question(events: &Receiver<Event>) -> Question {
         match events.recv().unwrap() {
-            Event::Worker(FromWorker::Ask(question)) => question,
+            Event::Worker(event) => match *event {
+                FromWorker::Ask(question) => question,
+                other @ FromWorker::Done(_) => panic!("expected a question, got {other:?}"),
+            },
             other => panic!("expected a question, got {other:?}"),
         }
     }
@@ -454,7 +457,10 @@ mod tests {
     /// The outcome of the next job the worker finishes.
     fn next_done(events: &Receiver<Event>) -> Done {
         match events.recv().unwrap() {
-            Event::Worker(FromWorker::Done(done)) => done,
+            Event::Worker(event) => match *event {
+                FromWorker::Done(done) => done,
+                other @ FromWorker::Ask(_) => panic!("expected a result, got {other:?}"),
+            },
             other => panic!("expected a result, got {other:?}"),
         }
     }

@@ -139,7 +139,7 @@ fn the_menu_keys_and_status_line_are_colored() {
 fn a_passphrase_is_drawn_masked() {
     let mut app = on_menu(None);
     press(&mut app, KeyCode::Char('s'));
-    app.update(Event::Worker(FromWorker::Ask(Question::Passphrase {
+    app.update(Event::from(FromWorker::Ask(Question::Passphrase {
         retry: false,
     })));
     for c in "hunter2x".chars() {
@@ -195,7 +195,7 @@ fn a_wide_character_cut_by_the_shift_is_shifted_out_whole() {
 fn the_second_passphrase_is_typed_on_the_second_row() {
     let mut app = on_menu(None);
     press(&mut app, KeyCode::Char('s'));
-    app.update(Event::Worker(FromWorker::Ask(Question::NewPassphrase)));
+    app.update(Event::from(FromWorker::Ask(Question::NewPassphrase)));
     for c in "abcdefghijkl".chars() {
         press(&mut app, KeyCode::Char(c));
     }
@@ -338,7 +338,7 @@ fn a_conflict_question_fits_the_live_area() {
     let mut app = on_menu(None);
     press(&mut app, KeyCode::Char('s'));
     let conflict = testing::conflict(ConflictKind::Home, Some(b"a\n"), Some(b"a\n"));
-    app.update(Event::Worker(FromWorker::Ask(Question::Choose(conflict))));
+    app.update(Event::from(FromWorker::Ask(Question::Choose(conflict))));
     let terminal = drawn_rows(&app, LIVE_ROWS);
     let buffer = terminal.backend().buffer();
     let lines = text(buffer);
@@ -357,7 +357,7 @@ fn a_repository_conflict_question_names_the_remote() {
     let mut app = on_menu(None);
     press(&mut app, KeyCode::Char('s'));
     let conflict = testing::conflict(ConflictKind::Repository, Some(b"a\n"), Some(b"b\n"));
-    app.update(Event::Worker(FromWorker::Ask(Question::Choose(conflict))));
+    app.update(Event::from(FromWorker::Ask(Question::Choose(conflict))));
     let terminal = drawn_rows(&app, LIVE_ROWS);
     let lines = text(terminal.backend().buffer());
     assert_eq!(lines[2], "Keep which version of ~/.zshrc?");

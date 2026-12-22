@@ -23,7 +23,7 @@ fn done(outcome: Outcome) -> Event {
 }
 
 fn asked(question: Question) -> Event {
-    Event::Worker(FromWorker::Ask(question))
+    Event::from(FromWorker::Ask(question))
 }
 
 /// An app whose data repository is open, on the menu, with no notes left.

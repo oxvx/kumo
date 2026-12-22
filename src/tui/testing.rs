@@ -182,7 +182,7 @@ pub(crate) fn file_rows() -> Vec<FileRow> {
 }
 
 pub(crate) fn done(outcome: Outcome, status: Option<RepoStatus>) -> Event {
-    Event::Worker(FromWorker::Done(Done { outcome, status }))
+    Event::from(FromWorker::Done(Done { outcome, status }))
 }
 
 /// A new app offering `machine_suggestion`, in the default theme.

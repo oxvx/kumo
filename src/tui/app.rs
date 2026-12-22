@@ -384,8 +384,10 @@ impl App {
                 self.on_paste(&text);
                 None
             }
-            Event::Worker(FromWorker::Ask(question)) => self.on_question(&question),
-            Event::Worker(FromWorker::Done(done)) => self.on_done(done),
+            Event::Worker(event) => match *event {
+                FromWorker::Ask(question) => self.on_question(&question),
+                FromWorker::Done(done) => self.on_done(done),
+            },
             Event::Resize => None,
         }
     }

@@ -42,7 +42,13 @@ pub(crate) enum Event {
     /// Text pasted in the terminal, which may be a passphrase.
     Paste(Zeroizing<String>),
     Resize,
-    Worker(FromWorker),
+    Worker(Box<FromWorker>),
+}
+
+impl From<FromWorker> for Event {
+    fn from(event: FromWorker) -> Self {
+        Self::Worker(Box::new(event))
+    }
 }
 
 /// Shows the length of a paste, never its text.
