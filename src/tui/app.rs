@@ -66,7 +66,7 @@ pub(crate) enum Note {
     Detail(String),
     Hint(&'static str),
     Info(String),
-    /// Something the user should know before agreeing, such as secrets in a file not encrypted.
+    /// Something the user should know, such as secrets the remote can read.
     Warning(String),
     /// How the two versions of a conflicting file differ.
     Diff(Vec<DiffLine>),

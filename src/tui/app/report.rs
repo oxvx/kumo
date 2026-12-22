@@ -10,7 +10,7 @@ use crate::fs::home::HomePath;
 use crate::ops::convert::{Converted, Inspection};
 use crate::ops::files::{Applied, FileState, Scan, Variable, Variables};
 use crate::sync::safety::SecretWarning;
-use crate::sync::{Conflict, ConflictKind, Resolved, SyncOutcome, SyncPlan};
+use crate::sync::{Conflict, ConflictKind, Exposed, Resolved, SyncOutcome, SyncPlan, Weakened};
 use crate::tui::wording::{
     FORGET_EDITED_NOTE, choice_label, count, refusal_sentence, values_encrypted,
 };
@@ -97,11 +97,12 @@ pub(crate) const CANCELLED: &str = "Cancelled. Nothing was changed.";
 /// What Sync does after one file is committed.
 const COMMITTED_HINT: &str = "It is committed on this Mac. Sync sends it to the remote.";
 
-/// A message with optional detail lines and a hint on what to do next.
+/// A message with optional detail lines, warnings and a hint on what to do next.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Report {
     pub(crate) message: String,
     pub(crate) details: Vec<String>,
+    pub(crate) warnings: Vec<String>,
     pub(crate) hint: Option<&'static str>,
     /// Whether the job failed, as opposed to ending as asked.
     pub(crate) failed: bool,
@@ -112,6 +113,7 @@ impl Report {
         Self {
             message: message.to_owned(),
             details: Vec::new(),
+            warnings: Vec::new(),
             hint: None,
             failed: false,
         }
@@ -128,6 +130,7 @@ impl Report {
         Self {
             message: error.to_string(),
             details,
+            warnings: Vec::new(),
             hint: hint(error),
             failed: true,
         }
@@ -157,6 +160,7 @@ impl Report {
                         .extend(paths.iter().map(|path| format!("{label} {path}")));
                 }
                 report.details.extend(plan.resolved.iter().map(kept));
+                report.warnings = plan_warnings(plan, "now");
                 report
             }
             SyncOutcome::NonEntryConflict => Self {
@@ -164,6 +168,7 @@ impl Report {
                           pushed."
                     .to_owned(),
                 details: Vec::new(),
+                warnings: Vec::new(),
                 hint: Some(MERGE_HINT),
                 failed: true,
             },
@@ -227,7 +232,7 @@ impl Report {
         report
     }
 
-    /// The message, then the details and the hint.
+    /// The message, then the details, the warnings and the hint.
     pub(super) fn into_notes(self) -> Vec<Note> {
         let mut notes = vec![if self.failed {
             Note::Failed(self.message)
@@ -235,14 +240,15 @@ impl Report {
             Note::Done(self.message)
         }];
         notes.extend(self.details.into_iter().map(Note::Detail));
+        notes.extend(self.warnings.into_iter().map(Note::Warning));
         notes.extend(self.hint.map(Note::Hint));
         notes
     }
 }
 
 /// The counts and paths of `plan` when it moves or resolves any file, with a note on each forgotten
-/// file edited on this Mac and the resolved entries last, then the commits it pushes and pulls when
-/// there are any, or that the remote has none.
+/// file edited on this Mac and the resolved entries last, then its warnings, then the commits it
+/// pushes and pulls when there are any, or that the remote has none.
 pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
     let mut notes = Vec::new();
     let [send, receive, forget] = unresolved(plan);
@@ -273,6 +279,8 @@ pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
             notes.push(Note::Detail(planned(resolved)));
         }
     }
+    let warnings = plan_warnings(plan, "after Sync");
+    notes.extend(warnings.into_iter().map(Note::Warning));
     match plan.divergence {
         Some(divergence) if divergence.ahead == 0 && divergence.behind == 0 => {}
         Some(divergence) => notes.push(Note::Info(format!(
@@ -288,6 +296,56 @@ pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
         ));
     }
     notes
+}
+
+/// The warnings of a sync plan: for each entry whose encryption `plan` weakens, then for each file
+/// it sends that leaves secrets readable on the remote, with `when` the remote can read them, such
+/// as `after Sync`.
+fn plan_warnings(plan: &SyncPlan, when: &str) -> Vec<String> {
+    let weakened = plan.weakened.iter().map(weakened_sentence);
+    let exposed = plan
+        .exposed
+        .iter()
+        .flat_map(|exposed| exposed_warnings(exposed, when));
+    weakened.chain(exposed).collect()
+}
+
+/// That a sync plan weakens the encryption of an entry: for values encryption that drops values,
+/// those values, else both encryptions.
+fn weakened_sentence(weakened: &Weakened) -> String {
+    let path = &weakened.path;
+    match (&weakened.before, &weakened.after) {
+        (Encryption::Values(before), Encryption::Values(after)) => format!(
+            "Encryption weakened: the values of {} in {path} are no longer encrypted.",
+            named(&missing_from(before.identifiers(), &after.identifiers()))
+        ),
+        (before, after) => format!(
+            "Encryption weakened: {path}, {} → {}.",
+            encryption_label(before),
+            encryption_label(after)
+        ),
+    }
+}
+
+/// The warnings for a file a sync plan sends that leaves secrets readable on the remote `when`: a
+/// private key, and names that look like secrets, at most three of them named.
+fn exposed_warnings(exposed: &Exposed, when: &str) -> Vec<String> {
+    let Exposed { path, warning } = exposed;
+    let mut warnings = Vec::new();
+    if warning.private_key {
+        warnings.push(format!(
+            "{path} holds a private key that is not encrypted. Anyone who can read the remote can \
+             read it {when}."
+        ));
+    }
+    if !warning.names.is_empty() {
+        warnings.push(format!(
+            "The values of {} in {path} look secret and are not encrypted. Anyone who can read \
+             the remote can read them {when}.",
+            named(&warning.names)
+        ));
+    }
+    warnings
 }
 
 /// The counts of the marked `items`, a line for each, a warning for each file added without
@@ -682,7 +740,7 @@ pub(super) fn printable(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::ops::files::AddedFile;
-    use crate::tui::testing::{self, path, resolving_plan};
+    use crate::tui::testing::{self, path, resolving_plan, values};
 
     fn git(command: &'static str, stderr: &str) -> Error {
         Error::Git {
@@ -839,6 +897,56 @@ mod tests {
     }
 
     #[test]
+    fn a_sync_repeats_its_warnings_after_what_it_did() {
+        let plan = crate::sync::SyncPlan {
+            send: vec![path("~/.a")],
+            weakened: vec![crate::sync::Weakened {
+                path: path("~/.a"),
+                before: Encryption::File,
+                after: Encryption::None,
+            }],
+            exposed: vec![crate::sync::Exposed {
+                path: path("~/.a"),
+                warning: SecretWarning {
+                    names: vec!["API_KEY".to_owned()],
+                    private_key: false,
+                },
+            }],
+            ..Default::default()
+        };
+        let notes = Report::from_sync(&SyncOutcome::Synced(plan)).into_notes();
+        assert_eq!(
+            notes,
+            [
+                Note::Done("Synced.".to_owned()),
+                Note::Detail("Sent ~/.a".to_owned()),
+                Note::Warning("Encryption weakened: ~/.a, encrypted → not encrypted.".to_owned()),
+                Note::Warning(
+                    "The values of API_KEY in ~/.a look secret and are not encrypted. Anyone who \
+                     can read the remote can read them now."
+                        .to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn values_encryption_that_drops_values_names_them() {
+        let plan = crate::sync::SyncPlan {
+            weakened: vec![crate::sync::Weakened {
+                path: path("~/.env"),
+                before: values(&["A", "B", "C", "D"]),
+                after: values(&["A", "B", "C", "E"]),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            plan_warnings(&plan, "after Sync"),
+            ["Encryption weakened: the values of D in ~/.env are no longer encrypted."]
+        );
+    }
+
+    #[test]
     fn a_sync_lists_the_versions_it_kept() {
         let report = Report::from_sync(&SyncOutcome::Synced(resolving_plan()));
         assert_eq!(
@@ -921,7 +1029,7 @@ mod tests {
             id: "000000000003".parse().unwrap(),
             path: path("~/.env"),
             from: Encryption::File,
-            to: crate::tui::testing::values(&["A", "B", "C", "D"]),
+            to: values(&["A", "B", "C", "D"]),
         };
         let report = Report::converted(&converted);
         assert_eq!(report.message, "Changed the encryption of ~/.env.");

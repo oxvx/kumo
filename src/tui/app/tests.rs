@@ -1864,6 +1864,81 @@ fn a_plan_that_only_pushes_notes_only_the_commits() {
     );
 }
 
+/// `~/.a` weakened from file encryption to none.
+fn weakened_a() -> crate::sync::Weakened {
+    crate::sync::Weakened {
+        path: "~/.a".parse().unwrap(),
+        before: crate::data::entry::Encryption::File,
+        after: crate::data::entry::Encryption::None,
+    }
+}
+
+#[test]
+fn a_plan_that_only_weakens_an_entry_warns_before_the_commits() {
+    let plan = SyncPlan {
+        divergence: Some(crate::git::Divergence {
+            ahead: 0,
+            behind: 1,
+        }),
+        weakened: vec![weakened_a()],
+        ..SyncPlan::default()
+    };
+    let mut app = asking(Question::Confirm(plan));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Heading("Sync"),
+            Note::Warning("Encryption weakened: ~/.a, encrypted → not encrypted.".to_owned()),
+            Note::Info("0 commits to push · 1 commit to pull".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_plan_warns_of_exposed_secrets_after_its_files_and_before_the_commits() {
+    use crate::sync::Exposed;
+    use crate::sync::safety::SecretWarning;
+    let plan = SyncPlan {
+        send: vec!["~/.b".parse().unwrap()],
+        divergence: Some(crate::git::Divergence {
+            ahead: 2,
+            behind: 1,
+        }),
+        weakened: vec![weakened_a()],
+        exposed: vec![Exposed {
+            path: "~/.b".parse().unwrap(),
+            warning: SecretWarning {
+                names: ["A_KEY", "B_KEY", "C_KEY", "D_KEY"]
+                    .map(str::to_owned)
+                    .into(),
+                private_key: true,
+            },
+        }],
+        ..SyncPlan::default()
+    };
+    let mut app = asking(Question::Confirm(plan));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Heading("Sync"),
+            Note::Info("1 send · 0 receive · 0 forget".to_owned()),
+            Note::Detail("send    ~/.b".to_owned()),
+            Note::Warning("Encryption weakened: ~/.a, encrypted → not encrypted.".to_owned()),
+            Note::Warning(
+                "~/.b holds a private key that is not encrypted. Anyone who can read the remote \
+                 can read it after Sync."
+                    .to_owned()
+            ),
+            Note::Warning(
+                "The values of A_KEY, B_KEY, C_KEY and 1 more in ~/.b look secret and are not \
+                 encrypted. Anyone who can read the remote can read them after Sync."
+                    .to_owned()
+            ),
+            Note::Info("2 commits to push · 1 commit to pull".to_owned()),
+        ]
+    );
+}
+
 #[test]
 fn a_plan_in_step_with_the_remote_notes_no_commits() {
     let plan = SyncPlan {
