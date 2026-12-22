@@ -1,6 +1,8 @@
 //! The sync: fetch, check the remote, judge every entry and ask about conflicts, then commit,
 //! merge, write and push.
 
+mod exposure;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -33,10 +35,13 @@ use crate::{Error, Result, Source};
 /// anything changes; cancelling any question changes nothing. A backup of a home file whose path
 /// is the path of a synced entry is refused before anything changes. Nothing is asked when already
 /// up to date. Confirmation is asked when there is anything to send, receive, forget or resolve,
-/// when it pushes or pulls a commit, or when the remote branch has no commits. When every home
-/// file is applied without error, [`State::base_commit`] moves to `HEAD`. A home file to send that
-/// its entry's encryption cannot encode is refused as soon as the send is decided, before any
-/// later question. The home files to send are encoded before the confirmation, and refused there
+/// when the merge weakens the encryption of an entry, when it pushes or pulls a commit, or when
+/// the remote branch has no commits. The plan to confirm also names the home files to send that
+/// leave secrets readable on the remote that `HEAD` did not ([`exposure::exposed`]); a store at
+/// `HEAD` read for that comparison that does not decode stops the sync. When every home file is
+/// applied without error, [`State::base_commit`] moves to `HEAD`. A home file to send that its
+/// entry's encryption cannot encode is refused as soon as the send is decided, before any later
+/// question. The home files to send are encoded before the confirmation, and refused there
 /// when an entry file or a store would be too large, or the commit of the sends or the merge would
 /// pass the limits on entries and stores. Until the last question is answered, only undoing a
 /// merge an earlier run left unfinished and fetching change the data repository; then
@@ -94,15 +99,8 @@ pub fn run_sync(
     if !answered {
         return Ok(SyncOutcome::Cancelled);
     }
-    check_targets(
-        &actions,
-        &sides,
-        &predicted,
-        &at_head,
-        &at_upstream,
-        home,
-        data_repo,
-    )?;
+    let kept = kept_entries(&actions, &sides, &predicted, &at_head, &at_upstream);
+    check_targets(&actions, &kept, home, data_repo)?;
     let stores = match keys {
         Some(keys) => encode_sends(keys, &actions.to_send)?,
         None => Vec::new(),
@@ -112,6 +110,19 @@ pub fn run_sync(
         let sends = !actions.to_send.is_empty();
         actions.plan.divergence = Some(planned_divergence(git.divergence(upstream)?, sends));
     }
+    let head_entries = detect::read_entries(git, &sides.head_tree)?;
+    actions.plan.weakened = exposure::weakened(&head_entries, &kept);
+    actions.plan.exposed = match keys {
+        Some(keys) => exposure::exposed(
+            git,
+            &sides.head_tree,
+            &head_entries,
+            &kept,
+            &actions.to_send,
+            keys,
+        )?,
+        None => Vec::new(),
+    };
     if actions.plan.needs_confirmation() && !prompts.confirm(&actions.plan) {
         return Ok(SyncOutcome::Cancelled);
     }
@@ -167,21 +178,17 @@ fn ask_conflicts<'a>(
 }
 
 /// Refuses duplicate synced entries, backups at synced paths, and write or backup targets that
-/// may not be written. Every repository conflict must already have its choice in `actions`.
+/// may not be written. `kept` are the entries the merge keeps, as [`kept_entries`] gives them.
 fn check_targets(
     actions: &Actions<'_>,
-    sides: &Sides,
-    predicted: &Part,
-    at_head: &Part,
-    at_upstream: &Part,
+    kept: &BTreeMap<EntryId, &Part>,
     home: &Path,
     data_repo: &Path,
 ) -> Result<()> {
-    let kept = sides.conflict_ids.iter().filter_map(|id| {
-        let part = actions.choices.get(id)?.pick(at_head, at_upstream);
-        Some((part.entries.get(id)?, part.home_file(*id)))
-    });
-    let synced: Vec<_> = predicted.pairs().chain(kept).collect();
+    let synced: Vec<_> = kept
+        .iter()
+        .map(|(id, part)| (&part.entries[id], part.home_file(*id)))
+        .collect();
     detect::check_duplicates(synced.iter().copied())?;
     detect::check_backup_paths(
         synced.iter().map(|(entry, _)| &entry.path),
@@ -198,6 +205,28 @@ fn check_targets(
         }
     }
     Ok(())
+}
+
+/// Every entry the merge keeps, with the part that holds it: the predicted entries, and the
+/// chosen side of each repository conflict that keeps the entry. Every repository conflict must
+/// already have its choice in `actions`.
+fn kept_entries<'p>(
+    actions: &Actions<'_>,
+    sides: &Sides,
+    predicted: &'p Part,
+    at_head: &'p Part,
+    at_upstream: &'p Part,
+) -> BTreeMap<EntryId, &'p Part> {
+    let conflicts = sides.conflict_ids.iter().filter_map(|id| {
+        let part = actions.choices.get(id)?.pick(at_head, at_upstream);
+        part.entries.contains_key(id).then_some((*id, part))
+    });
+    predicted
+        .entries
+        .keys()
+        .map(|id| (*id, predicted))
+        .chain(conflicts)
+        .collect()
 }
 
 /// The data repository and its upstream after fetching, and the merge predicted from them.

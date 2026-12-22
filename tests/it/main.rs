@@ -7,6 +7,7 @@ mod codec;
 mod commit;
 mod conflicts;
 mod convert;
+mod exposure;
 mod files;
 mod fixtures;
 mod git;

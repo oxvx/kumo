@@ -295,6 +295,12 @@ impl Remote {
         String::from_utf8(run_git(&self.path, &self.env, args)).unwrap()
     }
 
+    /// The bytes of `path` at commit `at`.
+    pub fn show(&self, at: &CommitId, path: &str) -> Vec<u8> {
+        let object = format!("{}:{path}", at.as_str());
+        run_git(&self.path, &self.env, &["show", &object])
+    }
+
     /// Makes the remote refuse every push with a pre-receive hook that writes nothing.
     pub fn reject_pushes(&self) {
         self.run_on_push("exit 1");

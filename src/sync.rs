@@ -19,6 +19,7 @@ pub(crate) use layout::{
     byte_size, check_encoded, check_entry_count, check_entry_file, check_store_total, read_upstream,
 };
 pub use run::run_sync;
+use safety::SecretWarning;
 pub use status::{RepoStatus, status, tracked_entries};
 pub(crate) use status::{Tracked, TrackedEntry, tracked_at, tracked_entry_at};
 
@@ -27,7 +28,7 @@ use crate::crypto::kdf::KdfParams;
 use crate::crypto::sealed::SealedKey;
 use crate::crypto::{SecretString, StoreKeys};
 use crate::data::MANIFEST_FILE;
-use crate::data::entry::Entry;
+use crate::data::entry::{Encryption, Entry};
 use crate::data::manifest::Manifest;
 use crate::env::{Env, Paths};
 use crate::fs::home::HomePath;
@@ -139,6 +140,23 @@ pub struct Resolved {
     pub backup: Option<HomePath>,
 }
 
+/// An entry the merge leaves with weaker encryption than this machine's `HEAD` had: `before`
+/// encrypts content that `after` does not.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Weakened {
+    pub path: HomePath,
+    pub before: Encryption,
+    pub after: Encryption,
+}
+
+/// A home file to send that leaves readable on the remote what one of its baselines did not.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Exposed {
+    pub path: HomePath,
+    /// Never empty.
+    pub warning: SecretWarning,
+}
+
 /// What a sync is about to do.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct SyncPlan {
@@ -158,17 +176,24 @@ pub struct SyncPlan {
     /// files and the merge commit, and the commits it takes from the remote branch (`behind`).
     /// `None` when the remote branch has no commits.
     pub divergence: Option<Divergence>,
+    /// The entries of the merge whose encryption is weaker than at this machine's `HEAD`, in the
+    /// order of their paths.
+    pub weakened: Vec<Weakened>,
+    /// The home files to send that leave readable on the remote a secret one of their baselines
+    /// did not, in the order of their paths.
+    pub exposed: Vec<Exposed>,
 }
 
 impl SyncPlan {
     /// Whether the user is asked before the sync goes ahead: when the plan sends, receives, forgets
-    /// or resolves an entry, when it pushes or pulls a commit, or when the remote branch has no
-    /// commits.
+    /// or resolves an entry, when it weakens the encryption of an entry, when it pushes or pulls a
+    /// commit, or when the remote branch has no commits.
     fn needs_confirmation(&self) -> bool {
         !(self.send.is_empty()
             && self.receive.is_empty()
             && self.forget.is_empty()
             && self.resolved.is_empty()
+            && self.weakened.is_empty()
             && self
                 .divergence
                 .is_some_and(|d| d.ahead == 0 && d.behind == 0))
@@ -367,5 +392,14 @@ mod tests {
             ..with(0, 0)
         };
         assert!(sending.needs_confirmation());
+        let weakening = SyncPlan {
+            weakened: vec![Weakened {
+                path: "~/.a".parse().unwrap(),
+                before: Encryption::File,
+                after: Encryption::None,
+            }],
+            ..with(0, 0)
+        };
+        assert!(weakening.needs_confirmation());
     }
 }
