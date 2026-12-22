@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::crypto::{ContentHash, StoreKeys};
 use crate::data::codec;
 use crate::data::entry::{Entry, EntryId};
-use crate::fs::home::{HomeFile, HomePath, read_home_file_if_present};
+use crate::fs::home::{HomeFile, read_home_file_if_present};
 use crate::git::{Git, ObjectId};
 use crate::state::State;
 use crate::sync::Choice;
@@ -144,23 +144,6 @@ pub(crate) fn check_duplicates<'a>(
     Ok(())
 }
 
-/// Refuses a backup whose path is, ignoring ASCII case, the path of an entry in `synced`.
-pub(crate) fn check_backup_paths<'a>(
-    synced: impl IntoIterator<Item = &'a HomePath>,
-    backups: impl IntoIterator<Item = &'a HomePath>,
-) -> Result<()> {
-    let synced: HashSet<String> = synced.into_iter().map(HomePath::folded).collect();
-    match backups
-        .into_iter()
-        .find(|backup| synced.contains(&backup.folded()))
-    {
-        Some(backup) => Err(Error::BackupTracked {
-            path: backup.to_string(),
-        }),
-        None => Ok(()),
-    }
-}
-
 /// The hash recorded for entry `id`, which `entry` describes now. `None` when nothing is recorded,
 /// or when it was recorded for another path.
 pub(crate) fn recorded_hash(state: &State, id: EntryId, entry: &Entry) -> Option<ContentHash> {
@@ -217,18 +200,6 @@ mod tests {
     use crate::data::entry::Encryption;
     use crate::fs::home::{FileId, HomePath};
     use crate::sync::layout::EntryBlobs;
-
-    #[test]
-    fn a_backup_at_a_synced_path_is_refused_ignoring_case() {
-        let path = |p: &str| -> HomePath { p.parse().unwrap() };
-        let synced = [path("~/.zshrc"), path("~/.zshrc.KUMO-MINE")];
-        let refused = check_backup_paths(&synced, &[path("~/.zshrc.kumo-mine")]);
-        assert!(
-            matches!(&refused, Err(Error::BackupTracked { path }) if path == "~/.zshrc.kumo-mine"),
-            "{refused:?}"
-        );
-        assert!(check_backup_paths(&synced[..1], &[path("~/.zshrc.kumo-mine")]).is_ok());
-    }
 
     fn hash(byte: u8) -> ContentHash {
         ContentHash::of(&[byte])

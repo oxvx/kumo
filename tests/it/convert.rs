@@ -328,16 +328,15 @@ fn a_values_file_that_cannot_be_encoded_can_only_lose_its_conflict() {
     assert_cannot_encode_env(&err);
     unchanged();
     assert_eq!(w.b.read_home(".env").unwrap(), BROKEN);
-    assert_eq!(w.b.read_home(".env.kumo-mine"), None);
+    w.b.assert_no_backups();
 
     let plan = sync_plan(&w.b_ctx, resolving(".env", Choice::Theirs));
     assert!(plan.send.is_empty(), "{plan:?}");
     assert_eq!(plan.receive, [home_path(".env")]);
     assert_eq!(plan.resolved.len(), 1, "{plan:?}");
     assert_eq!(plan.resolved[0].kind, ConflictKind::Home);
-    assert_eq!(plan.resolved[0].backup, Some(home_path(".env.kumo-mine")));
     assert_eq!(w.b.read_home(".env").unwrap(), EDITED);
-    assert_eq!(w.b.read_home(".env.kumo-mine").unwrap(), BROKEN);
+    assert_eq!(w.b.only_backup(".env"), BROKEN);
     assert_eq!(w.b.recorded_hash(id), ContentHash::of(EDITED));
     assert_eq!(w.b.git().head().unwrap(), Some(w.remote.branch_tip("main")));
     w.b.assert_clean();

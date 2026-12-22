@@ -222,6 +222,7 @@ fn an_existing_file_with_the_same_content_only_records_its_hash() {
     };
     assert_eq!(sync_plan(&b_ctx, [pass()]), in_step);
     assert_eq!(b.home_mode(".zshrc"), 0o600, "the file is not rewritten");
+    b.assert_no_backups();
     let state = b.state();
     assert_eq!(state.recorded.len(), 1);
     assert_eq!(state.recorded[&id].hash, ContentHash::of(b"z\n"));

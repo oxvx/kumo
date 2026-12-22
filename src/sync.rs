@@ -2,6 +2,7 @@
 //! questions asked of the user and creating a data key), and the sync.
 
 mod apply;
+mod backup;
 pub mod commit;
 mod detect;
 mod layout;
@@ -136,8 +137,6 @@ pub struct Resolved {
     pub choice: Choice,
     /// Whether the kept version removes the entry. The home file stays and is no longer synced.
     pub removed: bool,
-    /// Where this machine's home file is copied before the kept version replaces it.
-    pub backup: Option<HomePath>,
 }
 
 /// An entry the merge leaves with weaker encryption than this machine's `HEAD` had: `before`
@@ -200,12 +199,42 @@ impl SyncPlan {
     }
 }
 
+/// The home files one sync copied before replacing them, in one folder of
+/// [`Paths::backups`](crate::env::Paths::backups).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BackupReport {
+    /// The folder's name, such as `20231114T221320Z` or `20231114T221320Z-2`.
+    pub folder: String,
+    /// Never 0.
+    pub count: usize,
+}
+
+/// A sync that ended with `error`, with the backups it had made before.
+#[derive(Debug)]
+pub struct SyncFailure {
+    pub error: Error,
+    pub backups: Option<BackupReport>,
+}
+
+impl From<Error> for Box<SyncFailure> {
+    fn from(error: Error) -> Self {
+        Box::new(SyncFailure {
+            error,
+            backups: None,
+        })
+    }
+}
+
 /// How a sync ended, other than with an error.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SyncOutcome {
     /// Nothing to send or receive. Nothing was asked.
     UpToDate,
-    Synced(SyncPlan),
+    Synced {
+        plan: Box<SyncPlan>,
+        /// `None` when no home file was replaced.
+        backups: Option<BackupReport>,
+    },
     /// The user cancelled. Nothing was committed or written.
     Cancelled,
     /// git could not merge files that are not entries. The merge was aborted; a local commit made

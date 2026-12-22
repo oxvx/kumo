@@ -19,7 +19,8 @@ use crate::ops::files::{Applied, Changes, FileRow, apply, list_files};
 use crate::ops::init::{first_run, name_machine};
 use crate::ops::settings;
 use crate::sync::{
-    Choice, Conflict, Ctx, Prompts, RepoStatus, Session, SyncOutcome, SyncPlan, run_sync, status,
+    Choice, Conflict, Ctx, Prompts, RepoStatus, Session, SyncFailure, SyncOutcome, SyncPlan,
+    run_sync, status,
 };
 use crate::tui::Event;
 
@@ -100,6 +101,8 @@ pub(crate) enum Outcome {
     /// The user cancelled a question of a job that asks before it reads or changes the files.
     Cancelled,
     Failed(Error),
+    /// A sync failed after it had backed up home files.
+    SyncFailed(Box<SyncFailure>),
 }
 
 /// The drawing thread's ends of the worker's channels.
@@ -236,10 +239,7 @@ impl Worker {
             }
             Job::Sync => {
                 let ctx = self.ctx.as_ref().expect(OPEN_FIRST);
-                match run_sync(ctx, &mut self.session, &mut self.prompts) {
-                    Ok(outcome) => Outcome::Synced(outcome),
-                    Err(e) => Outcome::Failed(e),
-                }
+                synced(run_sync(ctx, &mut self.session, &mut self.prompts))
             }
             Job::ListFiles(typed) => {
                 let ctx = self.ctx.as_ref().expect(OPEN_FIRST);
@@ -290,6 +290,15 @@ fn saved(result: crate::Result<()>) -> Outcome {
     match result {
         Ok(()) => Outcome::Saved,
         Err(e) => Outcome::Failed(e),
+    }
+}
+
+/// The outcome of a sync: a failure with backups keeps them, a failure without is a plain failure.
+fn synced(result: std::result::Result<SyncOutcome, Box<SyncFailure>>) -> Outcome {
+    match result {
+        Ok(outcome) => Outcome::Synced(outcome),
+        Err(failure) if failure.backups.is_none() => Outcome::Failed(failure.error),
+        Err(failure) => Outcome::SyncFailed(failure),
     }
 }
 
@@ -410,6 +419,32 @@ mod tests {
         }
         answers.send(Answer::Confirm(true)).unwrap();
         assert_eq!(asking.join().unwrap(), (Some("p".to_owned()), true));
+    }
+
+    #[test]
+    fn a_failed_sync_keeps_its_backups_only_when_it_made_some() {
+        let failed = |backups| {
+            synced(Err(Box::new(SyncFailure {
+                error: Error::NothingToCommit,
+                backups,
+            })))
+        };
+        assert!(matches!(
+            failed(None),
+            Outcome::Failed(Error::NothingToCommit)
+        ));
+        let made = crate::sync::BackupReport {
+            folder: "20231114T221320Z".to_owned(),
+            count: 1,
+        };
+        assert!(matches!(
+            failed(Some(made.clone())),
+            Outcome::SyncFailed(failure) if failure.backups == Some(made)
+        ));
+        assert!(matches!(
+            synced(Ok(SyncOutcome::UpToDate)),
+            Outcome::Synced(SyncOutcome::UpToDate)
+        ));
     }
 
     #[test]

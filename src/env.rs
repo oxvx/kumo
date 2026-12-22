@@ -50,6 +50,8 @@ pub struct Paths {
     pub lock: PathBuf,
     /// The commit a merge kumo started is merging, while that merge is in progress.
     pub merge_marker: PathBuf,
+    /// The folders that hold the home files each sync replaced.
+    pub backups: PathBuf,
 }
 
 impl Paths {
@@ -65,6 +67,7 @@ impl Paths {
             state: machine_dir.join("state.json"),
             lock: machine_dir.join("lock"),
             merge_marker: machine_dir.join("merge"),
+            backups: machine_dir.join("backups"),
             data_repo: data_repo.to_path_buf(),
             machine_dir,
         }
@@ -98,6 +101,7 @@ mod tests {
         assert_eq!(paths.state, Path::new("/h/.kumo/.git/kumo/state.json"));
         assert_eq!(paths.lock, Path::new("/h/.kumo/.git/kumo/lock"));
         assert_eq!(paths.merge_marker, Path::new("/h/.kumo/.git/kumo/merge"));
+        assert_eq!(paths.backups, Path::new("/h/.kumo/.git/kumo/backups"));
         assert_eq!(Paths::of_repo(Path::new("/h/.kumo")), paths);
         assert_eq!(
             Paths::of_repo(Path::new("/t/r")).lock,

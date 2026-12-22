@@ -20,7 +20,10 @@ use kumo::git::{CommitId, Divergence, Git, Running};
 use kumo::ops::files::{Changes, NewFile, apply};
 use kumo::ops::init::{first_run, name_machine};
 use kumo::state::State;
-use kumo::sync::{Choice, Conflict, Ctx, Prompts, Session, SyncOutcome, SyncPlan, run_sync};
+use kumo::sync::{
+    BackupReport, Choice, Conflict, Ctx, Prompts, Session, SyncFailure, SyncOutcome, SyncPlan,
+    run_sync,
+};
 use tempfile::TempDir;
 
 /// Scrypt parameters far below the production minimum.
@@ -566,6 +569,29 @@ pub fn push_change(url: &str, change: impl FnOnce(&Path)) {
 /// The passphrase the tests use for new data keys.
 pub const PASSPHRASE: &str = "correct horse";
 
+/// The fixed clock of every [`Machine`], in seconds since the Unix epoch.
+pub const START: u64 = 1_700_000_000;
+
+/// The backup folder of a sync at [`START`].
+pub const FOLDER: &str = "20231114T221320Z";
+
+/// Sets the permission bits of `path` to `mode`; the returned guard gives it 0700 back when
+/// dropped, even during a panic, so that it can be deleted.
+pub fn with_mode(path: &Path, mode: u32) -> RestoreMode<'_> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    RestoreMode(path)
+}
+
+/// See [`with_mode`].
+#[must_use = "dropping it gives the mode back at once"]
+pub struct RestoreMode<'a>(&'a Path);
+
+impl Drop for RestoreMode<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
 /// `~/<rel>`.
 pub fn home_path(rel: &str) -> HomePath {
     format!("~/{rel}").parse().unwrap()
@@ -580,12 +606,20 @@ pub fn pass() -> Answer {
 }
 
 /// [`run_sync`] with a new session and scripted answers.
-pub fn try_sync(ctx: &Ctx, answers: impl IntoIterator<Item = Answer>) -> kumo::Result<SyncOutcome> {
+pub fn try_sync_failing(
+    ctx: &Ctx,
+    answers: impl IntoIterator<Item = Answer>,
+) -> Result<SyncOutcome, Box<SyncFailure>> {
     run_sync(
         ctx,
         &mut Session::default(),
         &mut ScriptedPrompts::new(answers),
     )
+}
+
+/// [`try_sync_failing`] without the backups of a failed sync.
+pub fn try_sync(ctx: &Ctx, answers: impl IntoIterator<Item = Answer>) -> kumo::Result<SyncOutcome> {
+    try_sync_failing(ctx, answers).map_err(|failure| failure.error)
 }
 
 /// Encrypts the whole home file `path` into the data repository and commits it locally, as
@@ -640,8 +674,16 @@ pub fn track(
 
 /// [`try_sync`] that must end with [`SyncOutcome::Synced`]; returns the plan.
 pub fn sync_plan(ctx: &Ctx, answers: impl IntoIterator<Item = Answer>) -> SyncPlan {
+    synced(ctx, answers).0
+}
+
+/// [`try_sync`] that must end with [`SyncOutcome::Synced`]; returns the plan and the backups.
+pub fn synced(
+    ctx: &Ctx,
+    answers: impl IntoIterator<Item = Answer>,
+) -> (SyncPlan, Option<BackupReport>) {
     match try_sync(ctx, answers).unwrap() {
-        SyncOutcome::Synced(plan) => plan,
+        SyncOutcome::Synced { plan, backups } => (*plan, backups),
         other => panic!("expected a sync, got {other:?}"),
     }
 }
@@ -903,7 +945,7 @@ impl Machine {
         let home = tempfile::tempdir().unwrap();
         let env = Env {
             home: home.path().to_path_buf(),
-            clock: Clock::Fixed(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+            clock: Clock::Fixed(SystemTime::UNIX_EPOCH + Duration::from_secs(START)),
             git_env: git_env(home.path(), email.map(|email| (name, email))),
             current_exe: None,
         };
@@ -1063,6 +1105,45 @@ impl Machine {
             .permissions()
             .mode()
             & 0o777
+    }
+
+    /// Checks that there is no backup folder.
+    pub fn assert_no_backups(&self) {
+        assert_eq!(self.backup_folders(), Vec::<String>::new());
+    }
+
+    /// The names in the backups folder, sorted; empty when there is no backups folder.
+    pub fn backup_folders(&self) -> Vec<String> {
+        let dir = self.env.paths().backups;
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The copy of `~/<rel>` in the backup folder, which must be the only one.
+    pub fn only_backup(&self, rel: &str) -> Vec<u8> {
+        let folders = self.backup_folders();
+        assert_eq!(folders.len(), 1, "backup folders: {folders:?}");
+        self.read_backup(&folders[0], rel)
+    }
+
+    /// The copy of `~/<rel>` in the backup folder `folder`, which must be a private file.
+    pub fn read_backup(&self, folder: &str, rel: &str) -> Vec<u8> {
+        let path = self.env.paths().backups.join(folder).join(rel);
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(meta.is_file(), "{}", path.display());
+        assert_eq!(
+            meta.permissions().mode() & 0o777,
+            0o600,
+            "{}",
+            path.display()
+        );
+        std::fs::read(path).unwrap()
     }
 
     pub fn state(&self) -> State {

@@ -236,41 +236,27 @@ pub(crate) fn path(p: &str) -> HomePath {
     p.parse().unwrap()
 }
 
-/// `rel`, a conflict of `kind`, resolved with `choice`, removed or copied to `backup`.
-fn resolved(
-    rel: &str,
-    kind: ConflictKind,
-    choice: Choice,
-    removed: bool,
-    backup: Option<&str>,
-) -> Resolved {
+/// `rel`, a conflict of `kind`, resolved with `choice`, removed or not.
+fn resolved(rel: &str, kind: ConflictKind, choice: Choice, removed: bool) -> Resolved {
     Resolved {
         path: path(rel),
         kind,
         choice,
         removed,
-        backup: backup.map(path),
     }
 }
 
 /// Resolves `~/.a`, a repository conflict, with this Mac's version; `~/.b`, a home conflict, with
-/// the synced version after copying this Mac's file; and `~/.d`, a repository conflict, with the
-/// remote's, which removed it.
+/// the synced version; and `~/.d`, a repository conflict, with the remote's, which removed it.
 pub(crate) fn resolving_plan() -> SyncPlan {
     SyncPlan {
         send: vec![path("~/.a")],
         receive: vec![path("~/.b"), path("~/.c")],
         forget: vec![path("~/.d"), path("~/.e")],
         resolved: vec![
-            resolved("~/.a", ConflictKind::Repository, Choice::Mine, false, None),
-            resolved(
-                "~/.b",
-                ConflictKind::Home,
-                Choice::Theirs,
-                false,
-                Some("~/.b.kumo-mine"),
-            ),
-            resolved("~/.d", ConflictKind::Repository, Choice::Theirs, true, None),
+            resolved("~/.a", ConflictKind::Repository, Choice::Mine, false),
+            resolved("~/.b", ConflictKind::Home, Choice::Theirs, false),
+            resolved("~/.d", ConflictKind::Repository, Choice::Theirs, true),
         ],
         ..Default::default()
     }

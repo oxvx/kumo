@@ -1,5 +1,3 @@
-use std::os::unix::fs::PermissionsExt;
-
 use kumo::Error;
 use kumo::crypto::{ContentHash, SecretString, StoreKeys};
 use kumo::data::codec;
@@ -11,7 +9,7 @@ use kumo::sync::{Ctx, Session, SyncOutcome};
 
 use crate::support::{
     Answer, Machine, PASSPHRASE, ScriptedPrompts, add, home_path, new_pass, pass, snapshot,
-    started, sync_confirming, try_sync,
+    started, sync_confirming, try_sync, with_mode,
 };
 
 /// Prompts that answer only the question for a new passphrase.
@@ -359,15 +357,6 @@ fn a_missing_identity_writes_nothing() {
     b.assert_clean();
 }
 
-/// Gives a directory mode 0700 back when dropped, even during a panic, so that it can be deleted.
-struct RestoreMode<'a>(&'a std::path::Path);
-
-impl Drop for RestoreMode<'_> {
-    fn drop(&mut self) {
-        let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
-    }
-}
-
 #[test]
 fn a_failed_state_save_keeps_the_commit_but_not_the_new_key() {
     let (_remote, a, ctx) = started();
@@ -375,8 +364,7 @@ fn a_failed_state_save_keeps_the_commit_but_not_the_new_key() {
     let state_before = std::fs::read(&ctx.paths().state).unwrap();
     a.write_home(".zshrc", b"z\n", 0o600);
     let machine_dir = &ctx.paths().machine_dir;
-    std::fs::set_permissions(machine_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let restore = RestoreMode(machine_dir);
+    let restore = with_mode(machine_dir, 0o500);
     let mut session = Session::default();
     let result = add(
         &ctx,

@@ -7,15 +7,19 @@ pub mod home;
 pub mod lock;
 
 use std::fmt;
-use std::fs::{DirBuilder, File};
-use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::fs::{DirBuilder, File, OpenOptions};
+use std::io::{ErrorKind, Write as _};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
+
+/// `O_NOFOLLOW_ANY` from macOS `<fcntl.h>`: the open fails when any component of the path is a
+/// symlink.
+pub(crate) const O_NOFOLLOW_ANY: i32 = 0x2000_0000;
 
 /// Unix permission bits, at most `0777`. Written as 4 octal digits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -89,11 +93,63 @@ pub fn create_private_dir_all(dir: &Path) -> Result<()> {
 
 /// Creates the single directory `dir` with mode 0700. An existing directory is left as it is.
 fn create_private_dir(dir: &Path) -> Result<()> {
+    if create_new_private_dir(dir)? || dir.is_dir() {
+        Ok(())
+    } else {
+        Err(Error::io("create directory", dir)(
+            ErrorKind::AlreadyExists.into(),
+        ))
+    }
+}
+
+/// Creates the single directory `dir` with mode 0700; false when something is already there.
+pub(crate) fn create_new_private_dir(dir: &Path) -> Result<bool> {
     match DirBuilder::new().mode(0o700).create(dir) {
-        Ok(()) => sync_dir(parent(dir)),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+        Ok(()) => sync_dir(parent(dir)).map(|()| true),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
         Err(e) => Err(Error::io("create directory", dir)(e)),
     }
+}
+
+/// Creates each missing directory of `below`, a relative path of normal components, under `root`
+/// with mode 0700, and returns the last one. Each one already there must be a directory and not a
+/// symlink. `root` itself is not checked.
+pub(crate) fn create_private_dirs_no_follow(root: &Path, below: &Path) -> Result<PathBuf> {
+    let mut dir = root.to_path_buf();
+    for component in below.components() {
+        let Component::Normal(name) = component else {
+            return Err(Error::io("create directory", below)(
+                ErrorKind::InvalidInput.into(),
+            ));
+        };
+        dir.push(name);
+        if !create_new_private_dir(&dir)? {
+            let meta = std::fs::symlink_metadata(&dir).map_err(Error::io("inspect", &dir))?;
+            if !meta.is_dir() {
+                return Err(Error::io("create directory", &dir)(
+                    ErrorKind::NotADirectory.into(),
+                ));
+            }
+        }
+    }
+    Ok(dir)
+}
+
+/// Creates the file `path` with `bytes` and mode 0600. Nothing may be at `path`, and no component
+/// of it may be a symlink. A file that cannot be written completely is removed.
+pub(crate) fn create_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW_ANY)
+        .open(path)
+        .map_err(Error::io("create", path))?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        let _ = std::fs::remove_file(path);
+        return Err(Error::io("write", path)(e));
+    }
+    sync_dir(parent(path))
 }
 
 /// Whether anything, even a broken symlink, exists at `path`.
@@ -237,6 +293,63 @@ mod tests {
         assert_eq!(file_mode(&existing.join("b/c")), 0o700);
 
         create_private_dir_all(&existing.join("b/c")).unwrap();
+    }
+
+    #[test]
+    fn private_dirs_below_a_root_are_created_without_following_links() {
+        let root = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        let made = create_private_dirs_no_follow(&root, Path::new("a/b")).unwrap();
+        assert_eq!(made, root.join("a/b"));
+        assert_eq!(file_mode(&root.join("a")), 0o700);
+        assert_eq!(file_mode(&made), 0o700);
+        assert_eq!(
+            create_private_dirs_no_follow(&root, Path::new("a/b")).unwrap(),
+            made
+        );
+        assert!(!create_new_private_dir(&made).unwrap());
+
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        std::fs::write(root.join("file"), b"").unwrap();
+        for below in ["link", "link/c", "file", "file/c", "../x"] {
+            assert!(
+                matches!(
+                    create_private_dirs_no_follow(&root, Path::new(below)),
+                    Err(Error::Io { .. })
+                ),
+                "{below}"
+            );
+        }
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_private_file_is_new_and_never_follows_a_link() {
+        let root = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        let file = root.join("f");
+        create_private_file(&file, b"x\n").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"x\n");
+        assert_eq!(file_mode(&file), 0o600);
+        assert!(matches!(
+            create_private_file(&file, b"again"),
+            Err(Error::Io {
+                action: "create",
+                ..
+            })
+        ));
+        assert_eq!(std::fs::read(&file).unwrap(), b"x\n");
+
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("dir")).unwrap();
+        std::os::unix::fs::symlink(outside.join("g"), root.join("g")).unwrap();
+        for path in [root.join("dir/g"), root.join("g")] {
+            assert!(create_private_file(&path, b"y").is_err(), "{path:?}");
+        }
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 
     #[test]

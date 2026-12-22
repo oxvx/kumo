@@ -530,6 +530,10 @@ impl App {
                 self.note_report(Report::from_error(&e));
                 Screen::Menu(MenuItem::Sync)
             }
+            (Task::Sync, Outcome::SyncFailed(failure)) => {
+                self.note_report(Report::from_sync_failure(&failure));
+                Screen::Menu(MenuItem::Sync)
+            }
             (Task::Rename(name), Outcome::Saved) => {
                 if let Some(status) = &mut self.status {
                     status.machine_name = name;

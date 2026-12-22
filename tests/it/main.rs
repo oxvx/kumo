@@ -2,6 +2,7 @@
 #![allow(unreachable_pub)]
 
 mod add;
+mod backup;
 mod cli;
 mod codec;
 mod commit;

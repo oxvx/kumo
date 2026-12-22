@@ -223,15 +223,6 @@ pub enum Error {
     #[error("'{}' changed during the sync; sync again", shown(path))]
     HomeFileChanged { path: String },
 
-    #[error("'{}' already exists; move it away, then sync again", shown(path))]
-    BackupExists { path: String },
-
-    #[error(
-        "'{}' is tracked, so this Mac's file cannot be copied there; keep this Mac's version instead",
-        shown(path)
-    )]
-    BackupTracked { path: String },
-
     #[error("the remote has new changes; sync again")]
     PushRejected,
 

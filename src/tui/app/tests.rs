@@ -228,6 +228,31 @@ fn a_refused_push_gets_a_hint_for_the_first_run_or_a_sync() {
     );
 }
 
+#[test]
+fn a_sync_that_fails_after_backing_up_names_the_backups() {
+    let mut app = opened();
+    app.update(ch('s'));
+    app.take_notes();
+    let failure = crate::sync::SyncFailure {
+        error: Error::PushRejected,
+        backups: Some(crate::sync::BackupReport {
+            folder: "20231114T221320Z".to_owned(),
+            count: 2,
+        }),
+    };
+    app.update(done(Outcome::SyncFailed(Box::new(failure))));
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Failed("the remote has new changes; sync again".to_owned()),
+            Note::Detail(
+                "Backed up 2 files to ~/.kumo/.git/kumo/backups/20231114T221320Z".to_owned()
+            ),
+        ]
+    );
+}
+
 /// The first-run form on the screen of `app`.
 fn first_run_form(app: &App) -> &FirstRunForm {
     match app.screen() {
@@ -2041,11 +2066,7 @@ fn a_plan_notes_its_resolved_entries_apart() {
             Note::Detail("receive ~/.c".to_owned()),
             Note::Detail("forget  ~/.e".to_owned()),
             Note::Detail("keep    ~/.a from this Mac".to_owned()),
-            Note::Detail(
-                "keep    ~/.b from the synced version; this Mac's file is copied to \
-                 ~/.b.kumo-mine"
-                    .to_owned()
-            ),
+            Note::Detail("keep    ~/.b from the synced version".to_owned()),
             Note::Detail("forget  ~/.d, as on the remote".to_owned()),
             Note::Hint("Forgotten entries are no longer synced; their files stay."),
         ]

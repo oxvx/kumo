@@ -10,7 +10,10 @@ use crate::fs::home::HomePath;
 use crate::ops::convert::{Converted, Inspection};
 use crate::ops::files::{Applied, FileState, Scan, Variable, Variables};
 use crate::sync::safety::SecretWarning;
-use crate::sync::{Conflict, ConflictKind, Exposed, Resolved, SyncOutcome, SyncPlan, Weakened};
+use crate::sync::{
+    BackupReport, Conflict, ConflictKind, Exposed, Resolved, SyncFailure, SyncOutcome, SyncPlan,
+    Weakened,
+};
 use crate::tui::wording::{
     FORGET_EDITED_NOTE, choice_label, count, refusal_sentence, values_encrypted,
 };
@@ -18,6 +21,9 @@ use crate::{Error, Source};
 
 /// The cells the kind of each line of a plan takes, so the paths after it line up.
 const PLAN_LABEL_CELLS: usize = 8;
+
+/// [`Paths::backups`](crate::env::Paths::backups) as the user finds it from the home directory.
+const BACKUPS_DIR: &str = "~/.kumo/.git/kumo/backups";
 
 /// The cells the kind of each line of the marked files takes, so the paths after it line up.
 const CHANGE_LABEL_CELLS: usize = 14;
@@ -147,19 +153,28 @@ impl Report {
         report
     }
 
+    /// [`Report::from_error`] for a failed sync, with the folder of the home files it replaced.
+    pub(crate) fn from_sync_failure(failure: &SyncFailure) -> Self {
+        let mut report = Self::from_error(&failure.error);
+        report
+            .details
+            .extend(failure.backups.as_ref().map(backed_up));
+        report
+    }
+
     pub(crate) fn from_sync(outcome: &SyncOutcome) -> Self {
         match outcome {
             SyncOutcome::UpToDate => Self::done("Already up to date."),
             SyncOutcome::Cancelled => Self::done(CANCELLED),
-            SyncOutcome::Synced(plan) => {
+            SyncOutcome::Synced { plan, backups } => {
                 let mut report = Self::done("Synced.");
-                let labels = ["Sent", "Received", "Forgot"];
-                for (label, paths) in labels.into_iter().zip(unresolved(plan)) {
-                    report
-                        .details
-                        .extend(paths.iter().map(|path| format!("{label} {path}")));
-                }
-                report.details.extend(plan.resolved.iter().map(kept));
+                let [sent, received, forgot] = unresolved(plan);
+                let details = &mut report.details;
+                details.extend(sent.iter().map(|path| format!("Sent {path}")));
+                details.extend(received.iter().map(|path| format!("Received {path}")));
+                details.extend(forgot.iter().map(|path| format!("Forgot {path}")));
+                details.extend(plan.resolved.iter().map(report_resolution));
+                details.extend(backups.as_ref().map(backed_up));
                 report.warnings = plan_warnings(plan, "now");
                 report
             }
@@ -276,7 +291,7 @@ pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
             }
         }
         for resolved in &plan.resolved {
-            notes.push(Note::Detail(planned(resolved)));
+            notes.push(Note::Detail(plan_resolution(resolved)));
         }
     }
     let warnings = plan_warnings(plan, "after Sync");
@@ -641,40 +656,38 @@ fn unresolved(plan: &SyncPlan) -> [Vec<&HomePath>; 3] {
 }
 
 /// The confirmation's line for `resolved`, padded like the other lines of the plan.
-fn planned(resolved: &Resolved) -> String {
+fn plan_resolution(resolved: &Resolved) -> String {
     let Resolved {
         path, kind, choice, ..
     } = resolved;
     let side = choice_label(*kind, *choice);
-    match resolved {
-        Resolved { removed: true, .. } => {
-            format!("{:<PLAN_LABEL_CELLS$}{path}, as on {side}", "forget")
-        }
-        Resolved {
-            backup: Some(backup),
-            ..
-        } => format!(
-            "{:<PLAN_LABEL_CELLS$}{path} from {side}; this Mac's file is copied to {backup}",
-            "keep"
-        ),
-        _ => format!("{:<PLAN_LABEL_CELLS$}{path} from {side}", "keep"),
+    if resolved.removed {
+        format!("{:<PLAN_LABEL_CELLS$}{path}, as on {side}", "forget")
+    } else {
+        format!("{:<PLAN_LABEL_CELLS$}{path} from {side}", "keep")
     }
 }
 
 /// The report's line for `resolved`.
-fn kept(resolved: &Resolved) -> String {
+fn report_resolution(resolved: &Resolved) -> String {
     let Resolved {
         path, kind, choice, ..
     } = resolved;
     let side = choice_label(*kind, *choice);
-    match resolved {
-        Resolved { removed: true, .. } => format!("Forgot {path}, as on {side}"),
-        Resolved {
-            backup: Some(backup),
-            ..
-        } => format!("Kept {path} from {side}; this Mac's file was copied to {backup}"),
-        _ => format!("Kept {path} from {side}"),
+    if resolved.removed {
+        format!("Forgot {path}, as on {side}")
+    } else {
+        format!("Kept {path} from {side}")
     }
+}
+
+/// The line naming the folder `backups` describes and how many home files a sync copied there.
+fn backed_up(backups: &BackupReport) -> String {
+    format!(
+        "Backed up {} to {BACKUPS_DIR}/{}",
+        count(backups.count, "file"),
+        printable(&backups.folder)
+    )
 }
 
 fn hint(error: &Error) -> Option<&'static str> {
@@ -891,9 +904,66 @@ mod tests {
             receive: vec!["~/.b".parse().unwrap()],
             ..Default::default()
         };
-        let report = Report::from_sync(&SyncOutcome::Synced(plan));
+        let report = Report::from_sync(&synced(plan));
         assert_eq!(report.details, ["Sent ~/.a", "Received ~/.b"]);
         assert!(!report.failed);
+    }
+
+    /// A sync that went ahead with `plan` and replaced no home file.
+    fn synced(plan: SyncPlan) -> SyncOutcome {
+        SyncOutcome::Synced {
+            plan: Box::new(plan),
+            backups: None,
+        }
+    }
+
+    fn backups(count: usize) -> BackupReport {
+        BackupReport {
+            folder: "20231114T221320Z-2".to_owned(),
+            count,
+        }
+    }
+
+    #[test]
+    fn a_sync_names_its_backups_after_what_it_did() {
+        let plan = SyncPlan {
+            receive: vec![path("~/.b")],
+            ..Default::default()
+        };
+        for (count, files) in [(1, "1 file"), (2, "2 files")] {
+            let outcome = SyncOutcome::Synced {
+                plan: Box::new(plan.clone()),
+                backups: Some(backups(count)),
+            };
+            assert_eq!(
+                Report::from_sync(&outcome).details,
+                [
+                    "Received ~/.b".to_owned(),
+                    format!("Backed up {files} to ~/.kumo/.git/kumo/backups/20231114T221320Z-2"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_sync_names_the_backups_it_made_and_keeps_its_hint() {
+        let failure = SyncFailure {
+            error: Error::PushRejected,
+            backups: Some(backups(1)),
+        };
+        let report = Report::from_sync_failure(&failure);
+        assert!(report.failed);
+        assert_eq!(report.message, "the remote has new changes; sync again");
+        assert_eq!(
+            report.details,
+            ["Backed up 1 file to ~/.kumo/.git/kumo/backups/20231114T221320Z-2"]
+        );
+        assert_eq!(report.hint, Report::from_error(&Error::PushRejected).hint);
+        let without = Box::<SyncFailure>::from(Error::PushRejected);
+        assert_eq!(
+            Report::from_sync_failure(&without),
+            Report::from_error(&Error::PushRejected)
+        );
     }
 
     #[test]
@@ -914,7 +984,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let notes = Report::from_sync(&SyncOutcome::Synced(plan)).into_notes();
+        let notes = Report::from_sync(&synced(plan)).into_notes();
         assert_eq!(
             notes,
             [
@@ -948,14 +1018,14 @@ mod tests {
 
     #[test]
     fn a_sync_lists_the_versions_it_kept() {
-        let report = Report::from_sync(&SyncOutcome::Synced(resolving_plan()));
+        let report = Report::from_sync(&synced(resolving_plan()));
         assert_eq!(
             report.details,
             [
                 "Received ~/.c",
                 "Forgot ~/.e",
                 "Kept ~/.a from this Mac",
-                "Kept ~/.b from the synced version; this Mac's file was copied to ~/.b.kumo-mine",
+                "Kept ~/.b from the synced version",
                 "Forgot ~/.d, as on the remote",
             ]
         );

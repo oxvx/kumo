@@ -10,13 +10,11 @@ use crate::crypto::sealed::SealedKey;
 use crate::crypto::{ContentHash, StoreKeys};
 use crate::data::codec;
 use crate::data::entry::{Entry, EntryId};
-use crate::fs::home::{
-    HomeFile, HomePath, backup_path, check_backup_target, check_write_target,
-    read_home_file_if_present,
-};
+use crate::fs::home::{HomeFile, HomePath, check_write_target, read_home_file_if_present};
 use crate::git::{CommitId, Divergence, Git, MergeOutcome};
 use crate::state::State;
 use crate::sync::apply::{self, HashRecord, HomeActions, HomeWrite};
+use crate::sync::backup::Backups;
 use crate::sync::commit::{
     RepoWrite, StartingHead, commit_message, encode_store, merge_subject, update_subject,
 };
@@ -24,35 +22,41 @@ use crate::sync::detect::{self, Decision};
 use crate::sync::layout::{self, EntryTree};
 use crate::sync::merge::MergeSession;
 use crate::sync::{
-    Choice, Conflict, ConflictKind, Ctx, NO_SEALED_KEY, Prompts, Resolved, Session, SyncOutcome,
-    SyncPlan, Version,
+    Choice, Conflict, ConflictKind, Ctx, NO_SEALED_KEY, Prompts, Resolved, Session, SyncFailure,
+    SyncOutcome, SyncPlan, Version,
 };
 use crate::{Error, Result, Source};
 
 /// Syncs the data repository with `origin`, and the home files with the data repository.
 ///
-/// Every entry is judged, and the version to keep of every conflicting entry is asked for, before
-/// anything changes; cancelling any question changes nothing. A backup of a home file whose path
-/// is the path of a synced entry is refused before anything changes. Nothing is asked when already
-/// up to date. Confirmation is asked when there is anything to send, receive, forget or resolve,
-/// when the merge weakens the encryption of an entry, when it pushes or pulls a commit, or when
-/// the remote branch has no commits. The plan to confirm also names the home files to send that
-/// leave secrets readable on the remote that `HEAD` did not ([`exposure::exposed`]); a store at
-/// `HEAD` read for that comparison that does not decode stops the sync. When every home file is
-/// applied without error, [`State::base_commit`] moves to `HEAD`. A home file to send that its
+/// Once [`StartingHead::read`] has succeeded, the backup folders under
+/// [`Paths::backups`](crate::env::Paths::backups) more than 30 days old are deleted, even when the
+/// sync then changes nothing else. Every entry is judged, and the version to keep of every
+/// conflicting entry is asked for, before anything else changes; cancelling any question changes
+/// nothing else. Nothing is asked when already up to date. Confirmation is asked when there is
+/// anything to send, receive, forget or resolve, when the merge weakens the encryption of an
+/// entry, when it pushes or pulls a commit, or when the remote branch has no commits. The plan to
+/// confirm also names the home files to send that leave secrets readable on the remote that
+/// `HEAD` did not ([`exposure::exposed`]); a store at `HEAD` read for that comparison that does
+/// not decode stops the sync. Each home file a write replaces is first copied to this sync's
+/// backup folder; a failed copy fails the write. When every home file is applied without error,
+/// [`State::base_commit`] moves to `HEAD`. An error after the first copy comes with the backups
+/// made ([`SyncFailure::backups`]). A home file to send that its
 /// entry's encryption cannot encode is refused as soon as the send is decided, before any later
 /// question. The home files to send are encoded before the confirmation, and refused there
 /// when an entry file or a store would be too large, or the commit of the sends or the merge would
 /// pass the limits on entries and stores. Until the last question is answered, only undoing a
-/// merge an earlier run left unfinished and fetching change the data repository; then
-/// [`StartingHead::clean`] refuses a git operation started meanwhile and, with
+/// merge an earlier run left unfinished, deleting old backup folders and fetching change the data
+/// repository; then [`StartingHead::clean`] refuses a git operation started meanwhile and, with
 /// [`Error::HeadMoved`], a `HEAD` moved meanwhile, before anything else changes.
 pub fn run_sync(
     ctx: &Ctx,
     session: &mut Session,
     prompts: &mut dyn Prompts,
-) -> Result<SyncOutcome> {
+) -> std::result::Result<SyncOutcome, Box<SyncFailure>> {
+    let mut backups = Backups::new(&ctx.paths().backups, ctx.env().now());
     let start = StartingHead::read(ctx)?;
+    backups.prune();
     let git = ctx.git();
     git.fetch()?;
     let sides = Sides::read(git, start.commit().ok_or(Error::NotADataRepo)?)?;
@@ -136,15 +140,21 @@ pub fn run_sync(
     if !merge_upstream(ctx, git, &sides, &actions.choices)? {
         return Ok(SyncOutcome::NonEntryConflict);
     }
-    apply::apply_actions(ctx, &mut state, &actions.home)?;
-    let synced_head = git.head()?;
-    state.base_commit.clone_from(&synced_head);
-    state.save(&ctx.paths().state)?;
-    if sides.upstream != synced_head {
-        git.push()?;
-    }
-    save_last_sync(ctx, &mut state)?;
-    Ok(SyncOutcome::Synced(actions.plan))
+    apply::apply_actions(ctx, &mut state, &actions.home, &mut backups)
+        .and_then(|()| {
+            let synced_head = git.head()?;
+            state.base_commit.clone_from(&synced_head);
+            state.save(&ctx.paths().state)?;
+            if sides.upstream != synced_head {
+                git.push()?;
+            }
+            save_last_sync(ctx, &mut state)
+        })
+        .map_err(|e| backups.failure(e))?;
+    Ok(SyncOutcome::Synced {
+        plan: Box::new(actions.plan),
+        backups: backups.report(),
+    })
 }
 
 /// Asks which version to keep of every conflict, in the order of their paths, and records each
@@ -177,32 +187,20 @@ fn ask_conflicts<'a>(
     Ok(true)
 }
 
-/// Refuses duplicate synced entries, backups at synced paths, and write or backup targets that
-/// may not be written. `kept` are the entries the merge keeps, as [`kept_entries`] gives them.
+/// Refuses duplicate synced entries and write targets that may not be written. `kept` are the
+/// entries the merge keeps, as [`kept_entries`] gives them.
 fn check_targets(
     actions: &Actions<'_>,
     kept: &BTreeMap<EntryId, &Part>,
     home: &Path,
     data_repo: &Path,
 ) -> Result<()> {
-    let synced: Vec<_> = kept
-        .iter()
-        .map(|(id, part)| (&part.entries[id], part.home_file(*id)))
-        .collect();
-    detect::check_duplicates(synced.iter().copied())?;
-    detect::check_backup_paths(
-        synced.iter().map(|(entry, _)| &entry.path),
-        actions
-            .home
-            .write
-            .iter()
-            .filter_map(|write| write.backup.as_ref()),
+    detect::check_duplicates(
+        kept.iter()
+            .map(|(id, part)| (&part.entries[id], part.home_file(*id))),
     )?;
     for write in &actions.home.write {
         check_write_target(&write.path, home, data_repo)?;
-        if let Some(backup) = &write.backup {
-            check_backup_target(backup, home, data_repo)?;
-        }
     }
     Ok(())
 }
@@ -461,7 +459,7 @@ impl<'a> Actions<'a> {
             let upstream_changed = sides.upstream_tree.get(id) != sides.merge_base_tree.get(id);
             match detect::judge(local_hash, recorded_hash, predicted_hash, upstream_changed) {
                 Decision::RecordHash => actions.record(*id, entry, predicted_hash),
-                Decision::WriteHome => actions.write(*id, entry, content, local_hash, None),
+                Decision::WriteHome => actions.write(*id, entry, content, local),
                 Decision::Send => {
                     let file = local.expect("a missing home file is written, not sent");
                     actions.send(*id, entry, &file.bytes, false)?;
@@ -480,8 +478,7 @@ impl<'a> Actions<'a> {
 
     /// Keeps `choice` of an entry both sides committed differently: forgets it when that side
     /// removed it, else makes the home file that side's content, or sends the home file when
-    /// keeping this machine's version. The home file is backed up when the remote's content
-    /// replaces something not committed on this machine.
+    /// keeping this machine's version.
     fn keep_repository(
         &mut self,
         id: EntryId,
@@ -499,33 +496,23 @@ impl<'a> Actions<'a> {
                 self.plan.forget.push(recorded.path.clone());
                 path = &recorded.path;
             }
-            self.push_resolved(path, ConflictKind::Repository, choice, true, None);
+            self.push_resolved(path, ConflictKind::Repository, choice, true);
             return Ok(());
         };
         let content = kept.content(id);
-        let mut backup = None;
         match kept.home_file(id) {
-            None => self.write(id, entry, content, None, None),
             Some(file) if file.bytes == content => {
                 self.record(id, entry, ContentHash::of(content));
             }
             Some(file) if choice == Choice::Mine => self.send(id, entry, &file.bytes, false)?,
-            Some(file) => {
-                let committed_at_head =
-                    at_head.entries.contains_key(&id) && at_head.content(id) == file.bytes;
-                backup = (!committed_at_head)
-                    .then(|| backup_path(&entry.path))
-                    .transpose()?;
-                let local_hash = Some(ContentHash::of(&file.bytes));
-                self.write(id, entry, content, local_hash, backup.clone());
-            }
+            local => self.write(id, entry, content, local),
         }
-        self.push_resolved(&entry.path, ConflictKind::Repository, choice, false, backup);
+        self.push_resolved(&entry.path, ConflictKind::Repository, choice, false);
         Ok(())
     }
 
     /// Keeps `choice` of a predicted entry whose home file conflicts: sends the home file, or
-    /// writes the predicted content after backing the home file up.
+    /// writes the predicted content over it.
     fn keep_home(
         &mut self,
         id: EntryId,
@@ -537,7 +524,6 @@ impl<'a> Actions<'a> {
         let file = predicted
             .home_file(id)
             .expect("a home conflict has a home file");
-        let mut backup = None;
         match choice {
             Choice::Mine => {
                 self.choices.insert(id, choice);
@@ -545,13 +531,9 @@ impl<'a> Actions<'a> {
                 let with_entry_file = blob(&sides.head_tree) != blob(&sides.predicted_tree);
                 self.send(id, entry, &file.bytes, with_entry_file)?;
             }
-            Choice::Theirs => {
-                let local_hash = Some(ContentHash::of(&file.bytes));
-                backup = Some(backup_path(&entry.path)?);
-                self.write(id, entry, predicted.content(id), local_hash, backup.clone());
-            }
+            Choice::Theirs => self.write(id, entry, predicted.content(id), Some(file)),
         }
-        self.push_resolved(&entry.path, ConflictKind::Home, choice, false, backup);
+        self.push_resolved(&entry.path, ConflictKind::Home, choice, false);
         Ok(())
     }
 
@@ -561,14 +543,12 @@ impl<'a> Actions<'a> {
         kind: ConflictKind,
         choice: Choice,
         removed: bool,
-        backup: Option<HomePath>,
     ) {
         self.plan.resolved.push(Resolved {
             path: path.clone(),
             kind,
             choice,
             removed,
-            backup,
         });
     }
 
@@ -580,22 +560,16 @@ impl<'a> Actions<'a> {
         });
     }
 
-    fn write(
-        &mut self,
-        id: EntryId,
-        entry: &Entry,
-        bytes: &[u8],
-        judged_hash: Option<ContentHash>,
-        backup: Option<HomePath>,
-    ) {
+    /// Writes `bytes` over `local`, the home file of `entry` when it was judged; `None` when it
+    /// did not exist.
+    fn write(&mut self, id: EntryId, entry: &Entry, bytes: &[u8], local: Option<&HomeFile>) {
         self.plan.receive.push(entry.path.clone());
         self.home.write.push(HomeWrite {
             id,
             path: entry.path.clone(),
             permissions: entry.permissions,
             bytes: bytes.to_vec(),
-            judged_hash,
-            backup,
+            judged_hash: local.map(|file| ContentHash::of(&file.bytes)),
         });
     }
 

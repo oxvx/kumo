@@ -6,6 +6,9 @@ use crate::tui::theme::Theme;
 use crate::tui::view::Page;
 use crate::tui::wording::{MINE_LABEL, REMOTE_LABEL, SYNC_QUESTION, SYNCED_LABEL, masked};
 
+/// The description of a conflict question: what choosing the other side does to the home file.
+const REPLACE_BACKS_UP: &str = "r backs up this Mac's file if it replaces it.";
+
 pub(super) fn page(ask: &Ask, theme: &Theme) -> Page {
     let mut page = Page {
         keys: &[("Enter", "continue"), ("Esc", "cancel")],
@@ -33,20 +36,13 @@ pub(super) fn page(ask: &Ask, theme: &Theme) -> Page {
                 Span::styled(path.to_string(), theme.value),
                 Span::styled("?", theme.title),
             ]));
-            match kind {
+            page.description(REPLACE_BACKS_UP);
+            page.keys = match kind {
                 ConflictKind::Repository => {
-                    page.description(
-                        "r copies this Mac's file to <file>.kumo-mine if it has unsynced edits.",
-                    );
-                    page.keys = &[("m", MINE_LABEL), ("r", REMOTE_LABEL), ("Esc", "cancel")];
+                    &[("m", MINE_LABEL), ("r", REMOTE_LABEL), ("Esc", "cancel")]
                 }
-                ConflictKind::Home => {
-                    page.description(
-                        "r saves this Mac's file as <file>.kumo-mine before replacing it.",
-                    );
-                    page.keys = &[("m", MINE_LABEL), ("r", SYNCED_LABEL), ("Esc", "cancel")];
-                }
-            }
+                ConflictKind::Home => &[("m", MINE_LABEL), ("r", SYNCED_LABEL), ("Esc", "cancel")],
+            };
         }
     }
     page
