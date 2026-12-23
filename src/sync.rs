@@ -14,6 +14,7 @@ mod three_way;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::path::Path;
 
 use secrecy::ExposeSecret;
 
@@ -287,13 +288,15 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    /// Locks the data repository in the home directory of `env`, undoes a merge an earlier run
-    /// left unfinished and refuses any other git operation in progress there, reads this machine's
-    /// name and parses the local `kumo.toml`, which must be in a format this build reads, in that
-    /// order. `kdf` is used only to create a new data key, and `running` stops the network git
-    /// commands. [`Error::Locked`] while another run holds the lock.
+    /// Checks that the data repository in the home directory of `env` is one
+    /// ([`ensure_data_repo`]), locks it, undoes a merge an earlier run left unfinished and refuses
+    /// any other git operation in progress there, reads this machine's name and parses the local
+    /// `kumo.toml`, which must be in a format this build reads, in that order. `kdf` is used only
+    /// to create a new data key, and `running` stops the network git commands. [`Error::Locked`]
+    /// while another run holds the lock.
     pub fn open(env: &Env, kdf: KdfParams, running: &Running) -> Result<Self> {
         let paths = env.paths();
+        ensure_data_repo(&paths.data_repo)?;
         let lock = Lock::acquire(&paths.lock)?;
         let git = Git::new(&paths.data_repo, &env.git_env);
         let merge_undone = merge::recover(&git, &paths.merge_marker)?;
@@ -389,6 +392,15 @@ impl Session {
     /// data key `sealed_key` seals.
     pub(crate) fn remember_store_keys(&mut self, sealed_key: SealedKey, keys: StoreKeys) {
         self.keys = Some((sealed_key, keys));
+    }
+}
+
+/// [`Error::LocalNotADataRepo`] unless `data_repo` holds both `.git` and `kumo.toml`. Writes nothing.
+pub(crate) fn ensure_data_repo(data_repo: &Path) -> Result<()> {
+    if data_repo.join(".git").is_dir() && data_repo.join(MANIFEST_FILE).is_file() {
+        Ok(())
+    } else {
+        Err(Error::LocalNotADataRepo)
     }
 }
 

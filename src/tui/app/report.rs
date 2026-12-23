@@ -90,9 +90,21 @@ const MERGE_HINT: &str = "kumo merges only the files it tracks. Merge the remote
 
 const CANNOT_ENCODE_HINT: &str = "Fix the file, or choose another encryption for it in Files.";
 
+/// A hint for a commit from the remote: `Nothing was changed.`, `why`, then how to undo the commit,
+/// which is on the remote and not in `~/.kumo`.
+macro_rules! undo_on_the_remote {
+    ($why:literal) => {
+        concat!(
+            "Nothing was changed. ",
+            $why,
+            " Undo it on the remote: clone the remote elsewhere, git revert the commit and push."
+        )
+    };
+}
+
 /// The hint for a commit from the remote with other files at the top of the data repository.
-const REMOTE_TOP_LEVEL_HINT: &str = "Nothing was changed. The data repository must hold no other \
-                                     files; undo the change on the remote.";
+const REMOTE_TOP_LEVEL_HINT: &str =
+    undo_on_the_remote!("The data repository must hold no other files.");
 
 /// What git writes when the objects a fetch or a clone receives fail `transfer.fsckObjects`.
 const FSCK_ERROR: &str = "fsck error";
@@ -111,16 +123,22 @@ const TRANSFER_FAILURES: [&str; 4] = [
 ];
 
 /// The hint for a commit from the remote with files kumo does not write.
-const REMOTE_LAYOUT_HINT: &str =
-    "Nothing was changed. The remote has files kumo does not write; undo the change on the remote.";
+const REMOTE_LAYOUT_HINT: &str = undo_on_the_remote!("The remote has files kumo does not write.");
 
 /// The hint for a commit from the remote past the limits of the data repository.
-const REMOTE_LIMIT_HINT: &str = "Nothing was changed. The remote holds more than kumo can sync; \
-                                 undo the change on the remote.";
+const REMOTE_LIMIT_HINT: &str = undo_on_the_remote!("The remote holds more than kumo can sync.");
 
 /// The hint for a commit of this Mac that fails the checks of the data repository.
 const LOCAL_LAYOUT_HINT: &str =
-    "Undo the commit that changed it with git in a terminal in ~/.kumo.";
+    "Find the commit with git -C ~/.kumo log, then undo it with git -C ~/.kumo revert <commit>.";
+
+/// The hint for an entry, store or `kumo.toml` that does not read back, whether the commit that
+/// changed it is on this Mac or came from the remote.
+const CORRUPT_HINT: &str = "Find the commit that changed it with git log, in ~/.kumo or in a \
+                            clone of the remote, then git revert it and push.";
+
+const UNSUPPORTED_FORMAT_HINT: &str =
+    "Install the latest kumo the way you installed this one, then start it again.";
 
 /// The hint for a change that would take the data repository past its limits.
 const LIMIT_HINT: &str = "Nothing was changed. Track fewer files, then try again.";
@@ -139,8 +157,7 @@ const MERGE_BASE_HINT: &str = "An earlier commit that this Mac and the remote sh
                                the remote.";
 
 /// The hint for [`Error::RemoteKeyChanged`].
-const REMOTE_KEY_HINT: &str = "Nothing was changed. Check who changed kumo.toml on the remote; \
-                               kumo cannot follow a changed key.";
+const REMOTE_KEY_HINT: &str = undo_on_the_remote!("kumo cannot follow a key changed in kumo.toml.");
 
 /// What a cancelled sync, apply of the files or change of an encryption tells the user.
 pub(crate) const CANCELLED: &str = "Cancelled. Nothing was changed.";
@@ -177,6 +194,9 @@ impl Report {
         while let Some(cause) = source {
             details.push(printable(&cause.to_string()));
             source = cause.source();
+        }
+        if let Error::SealedKeyConflict { add_again } = error {
+            details.extend(add_again.iter().map(|path| format!("Add again: {path}")));
         }
         Self {
             message: error.to_string(),
@@ -802,6 +822,18 @@ fn hint(error: &Error) -> Option<&'static str> {
              or use another remote.",
         ),
         Error::Locked { .. } => Some("Quit the other kumo first."),
+        Error::LocalNotADataRepo => Some("Move ~/.kumo somewhere else, then start kumo again."),
+        Error::SealedKeyConflict { .. } => Some(
+            "Quit kumo, move ~/.kumo away with mv ~/.kumo ~/.kumo-old, set up this Mac again, then \
+             add the files above again.",
+        ),
+        Error::UnsupportedFormat { .. } => Some(UNSUPPORTED_FORMAT_HINT),
+        Error::CorruptStore
+        | Error::CorruptToken { .. }
+        | Error::InvalidEntry(_)
+        | Error::InvalidEntryId(_)
+        | Error::InvalidEntryFileName(_)
+        | Error::InvalidManifest(_) => Some(CORRUPT_HINT),
         Error::OperationInProgress(operation) => Some(abort_hint(operation)),
         Error::RemoteHasDataKey => Some("Choose Sync in the menu, then add the file again."),
         Error::RemoteKeyChanged => Some(REMOTE_KEY_HINT),
@@ -1028,6 +1060,52 @@ mod tests {
             Report::from_error(&git("push", "fsck error in packed object")).hint,
             Some(NETWORK_HINT)
         );
+    }
+
+    #[test]
+    fn data_that_does_not_read_back_gets_how_to_undo_its_commit() {
+        let hint = |error| Report::from_error(&error).hint;
+        for error in [
+            Error::CorruptStore,
+            Error::CorruptToken {
+                identifier: "TOKEN".to_owned(),
+                line: 1,
+            },
+            Error::InvalidEntry("bad"),
+            Error::InvalidEntryId("x".to_owned()),
+            Error::InvalidEntryFileName("x".to_owned()),
+            Error::InvalidManifest("bad"),
+        ] {
+            assert_eq!(hint(error), Some(CORRUPT_HINT));
+        }
+        assert_eq!(
+            hint(Error::UnsupportedFormat { found: 9 }),
+            Some(UNSUPPORTED_FORMAT_HINT)
+        );
+        assert!(
+            hint(Error::LocalNotADataRepo)
+                .unwrap()
+                .contains("Move ~/.kumo")
+        );
+        for remote in [
+            REMOTE_TOP_LEVEL_HINT,
+            REMOTE_LAYOUT_HINT,
+            REMOTE_LIMIT_HINT,
+            REMOTE_KEY_HINT,
+        ] {
+            assert!(
+                remote.ends_with("clone the remote elsewhere, git revert the commit and push.")
+            );
+        }
+    }
+
+    #[test]
+    fn a_sealed_key_conflict_names_the_files_to_add_again_and_how() {
+        let report = Report::from_error(&Error::SealedKeyConflict {
+            add_again: vec!["~/.a".to_owned(), "~/.b".to_owned()],
+        });
+        assert_eq!(report.details, ["Add again: ~/.a", "Add again: ~/.b"]);
+        assert!(report.hint.unwrap().contains("mv ~/.kumo ~/.kumo-old"));
     }
 
     #[test]

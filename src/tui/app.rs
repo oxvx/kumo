@@ -27,14 +27,14 @@ use crate::error::printable;
 use crate::fs::home::HomePath;
 use crate::git::parse::redact_remote_url;
 use crate::ops::files::FileState;
-use crate::sync::{Choice, ConflictKind, MIN_PASSPHRASE_CHARS, RepoStatus, SyncOutcome};
+use crate::sync::{Choice, ConflictKind, MIN_PASSPHRASE_CHARS, SyncOutcome};
 use crate::tui::Event;
 use crate::tui::input::{Edit, Pasted, SecretInput, TextInput};
 use crate::tui::wording::{
     APPLY_QUESTION, SYNC_QUESTION, SYNCING, THEMES, choice_label, masked, secret_paste_cut,
     text_paste_cut, theme_label,
 };
-use crate::tui::worker::{Answer, Done, FromWorker, Job, Outcome, Question};
+use crate::tui::worker::{Answer, Done, FromWorker, Job, Outcome, Question, StatusRead};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -315,7 +315,8 @@ pub(crate) struct SettingsInfo {
 pub(crate) struct App {
     screen: Screen,
     task: Option<Task>,
-    status: Option<RepoStatus>,
+    /// The status after the last job that had the data repository open.
+    status: StatusRead,
     /// The theme the screens are drawn in.
     appearance: Appearance,
     info: SettingsInfo,
@@ -339,7 +340,7 @@ impl App {
         Self {
             screen: Screen::Busy(""),
             task: None,
-            status: None,
+            status: StatusRead::NotOpen,
             appearance,
             info,
             quitting: false,
@@ -362,8 +363,18 @@ impl App {
         &self.info
     }
 
-    pub(crate) fn status(&self) -> Option<&RepoStatus> {
-        self.status.as_ref()
+    /// The status as the last job that opened the data repository read it.
+    pub(crate) fn status_read(&self) -> &StatusRead {
+        &self.status
+    }
+
+    /// This machine's name, once a job has opened the data repository.
+    pub(crate) fn machine_name(&self) -> Option<&MachineName> {
+        match &self.status {
+            StatusRead::Read(status) => Some(&status.machine_name),
+            StatusRead::Unread { machine_name } => Some(machine_name),
+            StatusRead::NotOpen => None,
+        }
     }
 
     /// The label of the worker's job while one runs.
@@ -468,7 +479,7 @@ impl App {
     }
 
     fn on_done(&mut self, done: Done) -> Option<Effect> {
-        if done.status.is_some() {
+        if !matches!(done.status, StatusRead::NotOpen) {
             self.status = done.status;
         }
         let task = self.task.take()?;
@@ -539,7 +550,7 @@ impl App {
                 Screen::Menu(MenuItem::Sync)
             }
             (Task::Rename(name), Outcome::Saved) => {
-                if let Some(status) = &mut self.status {
+                if let StatusRead::Read(status) = &mut self.status {
                     status.machine_name = name;
                 }
                 self.note(Note::Done("Saved.".to_owned()));

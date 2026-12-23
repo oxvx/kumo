@@ -21,11 +21,11 @@ use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 
 pub(crate) use notes::print_notes;
 
-use crate::sync::RepoStatus;
 use crate::tui::app::{App, FileList, LIST_LINES, Screen, VERSION};
 use crate::tui::input::TextInput;
 use crate::tui::theme::Theme;
 use crate::tui::wording::{THEMES, count};
+use crate::tui::worker::StatusRead;
 
 /// Rows a [`Page`] can show besides its rule: its rows and its description together.
 const PAGE_ROWS: u16 = 2;
@@ -154,7 +154,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme)
     };
     frame.render_widget(Paragraph::new(keys_text), keys);
     page.render(frame, content, theme);
-    let status_text = status_line(app.status(), now, theme);
+    let status_text = status_line(app.status_read(), now, theme);
     frame.render_widget(Paragraph::new(status_text), status);
 }
 
@@ -369,12 +369,14 @@ fn offset(base: u16, by: usize) -> u16 {
     base.saturating_add(cells(by))
 }
 
-/// `kumo <version> · <machine> · <n> files · last sync <when> · <n> commits not pushed`.
-fn status_line(status: Option<&RepoStatus>, now: SystemTime, theme: &Theme) -> Line<'static> {
+/// `kumo <version> · <machine> · <n> files · last sync <when> · <n> commits not pushed`, or
+/// `status unavailable` when it could not be read, or `not set up`.
+fn status_line(status: &StatusRead, now: SystemTime, theme: &Theme) -> Line<'static> {
     let mut parts = vec![Span::styled(format!("kumo {VERSION}"), theme.text)];
     match status {
-        None => parts.push(Span::styled("not set up", theme.text)),
-        Some(status) => {
+        StatusRead::Unread { .. } => parts.push(Span::styled("status unavailable", theme.text)),
+        StatusRead::NotOpen => parts.push(Span::styled("not set up", theme.text)),
+        StatusRead::Read(status) => {
             parts.extend([
                 Span::styled(status.machine_name.to_string(), theme.value),
                 Span::styled(count(status.tracked, "file"), theme.count),

@@ -13,7 +13,7 @@ use crate::fs::{self, PendingDir, atomic};
 use crate::git::{Git, Running};
 use crate::state::State;
 use crate::sync::commit::{INIT_SUBJECT, commit_message};
-use crate::sync::{Ctx, read_upstream};
+use crate::sync::{Ctx, ensure_data_repo, read_upstream};
 use crate::{Error, Result};
 
 /// Clones `url` into the data repository, names this machine `machine_name` and saves `theme`.
@@ -71,10 +71,11 @@ pub fn first_run(
 }
 
 /// Saves `machine_name` as the name of this machine in the existing data repository of `env`,
-/// holding its lock while writing. Keeps the theme of a `config.toml` that loads; a file that does
-/// not load is replaced without a theme.
+/// which must be one ([`ensure_data_repo`]), holding its lock while writing. Keeps the theme of a
+/// `config.toml` that loads; a file that does not load is replaced without a theme.
 pub fn name_machine(env: &Env, machine_name: MachineName) -> Result<()> {
     let paths = env.paths();
+    ensure_data_repo(&paths.data_repo)?;
     let _lock = Lock::acquire(&paths.lock)?;
     let theme = Config::load(&paths.config)
         .ok()

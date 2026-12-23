@@ -3,7 +3,7 @@ use secrecy::ExposeSecret;
 use super::*;
 use crate::data::entry::Encryption;
 use crate::ops::files::{Group, Refusal};
-use crate::sync::{ConflictKind, SyncOutcome, SyncPlan};
+use crate::sync::{ConflictKind, RepoStatus, SyncOutcome, SyncPlan};
 use crate::tui::input::{MAX_TEXT_CHARS, SECRET_BYTES};
 use crate::tui::testing::{
     self, addable, ch, ctrl, file_row, file_rows, key, listing, paste, tracked_id,
@@ -2493,7 +2493,7 @@ fn settings_renames_this_mac() {
     assert_eq!(app.take_notes(), [Note::Done("Saved.".to_owned())]);
     assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
     assert!(app.running_label().is_none());
-    assert_eq!(app.status().unwrap().machine_name.as_str(), "Mac Pro");
+    assert_eq!(app.machine_name().unwrap().as_str(), "Mac Pro");
 
     app.update(key(KeyCode::Enter));
     typed(&mut app, "2");
@@ -2503,7 +2503,7 @@ fn settings_renames_this_mac() {
     ));
     app.update(done(Outcome::Failed(Error::MachineNotSet)));
     assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
-    assert_eq!(app.status().unwrap().machine_name.as_str(), "Mac Pro");
+    assert_eq!(app.machine_name().unwrap().as_str(), "Mac Pro");
     let notes = app.take_notes();
     assert_eq!(notes[0], Note::entered("Machine name", "Mac Pro2"));
     assert!(matches!(notes[1], Note::Failed(_)), "{notes:?}");

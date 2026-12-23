@@ -119,7 +119,8 @@ pub enum Error {
         source: std::io::Error,
     },
 
-    #[error("'{}' is locked; another kumo is running", shown(path.display()))]
+    /// `path` is the lock file.
+    #[error("another kumo is running; ~/.kumo is locked")]
     Locked { path: PathBuf },
 
     #[error("'{}' is not a regular file", shown(path.display()))]
@@ -130,6 +131,10 @@ pub enum Error {
 
     #[error("'{}' does not exist", shown(path))]
     HomeFileMissing { path: String },
+
+    /// `reason` is what the system said, such as `permission denied`.
+    #[error("{} cannot be read: {reason}", shown(path))]
+    HomeFileUnreadable { path: String, reason: String },
 
     #[error("'{}' is larger than {} MiB", shown(path), limit / MIB)]
     HomeFileTooLarge { path: String, limit: u64 },
@@ -199,6 +204,9 @@ pub enum Error {
     #[error("the repository is not a kumo data repository; use an empty repository")]
     NotADataRepo,
 
+    #[error("~/.kumo is not a kumo data repository")]
+    LocalNotADataRepo,
+
     #[error("'{}' already exists", shown(path.display()))]
     DataRepoExists { path: PathBuf },
 
@@ -208,11 +216,9 @@ pub enum Error {
     #[error("the data repository's branch or commit changed during this operation; try again")]
     HeadMoved,
 
-    #[error(
-        "this Mac and the remote changed the sealed key differently; remove the entries added \
-         on one Mac, or change the passphrase on one Mac only"
-    )]
-    SealedKeyConflict,
+    /// `add_again` are the paths of the entries this Mac added under its own key.
+    #[error("this Mac and the remote changed the sealed key differently")]
+    SealedKeyConflict { add_again: Vec<String> },
 
     #[error("the remote changed the sealed key in kumo.toml")]
     RemoteKeyChanged,
@@ -351,6 +357,17 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lock_message_names_the_data_repository_as_the_user_knows_it() {
+        let locked = Error::Locked {
+            path: "/h/.kumo/.git/kumo/lock".into(),
+        };
+        assert_eq!(
+            locked.to_string(),
+            "another kumo is running; ~/.kumo is locked"
+        );
+    }
 
     #[test]
     fn printable_text_replaces_control_characters_and_direction_marks() {

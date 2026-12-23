@@ -184,11 +184,12 @@ fn sealed_keys_made_on_two_machines_are_refused() {
     a.add(&a_ctx, ".a", b"a\n", 0o600, new_pass());
     b.add(&b_ctx, ".b", b"b\n", 0o600, new_pass());
     sync_confirming(&b_ctx);
+    a.add(&a_ctx, ".c", b"c\n", 0o600, pass());
     let check = expect_unchanged(&a, &remote);
-    assert!(matches!(
-        try_sync(&a_ctx, []),
-        Err(Error::SealedKeyConflict)
-    ));
+    match try_sync(&a_ctx, []) {
+        Err(Error::SealedKeyConflict { add_again }) => assert_eq!(add_again, ["~/.a", "~/.c"]),
+        other => panic!("{other:?}"),
+    }
     check();
 }
 

@@ -147,7 +147,7 @@ pub fn read_home_file(path: &HomePath, home: &Path, data_repo: &Path) -> Result<
                 path: path.to_string(),
             });
         }
-        Err(e) => return Err(Error::io("resolve", &expanded)(e)),
+        Err(e) => return Err(unreadable(path)(e)),
     };
     if is_inside(&real, data_repo)? {
         return Err(Error::InvalidHomePath {
@@ -155,7 +155,7 @@ pub fn read_home_file(path: &HomePath, home: &Path, data_repo: &Path) -> Result<
             reason: "points into the data repository",
         });
     }
-    let metadata = std::fs::metadata(&real).map_err(Error::io("inspect", &real))?;
+    let metadata = std::fs::metadata(&real).map_err(unreadable(path))?;
     if !metadata.is_file() {
         return Err(Error::NotAFile { path: real });
     }
@@ -164,8 +164,8 @@ pub fn read_home_file(path: &HomePath, home: &Path, data_repo: &Path) -> Result<
         .read(true)
         .custom_flags(O_NONBLOCK | O_NOFOLLOW_ANY)
         .open(&real)
-        .map_err(Error::io("open", &real))?;
-    let metadata = file.metadata().map_err(Error::io("inspect", &real))?;
+        .map_err(unreadable(path))?;
+    let metadata = file.metadata().map_err(unreadable(path))?;
     if !metadata.is_file() {
         return Err(Error::NotAFile { path: real });
     }
@@ -179,7 +179,7 @@ pub fn read_home_file(path: &HomePath, home: &Path, data_repo: &Path) -> Result<
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(Error::io("read", &real))?;
+        .map_err(unreadable(path))?;
     if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_FILE_BYTES) {
         return Err(too_large());
     }
@@ -192,6 +192,20 @@ pub fn read_home_file(path: &HomePath, home: &Path, data_repo: &Path) -> Result<
         permissions,
         file_id: FileId::of(&metadata),
     })
+}
+
+/// Builds a `map_err` adapter that turns an I/O error reading `path` into
+/// [`Error::HomeFileUnreadable`], with `permission denied` as the reason when the system refused.
+fn unreadable(path: &HomePath) -> impl FnOnce(std::io::Error) -> Error {
+    let path = path.to_string();
+    move |e| Error::HomeFileUnreadable {
+        path,
+        reason: if e.kind() == ErrorKind::PermissionDenied {
+            "permission denied".to_owned()
+        } else {
+            e.to_string()
+        },
+    }
 }
 
 /// Replaces the file `path` finally names with `bytes` and mode `permissions`, as [`atomic::write`]

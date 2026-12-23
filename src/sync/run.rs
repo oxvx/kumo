@@ -280,15 +280,13 @@ impl Sides {
                     merge_base_view.sealed_key.as_ref(),
                     upstream_view.sealed_key.as_ref(),
                 )?;
-                (
-                    merge_sealed_keys(
-                        merge_base_view.sealed_key.as_ref(),
-                        head_view.sealed_key,
-                        upstream_view.sealed_key,
-                    )?,
-                    merge_base_view.tree,
-                    upstream_view.tree,
+                let sealed_key = merge_sealed_keys(
+                    merge_base_view.sealed_key.as_ref(),
+                    head_view.sealed_key,
+                    upstream_view.sealed_key,
                 )
+                .map_err(|KeysDiverged| diverged_keys(git, &head_tree, &upstream_view.tree))?;
+                (sealed_key, merge_base_view.tree, upstream_view.tree)
             }
             None => (head_view.sealed_key, head_tree.clone(), head_tree.clone()),
         };
@@ -887,20 +885,44 @@ fn check_remote_key(merge_base: Option<&SealedKey>, upstream: Option<&SealedKey>
     }
 }
 
+/// That `HEAD` and the upstream changed the sealed key differently.
+#[derive(Debug)]
+struct KeysDiverged;
+
 /// The sealed key a merge gives, from the keys at the merge base, at `HEAD` and at the upstream.
-/// [`Error::SealedKeyConflict`] when both sides changed it differently.
 fn merge_sealed_keys(
     merge_base: Option<&SealedKey>,
     head: Option<SealedKey>,
     upstream: Option<SealedKey>,
-) -> Result<Option<SealedKey>> {
+) -> std::result::Result<Option<SealedKey>, KeysDiverged> {
     if head == upstream || merge_base == upstream.as_ref() {
         Ok(head)
     } else if merge_base == head.as_ref() {
         Ok(upstream)
     } else {
-        Err(Error::SealedKeyConflict)
+        Err(KeysDiverged)
     }
+}
+
+/// [`Error::SealedKeyConflict`] naming, in order, the paths of the entries of `head` that
+/// `upstream` does not have, or none when they cannot be read. A merge base without a sealed key
+/// has no entries, so these are every entry this Mac added.
+fn diverged_keys(git: &Git, head: &EntryTree, upstream: &EntryTree) -> Error {
+    let ids: Vec<EntryId> = head
+        .keys()
+        .filter(|id| !upstream.contains_key(id))
+        .copied()
+        .collect();
+    let mut add_again: Vec<String> = detect::read_entries(git, &detect::subtree(head, &ids))
+        .map(|entries| {
+            entries
+                .values()
+                .map(|entry| entry.path.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    add_again.sort();
+    Error::SealedKeyConflict { add_again }
 }
 
 /// Whether `HEAD`, the upstream and the state's base are the same commit, and the state records,
@@ -1087,7 +1109,7 @@ mod tests {
         }
         assert!(matches!(
             merge_sealed_keys(None, a.clone(), b.clone()),
-            Err(Error::SealedKeyConflict)
+            Err(KeysDiverged)
         ));
     }
 

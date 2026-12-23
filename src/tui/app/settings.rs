@@ -115,10 +115,6 @@ impl App {
         (Screen::Settings(item), Some(effect))
     }
 
-    fn machine_name(&self) -> Option<&MachineName> {
-        self.status().map(|status| &status.machine_name)
-    }
-
     /// Notes the "Settings" heading unless it is noted since Settings was last chosen in the menu.
     pub(super) fn note_settings_heading(&mut self) {
         if !self.settings_heading_noted {

@@ -191,10 +191,11 @@ fn an_unreadable_home_file_stops_the_sync() {
     let file = w.b.home().join(".zshrc");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
     let check = expect_unchanged(&w.b, &w.remote);
-    assert!(matches!(
-        try_sync(&w.b_ctx, []),
-        Err(Error::Io { action: "open", .. })
-    ));
+    let error = try_sync(&w.b_ctx, []).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "~/.zshrc cannot be read: permission denied"
+    );
     check();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"zsh 1\n");

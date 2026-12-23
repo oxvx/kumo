@@ -13,7 +13,7 @@ use crate::sync::{Choice, Conflict, ConflictKind, RepoStatus, Resolved, SyncPlan
 use crate::tui::Event;
 use crate::tui::app::{App, Note, SettingsInfo};
 use crate::tui::theme;
-use crate::tui::worker::{Done, FromWorker, Outcome};
+use crate::tui::worker::{Done, FromWorker, Outcome, StatusRead};
 
 pub(crate) fn key(code: KeyCode) -> Event {
     Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
@@ -182,7 +182,20 @@ pub(crate) fn file_rows() -> Vec<FileRow> {
 }
 
 pub(crate) fn done(outcome: Outcome, status: Option<RepoStatus>) -> Event {
-    Event::from(FromWorker::Done(Done { outcome, status }))
+    Event::from(FromWorker::Done(Done {
+        outcome,
+        status: status.map_or(StatusRead::NotOpen, StatusRead::Read),
+    }))
+}
+
+/// [`done`] for a data repository that is open as `Mac` but whose status could not be read.
+pub(crate) fn done_status_unread(outcome: Outcome) -> Event {
+    Event::from(FromWorker::Done(Done {
+        outcome,
+        status: StatusRead::Unread {
+            machine_name: "Mac".parse().unwrap(),
+        },
+    }))
 }
 
 /// A new app offering `machine_suggestion`, in the default theme.

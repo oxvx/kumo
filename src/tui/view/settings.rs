@@ -108,8 +108,8 @@ fn item_row(under_cursor: bool, label: &str, value: String, theme: &Theme) -> Li
 
 /// The machine name of `app`, or nothing before the data repository is open.
 fn machine_name(app: &App) -> String {
-    app.status()
-        .map(|status| status.machine_name.to_string())
+    app.machine_name()
+        .map(ToString::to_string)
         .unwrap_or_default()
 }
 

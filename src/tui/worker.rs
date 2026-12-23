@@ -75,11 +75,23 @@ pub(crate) enum FromWorker {
     Done(Done),
 }
 
-/// The end of a job, with the status of the data repository when it is open.
+/// The end of a job, with what was read of the status of the data repository.
 #[derive(Debug)]
 pub(crate) struct Done {
     pub(crate) outcome: Outcome,
-    pub(crate) status: Option<RepoStatus>,
+    pub(crate) status: StatusRead,
+}
+
+/// The status of the data repository after a job.
+#[derive(Debug)]
+pub(crate) enum StatusRead {
+    /// The data repository is not open.
+    NotOpen,
+    Read(RepoStatus),
+    /// The data repository is open as `machine_name` but its status could not be read.
+    Unread {
+        machine_name: MachineName,
+    },
 }
 
 #[derive(Debug)]
@@ -194,7 +206,15 @@ impl Worker {
     fn run(mut self, jobs: &Receiver<Job>) {
         for job in jobs {
             let outcome = self.handle(job);
-            let status = self.ctx.as_ref().and_then(|ctx| status(ctx).ok());
+            let status = match self.ctx.as_ref() {
+                None => StatusRead::NotOpen,
+                Some(ctx) => match status(ctx) {
+                    Ok(status) => StatusRead::Read(status),
+                    Err(_) => StatusRead::Unread {
+                        machine_name: ctx.machine_name().clone(),
+                    },
+                },
+            };
             let event = Event::from(FromWorker::Done(Done { outcome, status }));
             if self.events.send(event).is_err() {
                 break;
@@ -530,13 +550,13 @@ mod tests {
         worker.send(Job::Open);
         let done = next_done(&events);
         assert!(matches!(done.outcome, Outcome::NoDataRepo));
-        assert!(done.status.is_none());
+        assert!(matches!(done.status, StatusRead::NotOpen));
 
         std::fs::create_dir(home.path().join(".kumo")).unwrap();
         worker.send(Job::Open);
         assert!(matches!(
             next_done(&events).outcome,
-            Outcome::Failed(Error::Io { .. })
+            Outcome::Failed(Error::LocalNotADataRepo)
         ));
         worker.shut_down();
     }
@@ -588,15 +608,19 @@ mod tests {
         let saved = Config::load(&config).unwrap().unwrap();
         assert_eq!(saved.theme, Some(Appearance::Light));
 
+        // Each save is done, with the status read and the machine name `Renamed`.
+        let saved_as_renamed = |done: &Done| {
+            assert!(matches!(done.outcome, Outcome::Saved), "{done:?}");
+            assert!(
+                matches!(&done.status, StatusRead::Read(status) if status.machine_name.as_str() == "Renamed"),
+                "{done:?}"
+            );
+        };
         worker.send(Job::Rename("Renamed".parse().unwrap()));
-        let done = next_done(&events);
-        assert!(matches!(done.outcome, Outcome::Saved), "{done:?}");
-        assert_eq!(done.status.unwrap().machine_name.as_str(), "Renamed");
+        saved_as_renamed(&next_done(&events));
 
         worker.send(Job::SetTheme(Appearance::Dark));
-        let done = next_done(&events);
-        assert!(matches!(done.outcome, Outcome::Saved), "{done:?}");
-        assert_eq!(done.status.unwrap().machine_name.as_str(), "Renamed");
+        saved_as_renamed(&next_done(&events));
         let saved = Config::load(&config).unwrap().unwrap();
         assert_eq!(saved.machine.as_str(), "Renamed");
         assert_eq!(saved.theme, Some(Appearance::Dark));

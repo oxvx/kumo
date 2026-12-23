@@ -154,8 +154,9 @@ fn a_file_tracked_at_another_path_and_typed_paths_are_shown() {
         .unwrap()
         .set_len(10 * 1024 * 1024 + 1)
         .unwrap();
+    w.a.write_home(".locked", b"x\n", 0o000);
 
-    let typed = [".other", ".TESTRC", ".link", ".big"].map(home_path);
+    let typed = [".other", ".TESTRC", ".link", ".big", ".locked"].map(home_path);
     let list = list_files(&w.a_ctx, &typed).unwrap();
     let rows = rows(&list);
     let state = |rel: &str| rows.iter().find(|(_, p, _)| p == rel).map(|(_, _, s)| *s);
@@ -176,6 +177,12 @@ fn a_file_tracked_at_another_path_and_typed_paths_are_shown() {
         ),
         "{:?}",
         state(".big")
+    );
+    assert_eq!(
+        state(".locked"),
+        Some(&FileState::Refused(Refusal::Other(
+            "permission denied".to_owned()
+        )))
     );
 }
 

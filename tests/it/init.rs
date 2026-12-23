@@ -9,7 +9,7 @@ use kumo::state::State;
 use kumo::sync::Ctx;
 use kumo::{Error, Source};
 
-use crate::support::{Machine, RawTreeItem, Remote, test_kdf};
+use crate::support::{Machine, RawTreeItem, Remote, run_git, test_kdf};
 
 /// Commits `files` on `main` of `remote` from a throwaway machine.
 fn seed(remote: &Remote, files: &[(&str, &[u8])]) {
@@ -427,12 +427,39 @@ fn open_never_creates_the_data_repository() {
     let m = Machine::new("Test A");
     assert!(matches!(
         Ctx::open(&m.env, test_kdf(), &Running::default()),
-        Err(Error::Io {
-            action: "create directory",
-            ..
-        })
+        Err(Error::LocalNotADataRepo)
     ));
     assert!(!m.repo().exists());
+
+    std::fs::create_dir(m.repo()).unwrap();
+    std::fs::write(m.repo().join("kumo.toml"), "format = 1\n").unwrap();
+    for refused in [
+        Ctx::open(&m.env, test_kdf(), &Running::default()).map(drop),
+        name_machine(&m.env, "Test A".parse().unwrap()),
+    ] {
+        assert!(
+            matches!(refused, Err(Error::LocalNotADataRepo)),
+            "{refused:?}"
+        );
+    }
+    assert!(!m.repo().join(".git").exists());
+    std::fs::remove_dir_all(m.repo()).unwrap();
+
+    run_git(m.home(), &m.env.git_env, &["init", "--quiet", ".kumo"]);
+    let before = std::fs::read_dir(m.repo().join(".git")).unwrap().count();
+    assert!(matches!(
+        Ctx::open(&m.env, test_kdf(), &Running::default()),
+        Err(Error::LocalNotADataRepo)
+    ));
+    assert!(matches!(
+        name_machine(&m.env, "Test A".parse().unwrap()),
+        Err(Error::LocalNotADataRepo)
+    ));
+    assert!(!m.repo().join(".git/kumo").exists());
+    assert_eq!(
+        std::fs::read_dir(m.repo().join(".git")).unwrap().count(),
+        before
+    );
 }
 
 #[test]

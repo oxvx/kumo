@@ -10,7 +10,7 @@ use super::*;
 use crate::Error;
 use crate::data::entry::Encryption;
 use crate::ops::files::{FileState, Group, Refusal};
-use crate::sync::{Conflict, ConflictKind};
+use crate::sync::{Conflict, ConflictKind, RepoStatus};
 use crate::tui::Event;
 use crate::tui::app::{DiffKind, DiffLine, MenuItem, Note, SettingsInfo};
 use crate::tui::testing::{self, addable, done, file_row, file_rows, listing, on_menu};
@@ -95,7 +95,7 @@ fn cell_x(line: &str, part: &str) -> u16 {
 
 #[test]
 fn the_menu_shows_the_selected_description_and_the_status_line() {
-    let mut app = on_menu(Some(status(Some(NOW - 300), Some(2))));
+    let mut app = on_menu(Some(status_of_work_mac()));
     let lines = rendered(&app);
     assert_eq!(lines.len(), usize::from(LIVE_ROWS));
     assert_eq!(lines[0], "");
@@ -117,11 +117,32 @@ fn the_menu_shows_the_selected_description_and_the_status_line() {
     assert_eq!(rendered(&app)[4], MenuItem::Files.description());
     let status = rendered(&on_menu(None)).swap_remove(6);
     assert_eq!(status, format!("kumo {VERSION} · not set up"));
+
+    let mut unread = on_menu(Some(status_of_work_mac()));
+    unread.update(testing::done_status_unread(Outcome::Synced(
+        crate::sync::SyncOutcome::UpToDate,
+    )));
+    let status = rendered(&unread).swap_remove(6);
+    assert_eq!(status, format!("kumo {VERSION} · status unavailable"));
+    assert_eq!(
+        unread.machine_name().map(ToString::to_string).as_deref(),
+        Some("Mac")
+    );
+    unread.update(done(
+        Outcome::Synced(crate::sync::SyncOutcome::UpToDate),
+        Some(status_of_work_mac()),
+    ));
+    assert!(rendered(&unread)[6].contains(" · Work Mac · 3 files · "));
+}
+
+/// The status of `Work Mac`, synced 5 minutes before [`NOW`] with 2 commits not pushed.
+fn status_of_work_mac() -> RepoStatus {
+    status(Some(NOW - 300), Some(2))
 }
 
 #[test]
 fn the_menu_keys_and_status_line_are_colored() {
-    let terminal = drawn_rows(&on_menu(Some(status(Some(NOW - 300), Some(2)))), LIVE_ROWS);
+    let terminal = drawn_rows(&on_menu(Some(status_of_work_mac())), LIVE_ROWS);
     let buffer = terminal.backend().buffer();
     let lines = text(buffer);
     let style = |line: usize, part| buffer[(cell_x(&lines[line], part), cells(line))].style();

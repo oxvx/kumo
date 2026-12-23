@@ -113,6 +113,7 @@ impl Refusal {
             Error::NotAFile { .. } => Self::NotAFile,
             Error::HomeFileTooLarge { limit, .. } => Self::TooLarge { limit },
             Error::InvalidHomePath { .. } => Self::InDataRepository,
+            Error::HomeFileUnreadable { reason, .. } => Self::Other(reason),
             error => Self::Other(error.to_string()),
         }
     }
