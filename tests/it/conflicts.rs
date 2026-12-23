@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 
 use kumo::crypto::sealed::SealedKey;
 use kumo::crypto::{ContentHash, SecretString};
-use kumo::data::entry::Encryption;
+use kumo::data::entry::{Encryption, EntryId};
 use kumo::data::manifest::Manifest;
 use kumo::data::{ATTRIBUTES_CONTENTS, MAX_ENTRIES, MAX_STORE_BYTES, MAX_TEXT_BYTES};
+use kumo::fs::home::HomePath;
 use kumo::git::{CommitId, MAX_BLOB_BYTES};
 use kumo::ops::files::{Changes, NewFile, apply, list_files};
 use kumo::sync::{Choice, ConflictKind, Resolved, Session, SyncOutcome, status, tracked_entries};
@@ -278,17 +279,21 @@ fn conflicts_are_asked_in_path_order_and_cancelling_the_second_changes_nothing()
     check();
 }
 
-/// B removed the `~/.zshrc` entry in a commit it did not push; A then sent `from a`.
-fn removed_here_changed_there() -> World {
-    let w = World::new();
-    let id = w.zshrc;
-    w.b.run_git(&[
+/// Removes the entry `id` on `m` in a commit it does not push.
+fn remove_entry_unpushed(m: &Machine, id: EntryId) {
+    m.run_git(&[
         "rm",
         "--quiet",
         &format!("entries/{id}.toml"),
         &format!("store/{id}"),
     ]);
-    w.b.run_git(&["commit", "--quiet", "-m", "Remove"]);
+    m.run_git(&["commit", "--quiet", "-m", "Remove"]);
+}
+
+/// B removed the `~/.zshrc` entry in a commit it did not push; A then sent `from a`.
+fn removed_here_changed_there() -> World {
+    let w = World::new();
+    remove_entry_unpushed(&w.b, w.zshrc);
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     sync_confirming(&w.a_ctx);
     w
@@ -297,9 +302,11 @@ fn removed_here_changed_there() -> World {
 #[test]
 fn an_entry_removed_here_and_changed_there_can_come_back() {
     let w = removed_here_changed_there();
-    let inspect = Box::new(|conflict: &kumo::sync::Conflict| {
+    let home = w.b.read_home(".zshrc").unwrap();
+    let inspect = Box::new(move |conflict: &kumo::sync::Conflict| {
         assert!(conflict.mine.is_none());
         assert_eq!(conflict.path(), &home_path(".zshrc"));
+        assert_eq!(conflict.home_file.as_deref(), Some(home.as_slice()));
     });
     let answers = [
         pass(),
@@ -320,6 +327,18 @@ fn an_entry_removed_here_and_changed_there_can_come_back() {
     assert_eq!(w.b.only_backup(".zshrc"), b"zsh 1\n");
     sync_confirming(&w.a_ctx);
     w.agree(b"from a\n");
+}
+
+#[test]
+fn an_entry_removed_here_without_its_home_file_has_none_to_compare() {
+    let w = removed_here_changed_there();
+    std::fs::remove_file(w.b.home().join(".zshrc")).unwrap();
+    let inspect = Box::new(|conflict: &kumo::sync::Conflict| {
+        assert!(conflict.mine.is_none());
+        assert_eq!(conflict.home_file, None);
+    });
+    let answers = [pass(), Answer::Inspect(inspect, None)];
+    assert_eq!(try_sync(&w.b_ctx, answers).unwrap(), SyncOutcome::Cancelled);
 }
 
 #[test]
@@ -346,6 +365,7 @@ fn an_entry_changed_here_and_removed_there() {
         remove_on_remote(&w);
         let inspect = Box::new(|conflict: &kumo::sync::Conflict| {
             assert!(conflict.theirs.is_none());
+            assert_eq!(conflict.home_file, None);
         });
         let answers = [
             pass(),
@@ -373,6 +393,34 @@ fn an_entry_changed_here_and_removed_there() {
             }
         }
     }
+}
+
+#[test]
+fn an_entry_this_mac_removed_and_another_kept_is_tracked_again_when_the_file_matches() {
+    let w = World::new();
+    w.commit_unpushed_on_b(".zshrc", b"from b\n", 0o600);
+    remove_entry_unpushed(&w.a, w.zshrc);
+    let plan = sync_plan(&w.a_ctx, [Answer::Confirm(true)]);
+    assert_eq!(plan.tracked_again, Vec::<HomePath>::new());
+    sync_plan(&w.b_ctx, resolving(".zshrc", Choice::Mine));
+
+    w.a.write_home(".zshrc", b"from b\n", 0o600);
+    let plan = sync_confirming(&w.a_ctx);
+    assert_eq!(plan.tracked_again, [home_path(".zshrc")]);
+    assert_eq!(plan.receive, Vec::<HomePath>::new());
+    w.a.assert_no_backups();
+    w.agree(b"from b\n");
+
+    w.b.add(&w.b_ctx, ".x", b"x\n", 0o600, pass());
+    sync_confirming(&w.b_ctx);
+    w.a.write_home(".x", b"x\n", 0o600);
+    let plan = sync_confirming(&w.a_ctx);
+    assert_eq!(
+        plan.tracked_again,
+        Vec::<HomePath>::new(),
+        "never tracked on this Mac"
+    );
+    assert_eq!(plan.receive, Vec::<HomePath>::new());
 }
 
 #[test]

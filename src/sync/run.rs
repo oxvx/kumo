@@ -10,8 +10,8 @@ use std::path::Path;
 
 use crate::crypto::sealed::SealedKey;
 use crate::crypto::{ContentHash, StoreKeys};
-use crate::data::codec;
 use crate::data::entry::{Entry, EntryId};
+use crate::data::{self, codec};
 use crate::fs::home::{HomeFile, HomePath, check_write_target, read_home_file_if_present};
 use crate::git::{CommitId, Divergence, Git, MergeOutcome};
 use crate::state::State;
@@ -36,11 +36,11 @@ use crate::{Error, Result, Source};
 /// sync then changes nothing else. Every entry is judged, and every conflicting entry is merged
 /// line by line or its version to keep asked for, before anything else changes; cancelling any
 /// question changes nothing else. Nothing is asked when already up to date. Confirmation is asked
-/// when there is anything to send, receive, forget, resolve or merge, when the merge weakens the
-/// encryption of an entry, when it pushes or pulls a commit, or when the remote branch has no
-/// commits. The plan to confirm also names the home files to send that leave secrets readable on
-/// the remote that `HEAD` did not ([`exposure::exposed`]); a store at `HEAD` read for that
-/// comparison that does not decode stops the sync. Each home file a write replaces is first
+/// when there is anything to send, receive, forget, resolve, merge or track again, when the merge
+/// weakens the encryption of an entry, when it pushes or pulls a commit, or when the remote branch
+/// has no commits. The plan to confirm also names the home files to send that leave secrets
+/// readable on the remote that `HEAD` did not ([`exposure::exposed`]); a store at `HEAD` read for
+/// that comparison that does not decode stops the sync. Each home file a write replaces is first
 /// copied to this sync's backup folder; a failed copy fails the write. When every home file is
 /// applied without error, [`State::base_commit`] moves to `HEAD`. An error after the first copy
 /// comes with the backups made ([`SyncFailure::backups`]). A home file to send that its entry's
@@ -96,6 +96,7 @@ pub fn run_sync(
     }
     let mut actions = Actions::collect(&sides, &parts.predicted, &state)?;
     mark_edited_forgets(&mut actions, &parts.predicted, &state, home, data_repo);
+    actions.plan.tracked_again = tracked_again(git, &sides.head_tree, &actions.home.record)?;
     let answered = resolve_conflicts(&mut actions, prompts, git, keys, &sides, &parts, &state)?;
     if !answered {
         return Ok(SyncOutcome::Cancelled);
@@ -410,7 +411,22 @@ fn conflicts(sides: &Sides, parts: &Parts, actions: &Actions<'_>) -> Vec<(EntryI
         .collect()
 }
 
-/// This machine's version, the home file or else the committed content, and the remote's.
+/// The paths, in order, of the entries in `records` that `head` does not have but a commit
+/// reachable from `HEAD` changed. Call it before any conflict is asked about, while `records`
+/// holds only what [`Actions::collect`] judged.
+fn tracked_again(git: &Git, head: &EntryTree, records: &[HashRecord]) -> Result<Vec<HomePath>> {
+    let mut paths = Vec::new();
+    for record in records {
+        if !head.contains_key(&record.id) && git.path_in_history(&data::entry_file(record.id))? {
+            paths.push(record.path.clone());
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+/// This machine's version, the home file or else the committed content, and the remote's. When
+/// this machine removed the entry, the home file at the path of the remote's version.
 fn repository_conflict(id: EntryId, at_head: &Part, at_upstream: &Part) -> Conflict {
     let mine = at_head.entries.get(&id).map(|entry| Version {
         entry: entry.clone(),
@@ -423,11 +439,16 @@ fn repository_conflict(id: EntryId, at_head: &Part, at_upstream: &Part) -> Confl
         entry: entry.clone(),
         bytes: at_upstream.content(id).to_vec(),
     });
+    let home_file = match mine {
+        None => at_upstream.home_file(id).map(|file| file.bytes.clone()),
+        Some(_) => None,
+    };
     Conflict {
         kind: ConflictKind::Repository,
         mine,
         theirs,
         first_sync: false,
+        home_file,
     }
 }
 
@@ -447,6 +468,7 @@ fn home_conflict(id: EntryId, predicted: &Part, state: &State) -> Conflict {
         mine: Some(version(&file.bytes)),
         theirs: Some(version(predicted.content(id))),
         first_sync: detect::recorded_hash(state, id, entry).is_none(),
+        home_file: None,
     }
 }
 

@@ -236,9 +236,9 @@ impl Item {
     /// Takes over from `before`, the item at the same path in the list before a refresh: its mark
     /// while the file is still tracked or still addable and, while it stays addable, its
     /// encryption. A values encryption is kept only while the file still offers each of its
-    /// variables without an unclosed quote; otherwise the file gets file encryption. Returns
-    /// whether the values encryption of a marked file was replaced.
-    fn carry_over(&mut self, before: &Item) -> bool {
+    /// variables without an unclosed quote; otherwise the file gets file encryption. Returns the
+    /// variables the file now offers when the values encryption of a marked file was replaced.
+    fn carry_over(&mut self, before: &Item) -> Option<Variables> {
         let (tracked, addable) = match (&before.row.state, &self.row.state) {
             (FileState::Tracked { .. }, FileState::Tracked { .. }) => (true, false),
             (FileState::Addable(_), FileState::Addable(_)) => (false, true),
@@ -246,14 +246,17 @@ impl Item {
         };
         self.marked = before.marked && (tracked || addable);
         if !addable {
-            return false;
+            return None;
         }
         self.encryption = before.encryption.clone();
         if self.values_offered() {
-            return false;
+            return None;
         }
         self.encryption = Encryption::File;
-        self.marked
+        match &self.row.state {
+            FileState::Addable(scan) if self.marked => Some(scan.variables.clone()),
+            _ => None,
+        }
     }
 
     /// Whether the file offers each variable of its values encryption without an unclosed quote;
@@ -412,22 +415,23 @@ impl FileList {
 
     /// Chooses what is under the cursor of the panel: an encryption of the menu, or the checked
     /// variables of the value picker of a file to add. For a tracked file the menu closes, and
-    /// the file's id with a choice that may change its encryption is returned for the app to read
-    /// the file; choosing its current file or no encryption returns nothing.
+    /// the file's id with the choice is returned for the app to read the file.
     pub(crate) fn panel_choose(&mut self) -> Option<(EntryId, EncryptionChoice)> {
-        match self.panel.take()? {
-            Panel::Encryption(choice) => self.choose_encryption(choice),
-            panel @ Panel::Values(_) => {
-                self.panel = Some(panel);
+        match self.panel {
+            Some(Panel::Encryption(choice)) => {
+                self.panel = None;
+                self.choose_encryption(choice)
+            }
+            Some(Panel::Values(_)) => {
                 self.choose_values_to_add();
                 None
             }
+            None => None,
         }
     }
 
-    /// The id of the tracked item under the cursor with `choice`, unless `choice` is its current
-    /// file or no encryption; for an item to add, sets its encryption to `choice`, or opens the
-    /// value picker for values encryption.
+    /// The id of the tracked item under the cursor with `choice`; for an item to add, sets its
+    /// encryption to `choice`, or opens the value picker for values encryption.
     fn choose_encryption(
         &mut self,
         choice: EncryptionChoice,
@@ -437,8 +441,7 @@ impl FileList {
             self.choose_encryption_to_add(choice);
             return None;
         };
-        let current = EncryptionChoice::of(&item.encryption);
-        (choice == EncryptionChoice::Values || choice != current).then_some((id, choice))
+        Some((id, choice))
     }
 
     /// Sets the encryption the item under the cursor is added with to `choice`, or opens the value
@@ -582,8 +585,9 @@ impl FileList {
     /// Replaces the files with `rows`, keeping the cursor on the same path and carrying each file
     /// at a path of the old list over as [`Item::carry_over`] does. A tracked file keeps the
     /// encryption of its entry. A panel is kept only as [`FileList::keeps_panel`] says. Returns the
-    /// paths of the marked addable files whose values encryption was replaced.
-    pub(crate) fn refresh(&mut self, rows: Vec<FileRow>) -> Vec<HomePath> {
+    /// path and the variables now read of each marked addable file whose values encryption was
+    /// replaced.
+    pub(crate) fn refresh(&mut self, rows: Vec<FileRow>) -> Vec<(HomePath, Variables)> {
         let old_cursor = self.cursor;
         let at = self.current().map(|item| item.row.path.clone());
         let old = std::mem::take(&mut self.items);
@@ -593,9 +597,9 @@ impl FileList {
             .map(|row| {
                 let mut item = Item::from(row);
                 if let Some(before) = old.iter().find(|o| o.row.path == item.row.path)
-                    && item.carry_over(before)
+                    && let Some(variables) = item.carry_over(before)
                 {
-                    reset.push(item.row.path.clone());
+                    reset.push((item.row.path.clone(), variables));
                 }
                 item
             })
@@ -774,6 +778,11 @@ mod tests {
         list.panel_choose();
     }
 
+    /// What [`FileList::refresh`] returns when it replaces no values encryption.
+    fn no_reset() -> Vec<(HomePath, Variables)> {
+        Vec::new()
+    }
+
     /// `~/.env` of [`env_file`], marked, with the cursor on it.
     fn env_list() -> FileList {
         let mut list = FileList::new(vec![file_row(".env", Group::Other, env_file())]);
@@ -842,7 +851,7 @@ mod tests {
             file_row(".gitconfig", Group::Git, addable(&[])),
             file_row(".a", Group::Other, addable(&[])),
         ];
-        assert_eq!(list.refresh(rows), Vec::<HomePath>::new());
+        assert_eq!(list.refresh(rows), no_reset());
         assert!(list.items[0].adding());
         assert_eq!(list.items[0].encryption, Encryption::None);
         assert_eq!(list.cursor, 0);
@@ -1023,19 +1032,22 @@ mod tests {
         let mut list = env_list();
         list.set_encryption(0, secrets(&["API_TOKEN"]));
         let same = || vec![file_row(".env", Group::Other, env_file())];
-        assert_eq!(list.refresh(same()), Vec::<HomePath>::new());
+        assert_eq!(list.refresh(same()), no_reset());
         assert_eq!(list.items[0].encryption, secrets(&["API_TOKEN"]));
 
         let quoted = dotenv(&[("API_TOKEN", true, true)]);
-        let reset = list.refresh(vec![file_row(".env", Group::Other, quoted)]);
-        assert_eq!(reset, [path("~/.env")]);
+        let reset = list.refresh(vec![file_row(".env", Group::Other, quoted.clone())]);
+        let FileState::Addable(scan) = quoted else {
+            unreachable!("a dotenv file is addable")
+        };
+        assert_eq!(reset, [(path("~/.env"), scan.variables)]);
         assert_eq!(list.items[0].encryption, Encryption::File);
 
         list.set_encryption(0, secrets(&["API_TOKEN"]));
         list.toggle_mark();
         let gone = dotenv(&[("PORT", false, false)]);
         let reset = list.refresh(vec![file_row(".env", Group::Other, gone)]);
-        assert_eq!(reset, Vec::<HomePath>::new(), "not marked");
+        assert_eq!(reset, no_reset(), "not marked");
         assert_eq!(list.items[0].encryption, Encryption::File);
     }
 
@@ -1054,7 +1066,7 @@ mod tests {
         let mut list = FileList::new(tracked());
         for marked in [false, true] {
             assert_eq!(list.items[0].marked, marked);
-            assert_eq!(list.refresh(tracked()), Vec::<HomePath>::new());
+            assert_eq!(list.refresh(tracked()), no_reset());
             assert_eq!(list.items[0].encryption, secrets(&["API_TOKEN"]));
             assert_eq!(list.items[0].marked, marked);
             list.toggle_mark();

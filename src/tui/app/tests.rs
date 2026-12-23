@@ -715,8 +715,8 @@ fn e_does_nothing_on_a_file_that_is_neither_tracked_nor_marked_to_be_added() {
     assert_eq!(app.take_notes(), []);
 }
 
-#[test]
-fn values_whose_file_changed_are_replaced_with_file_encryption_and_noted() {
+/// [`listing_env`] with `~/.env` marked to add with the values encryption the picker suggests.
+fn listing_env_with_values() -> App {
     let mut app = listing_env();
     for event in [ch('e'), ch('j'), key(KeyCode::Enter), key(KeyCode::Enter)] {
         app.update(event);
@@ -725,13 +725,26 @@ fn values_whose_file_changed_are_replaced_with_file_encryption_and_noted() {
         files_list(&app).items()[0].encryption,
         Encryption::Values(_)
     ));
+    app
+}
+
+/// [`listing_env_with_values`] read again after `~/.a` is typed, with `~/.env` now `env`, and
+/// without the notes before the list is read again.
+fn reread_with_env(env: FileState) -> App {
+    let mut app = listing_env_with_values();
     type_path(&mut app, ".a");
     app.take_notes();
-    let changed = testing::dotenv(&[("API_TOKEN", true, true), ("DB_URL", true, false)]);
     app.update(done(Outcome::Files(vec![
         file_row(".a", Group::Other, addable(&[])),
-        file_row(".env", Group::Other, changed),
+        file_row(".env", Group::Other, env),
     ])));
+    app
+}
+
+#[test]
+fn values_whose_file_changed_are_replaced_with_file_encryption_and_noted() {
+    let changed = testing::dotenv(&[("API_TOKEN", true, true), ("DB_URL", true, false)]);
+    let mut app = reread_with_env(changed);
     assert_eq!(files_list(&app).items()[1].encryption, Encryption::File);
     assert_eq!(
         app.take_notes(),
@@ -743,6 +756,24 @@ fn values_whose_file_changed_are_replaced_with_file_encryption_and_noted() {
             ),
             Note::Info("Marked ~/.a to add.".to_owned()),
         ]
+    );
+}
+
+#[test]
+fn values_whose_file_can_no_longer_offer_any_are_replaced_saying_why() {
+    let not_dotenv = FileState::Addable(crate::ops::files::Scan {
+        warning: crate::sync::safety::SecretWarning::default(),
+        variables: crate::ops::files::Variables::Unparseable { line: 2 },
+    });
+    let mut app = reread_with_env(not_dotenv);
+    assert_eq!(files_list(&app).items()[1].encryption, Encryption::File);
+    assert_eq!(
+        app.take_notes()[0],
+        Note::Info(
+            "~/.env changed, so it will be added with the whole file encrypted. Line 2 of ~/.env \
+             is not NAME=value, so its values cannot be encrypted."
+                .to_owned()
+        )
     );
 }
 
@@ -1158,6 +1189,12 @@ fn pressed(app: &mut App, events: impl IntoIterator<Item = Event>) {
 /// be read.
 fn choose_to_convert(app: &mut App, steps: impl IntoIterator<Item = Event>) {
     pressed(app, [ch('e')]);
+    choose_to_convert_from_menu(app, steps);
+}
+
+/// Presses `steps` in the open encryption menu of `~/.env`, then Enter, expecting the file to be
+/// read.
+fn choose_to_convert_from_menu(app: &mut App, steps: impl IntoIterator<Item = Event>) {
     pressed(app, steps);
     assert!(matches!(
         app.update(key(KeyCode::Enter)),
@@ -1166,25 +1203,41 @@ fn choose_to_convert(app: &mut App, steps: impl IntoIterator<Item = Event>) {
 }
 
 #[test]
-fn e_on_a_tracked_file_opens_the_menu_on_its_encryption_and_the_same_choice_does_nothing() {
-    let mut app = testing::listing_tracked_env(Encryption::File);
-    pressed(&mut app, [ch('e')]);
-    assert!(matches!(
-        files_list(&app).panel(),
-        Some(Panel::Encryption(EncryptionChoice::File))
-    ));
-    pressed(&mut app, [ch('j'), ch('k'), key(KeyCode::Enter)]);
-    assert!(matches!(app.screen(), Screen::Files(_)));
-    assert!(files_list(&app).panel().is_none());
-    assert_eq!(app.running_label(), None);
+fn e_on_a_tracked_file_opens_the_menu_on_its_encryption_and_the_same_choice_says_so() {
+    // The step stays on the choice the menu opens on: File is at the top and None at the bottom.
+    for (encryption, choice, step, already) in [
+        (
+            Encryption::File,
+            EncryptionChoice::File,
+            ch('k'),
+            "~/.env is already encrypted.",
+        ),
+        (
+            Encryption::None,
+            EncryptionChoice::None,
+            ch('j'),
+            "~/.env is already not encrypted.",
+        ),
+    ] {
+        let mut app = testing::listing_tracked_env(encryption.clone());
+        pressed(&mut app, [ch('e')]);
+        assert!(matches!(files_list(&app).panel(), Some(Panel::Encryption(c)) if *c == choice));
+        choose_to_convert_from_menu(&mut app, [step]);
+        pressed(
+            &mut app,
+            [done(Outcome::Inspected(testing::env_inspection(
+                encryption,
+            )))],
+        );
+        assert!(matches!(app.screen(), Screen::Files(_)), "nothing is asked");
+        assert_eq!(
+            app.take_notes(),
+            [Note::Heading("Files"), Note::Info(already.to_owned())]
+        );
+    }
 
     let mut app = testing::listing_tracked_env(Encryption::None);
-    pressed(&mut app, [ch('e')]);
-    assert!(matches!(
-        files_list(&app).panel(),
-        Some(Panel::Encryption(EncryptionChoice::None))
-    ));
-    pressed(&mut app, [ch('k')]);
+    pressed(&mut app, [ch('e'), ch('k')]);
     assert!(
         matches!(
             files_list(&app).panel(),
@@ -1192,9 +1245,6 @@ fn e_on_a_tracked_file_opens_the_menu_on_its_encryption_and_the_same_choice_does
         ),
         "values can be chosen before the file is read"
     );
-    pressed(&mut app, [ch('j'), key(KeyCode::Enter)]);
-    assert!(files_list(&app).panel().is_none());
-    assert_eq!(app.take_notes(), []);
 }
 
 #[test]
@@ -2342,6 +2392,24 @@ fn a_conflict_is_noted_with_its_diff_then_asked() {
         let mut app = asking(Question::Choose(one_removed));
         assert_eq!(app.take_notes()[1], Note::Info(info.to_owned()));
     }
+}
+
+#[test]
+fn a_file_this_mac_no_longer_syncs_is_compared_with_its_home_file() {
+    let mut conflict = testing::conflict(ConflictKind::Repository, None, Some(b"a\nb\n"));
+    conflict.home_file = Some(b"a\n".to_vec());
+    let mut app = asking(Question::Choose(conflict));
+    let notes = app.take_notes();
+    let Note::Diff(lines) = &notes[2] else {
+        panic!("{notes:?}");
+    };
+    assert_eq!(lines[0].text, "- this Mac · + the remote");
+    let changed: Vec<_> = lines
+        .iter()
+        .filter(|l| matches!(l.kind, DiffKind::Added | DiffKind::Removed))
+        .map(|l| (l.kind, l.text.as_str()))
+        .collect();
+    assert_eq!(changed, [(DiffKind::Added, "b")]);
 }
 
 #[test]

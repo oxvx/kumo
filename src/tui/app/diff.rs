@@ -137,11 +137,10 @@ pub(crate) fn lines(
     let diff = TextDiff::from_lines(old_text, new_text);
     let groups = diff.grouped_ops(CONTEXT_LINES);
     if groups.is_empty() {
-        let one_forgotten = matches!(old, Shown::Forgotten) != matches!(new, Shown::Forgotten);
-        lines.push(remark(if one_forgotten {
-            "The other version is an empty file."
-        } else {
-            "The two versions are the same."
+        lines.push(remark(match (&old, &new) {
+            (Shown::Forgotten, Shown::Text(_)) => format!("{other}: empty file"),
+            (Shown::Text(_), Shown::Forgotten) => format!("{ours}: empty file"),
+            _ => "The two versions are the same.".to_owned(),
         }));
         return lines;
     }
@@ -299,7 +298,11 @@ mod tests {
         assert_eq!(added.len(), 2);
         assert_eq!(
             super::lines(ConflictKind::Repository, None, Some(b""))[1].text,
-            "The other version is an empty file."
+            "the remote: empty file"
+        );
+        assert_eq!(
+            super::lines(ConflictKind::Repository, Some(b""), None)[1].text,
+            "this Mac: empty file"
         );
     }
 
@@ -627,17 +630,29 @@ mod tests {
         Ok(())
     }
 
-    /// Checks that `lines`, for versions `old` and `new` with the same text, is the remark naming
-    /// the sides and a remark saying they are the same, or that the one version there is empty.
-    fn check_identical(lines: &[DiffLine], old: &Shown, new: &Shown) -> Result<(), TestCaseError> {
-        let one_forgotten = matches!(old, Shown::Forgotten) != matches!(new, Shown::Forgotten);
-        let same = if one_forgotten {
-            "The other version is an empty file."
-        } else {
-            "The two versions are the same."
+    /// Checks that `lines`, for versions `old` and `new` of a conflict of `kind` with the same
+    /// text, is the remark naming the sides and a remark saying they are the same, or naming the
+    /// side whose one version there is an empty file.
+    fn check_identical(
+        lines: &[DiffLine],
+        kind: ConflictKind,
+        old: &Shown,
+        new: &Shown,
+    ) -> Result<(), TestCaseError> {
+        let same = match (old, new) {
+            (Shown::Forgotten, Shown::Text(_)) => {
+                format!("{}: empty file", choice_label(kind, Choice::Theirs))
+            }
+            (Shown::Text(_), Shown::Forgotten) => {
+                format!("{}: empty file", choice_label(kind, Choice::Mine))
+            }
+            _ => "The two versions are the same.".to_owned(),
         };
         prop_assert_eq!(lines[0].kind, DiffKind::Remark);
-        prop_assert_eq!(rows(lines)[1..].to_vec(), [(DiffKind::Remark, None, same)]);
+        prop_assert_eq!(
+            rows(lines)[1..].to_vec(),
+            [(DiffKind::Remark, None, same.as_str())]
+        );
         Ok(())
     }
 
@@ -753,7 +768,7 @@ mod tests {
         let (old, new) = (Shown::of(mine), Shown::of(theirs));
         match (old.text(), new.text()) {
             (Some(old_text), Some(new_text)) if old_text == new_text => {
-                check_identical(&lines, &old, &new)
+                check_identical(&lines, kind, &old, &new)
             }
             (Some(old_text), Some(new_text)) => check_compared(&lines, old_text, new_text),
             _ => check_not_compared(&lines),

@@ -964,6 +964,24 @@ fn git_in_the_c_locale_keeps_non_ascii_paths_file_names_and_messages() {
 }
 
 #[test]
+fn a_path_only_the_second_parent_of_a_merge_had_is_found_in_history() {
+    let remote = Remote::new();
+    let m = Machine::new("Test A");
+    let git = m.clone_remote(&remote);
+    commit_file(&m, &git, "base.txt", b"base\n", "Base");
+    let main = git.branch().unwrap();
+    m.run_git(&["checkout", "--quiet", "-b", "side"]);
+    commit_file(&m, &git, "entries/x.toml", b"x\n", "Add x");
+    m.run_git(&["rm", "--quiet", "entries/x.toml"]);
+    m.run_git(&["commit", "--quiet", "-m", "Remove x"]);
+    m.run_git(&["checkout", "--quiet", &main]);
+    commit_file(&m, &git, "other.txt", b"other\n", "Other");
+    m.run_git(&["merge", "--quiet", "--no-ff", "-m", "Merge", "side"]);
+    assert!(git.path_in_history("entries/x.toml").unwrap());
+    assert!(!git.path_in_history("entries/never.toml").unwrap());
+}
+
+#[test]
 fn git_without_the_command_line_tools_is_reported_even_where_exit_1_means_no() {
     let messages = [
         "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools), \

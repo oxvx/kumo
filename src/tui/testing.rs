@@ -229,6 +229,7 @@ pub(crate) fn listing(rows: Vec<FileRow>) -> App {
 }
 
 /// A conflict at `~/.zshrc` whose versions hold `mine` and `theirs`; `None` is a removed side.
+/// It has no home file to show in place of a removed version.
 pub(crate) fn conflict(kind: ConflictKind, mine: Option<&[u8]>, theirs: Option<&[u8]>) -> Conflict {
     let version = |bytes: &[u8]| Version {
         entry: Entry {
@@ -243,6 +244,7 @@ pub(crate) fn conflict(kind: ConflictKind, mine: Option<&[u8]>, theirs: Option<&
         mine: mine.map(version),
         theirs: theirs.map(version),
         first_sync: false,
+        home_file: None,
     }
 }
 

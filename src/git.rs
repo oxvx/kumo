@@ -800,6 +800,13 @@ impl Git {
         })
     }
 
+    /// Whether a commit reachable from `HEAD` changes `path`, a path in the repository without
+    /// pathspec magic, following every parent of a merge.
+    pub fn path_in_history(&self, path: &str) -> Result<bool> {
+        let args = ["rev-list", "-n", "1", "--full-history", "HEAD", "--", path];
+        Ok(!self.run("rev-list", &args)?.is_empty())
+    }
+
     /// `None` when `rev` does not name a commit.
     fn verify_commit(&self, rev: &str) -> Result<Option<CommitId>> {
         let out = self.output(&["rev-parse", "-q", "--verify", &format!("{rev}^{{commit}}")])?;

@@ -112,6 +112,10 @@ pub struct Conflict {
     pub theirs: Option<Version>,
     /// Whether this is a home conflict of an entry this machine has synced nothing of at its path.
     pub first_sync: bool,
+    /// For a repository conflict of an entry this machine removed, the home file at the path of
+    /// the remote's version, to compare that version with; `None` without one, and for any other
+    /// conflict. Choosing a side does not read it.
+    pub home_file: Option<Vec<u8>>,
 }
 
 impl Conflict {
@@ -131,6 +135,7 @@ impl fmt::Debug for Conflict {
             .field("mine_len", &len(&self.mine))
             .field("theirs_len", &len(&self.theirs))
             .field("first_sync", &self.first_sync)
+            .field("home_file_len", &self.home_file.as_ref().map(Vec::len))
             .finish()
     }
 }
@@ -197,6 +202,10 @@ pub struct SyncPlan {
     pub forget_edited: BTreeSet<HomePath>,
     /// The conflicting entries asked about, in that order.
     pub resolved: Vec<Resolved>,
+    /// The entries of the predicted merge that `HEAD` does not have but an earlier commit of this
+    /// machine's history did, whose home files already hold the merged content, in the order of
+    /// their paths. They are tracked again without writing their home files.
+    pub tracked_again: Vec<HomePath>,
     /// The conflicting entries merged without a question, in the order of their paths. They are in
     /// neither `send` nor `receive`; a merge that writes the home file has its permissions in
     /// `incoming`, and a merge that is committed counts as a sent file in `divergence` and
@@ -216,13 +225,14 @@ pub struct SyncPlan {
 
 impl SyncPlan {
     /// Whether the user is asked before the sync goes ahead: when the plan sends, receives,
-    /// forgets, resolves or merges an entry, when it weakens the encryption of an entry, when it
-    /// pushes or pulls a commit, or when the remote branch has no commits.
+    /// forgets, resolves, merges or tracks again an entry, when it weakens the encryption of an
+    /// entry, when it pushes or pulls a commit, or when the remote branch has no commits.
     fn needs_confirmation(&self) -> bool {
         !(self.send.is_empty()
             && self.receive.is_empty()
             && self.forget.is_empty()
             && self.resolved.is_empty()
+            && self.tracked_again.is_empty()
             && self.merged.is_empty()
             && self.weakened.is_empty()
             && self
@@ -481,5 +491,10 @@ mod tests {
             ..with(0, 0)
         };
         assert!(merging.needs_confirmation());
+        let tracking_again = SyncPlan {
+            tracked_again: vec!["~/.a".parse().unwrap()],
+            ..with(0, 0)
+        };
+        assert!(tracking_again.needs_confirmation());
     }
 }

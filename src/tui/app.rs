@@ -602,10 +602,15 @@ impl App {
                 };
                 match outcome {
                     Outcome::Files(rows) => {
-                        for path in list.refresh(rows) {
+                        for (path, variables) in list.refresh(rows) {
+                            let next = if variables.choosable() {
+                                "Press e to choose values again.".to_owned()
+                            } else {
+                                report::no_values(&path, &variables)
+                            };
                             self.note(Note::Info(format!(
                                 "{path} changed, so it will be added with the whole file \
-                                 encrypted. Press e to choose values again."
+                                 encrypted. {next}"
                             )));
                         }
                         if let Reread::Typed(path) = &reread {

@@ -255,6 +255,11 @@ impl Report {
                 details.extend(plan.merged.iter().map(|Merged { path, .. }| {
                     format!("Merged {path}{}", incoming_note(plan, path))
                 }));
+                details.extend(
+                    plan.tracked_again
+                        .iter()
+                        .map(|path| format!("Tracked {path} again")),
+                );
                 details.extend(backups.as_ref().map(backed_up));
                 report.warnings = plan_warnings(plan, "now");
                 report
@@ -342,10 +347,10 @@ impl Report {
     }
 }
 
-/// The counts and paths of `plan` when it moves, resolves or merges any file, with a note on each
-/// forgotten file edited on this Mac, the resolved and then the merged entries following the other
-/// paths, then its warnings, then the commits it pushes and pulls when there are any, or that the
-/// remote has none.
+/// The counts and paths of `plan` when it moves, resolves, merges or tracks again any file, with a
+/// note on each forgotten file edited on this Mac, the resolved, the merged and then the entries
+/// tracked again following the other paths, then its warnings, then the commits it pushes and
+/// pulls when there are any, or that the remote has none.
 pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
     let mut notes = Vec::new();
     let [send, receive, forget] = unresolved(plan);
@@ -353,7 +358,8 @@ pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
     let kept = plan.resolved.len() - forgotten;
     let any_forget = !forget.is_empty() || forgotten > 0;
     let moves = !(send.is_empty() && receive.is_empty() && forget.is_empty());
-    if moves || !plan.resolved.is_empty() || !plan.merged.is_empty() {
+    let tracked_again = &plan.tracked_again;
+    if moves || !plan.resolved.is_empty() || !plan.merged.is_empty() || !tracked_again.is_empty() {
         let mut counts = vec![
             format!("{} send", send.len()),
             format!("{} receive", receive.len()),
@@ -364,6 +370,9 @@ pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
         }
         if !plan.merged.is_empty() {
             counts.push(format!("{} merge", plan.merged.len()));
+        }
+        if !tracked_again.is_empty() {
+            counts.push(format!("{} track again", tracked_again.len()));
         }
         notes.push(Note::Info(counts.join(" · ")));
         for (kind, paths) in [("send", send), ("receive", receive), ("forget", forget)] {
@@ -387,6 +396,12 @@ pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
             notes.push(Note::Detail(format!(
                 "{:<PLAN_LABEL_CELLS$}{path}: edits from this Mac and {side} combined{note}",
                 "merge"
+            )));
+        }
+        for path in tracked_again {
+            notes.push(Note::Detail(format!(
+                "{:<PLAN_LABEL_CELLS$}{path} again; this Mac's file already matches",
+                "track"
             )));
         }
     }
@@ -650,7 +665,7 @@ fn missing_from<'a>(names: Vec<&'a str>, others: &[&str]) -> Vec<&'a str> {
 }
 
 /// What `conflict` is: for a repository conflict, which side changed it. Then how the two versions
-/// differ.
+/// differ, with the home file in place of the version of an entry this machine removed.
 pub(super) fn conflict_notes(conflict: &Conflict) -> Vec<Note> {
     let path = conflict.path();
     let info = match (conflict.kind, &conflict.mine, &conflict.theirs) {
@@ -665,11 +680,16 @@ pub(super) fn conflict_notes(conflict: &Conflict) -> Vec<Note> {
             format!("{path} changed on this Mac and on the remote since the last sync.")
         }
     };
+    let mine = conflict
+        .mine
+        .as_ref()
+        .map(|v| v.bytes.as_slice())
+        .or(conflict.home_file.as_deref());
     vec![
         Note::Info(info),
         Note::Diff(diff::lines(
             conflict.kind,
-            conflict.mine.as_ref().map(|v| v.bytes.as_slice()),
+            mine,
             conflict.theirs.as_ref().map(|v| v.bytes.as_slice()),
         )),
     ]
@@ -1441,6 +1461,48 @@ mod tests {
         );
         let merge = Report::from_sync(&SyncOutcome::NonEntryConflict);
         assert_eq!(merge.hint, Some(MERGE_HINT));
+    }
+
+    #[test]
+    fn entries_tracked_again_are_counted_and_named_last() {
+        let plan = SyncPlan {
+            receive: vec![path("~/.a")],
+            merged: vec![Merged {
+                path: path("~/.f"),
+                kind: ConflictKind::Repository,
+            }],
+            tracked_again: vec![path("~/.testrc")],
+            divergence: Some(crate::git::Divergence {
+                ahead: 0,
+                behind: 2,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            plan_notes(&plan),
+            [
+                Note::Info("0 send · 1 receive · 0 forget · 1 merge · 1 track again".to_owned()),
+                Note::Detail("receive ~/.a".to_owned()),
+                Note::Detail(
+                    "merge   ~/.f: edits from this Mac and the remote combined".to_owned()
+                ),
+                Note::Detail("track   ~/.testrc again; this Mac's file already matches".to_owned()),
+                Note::Info("0 commits to push · 2 commits to pull".to_owned()),
+            ]
+        );
+        assert_eq!(
+            Report::from_sync(&synced(plan)).details,
+            ["Received ~/.a", "Merged ~/.f", "Tracked ~/.testrc again"]
+        );
+
+        let only = SyncPlan {
+            tracked_again: vec![path("~/.testrc")],
+            ..Default::default()
+        };
+        assert_eq!(
+            plan_notes(&only)[0],
+            Note::Info("0 send · 0 receive · 0 forget · 1 track again".to_owned())
+        );
     }
 
     #[test]
