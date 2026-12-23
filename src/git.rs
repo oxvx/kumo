@@ -94,12 +94,13 @@ const WATCHDOG_SCRIPT: &str = "trap '' TERM TTIN TTOU; echo; read -r _; kill 0; 
 pub const MAX_BLOB_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Files and directories in `.git` that exist while an operation is stopped halfway, and the name
-/// of that operation.
-const OPERATION_MARKERS: [(&str, &str); 5] = [
+/// of that operation. The first one that exists names the operation.
+const OPERATION_MARKERS: [(&str, &str); 6] = [
     ("MERGE_HEAD", "merge"),
     ("CHERRY_PICK_HEAD", "cherry-pick"),
     ("REVERT_HEAD", "revert"),
     ("rebase-merge", "rebase"),
+    ("rebase-apply/applying", "am"),
     ("rebase-apply", "rebase"),
 ];
 
@@ -627,7 +628,7 @@ impl Git {
         self.run("merge --abort", &["merge", "--abort"]).map(drop)
     }
 
-    /// The operation stopped halfway in the repository: `merge`, `cherry-pick`, `revert` or
+    /// The operation stopped halfway in the repository: `merge`, `cherry-pick`, `revert`, `am` or
     /// `rebase`. Only looks for the files git leaves in `.git` meanwhile.
     pub fn operation_in_progress(&self) -> Result<Option<&'static str>> {
         let git_dir = self.work_tree.join(".git");
@@ -842,6 +843,7 @@ impl Git {
             child.wait_with_output()
         })
         .map_err(Error::GitSpawn)?;
+        let out = tools_checked(out)?;
         if out.status.success() {
             Ok(out.stdout)
         } else {
@@ -863,7 +865,8 @@ impl Git {
     }
 }
 
-/// A git command with the fixed environment and configuration, before its arguments.
+/// A git command with the fixed environment and configuration, before its arguments. git's
+/// messages stay in English: kumo matches them as text.
 fn base_command(git_env: &[(OsString, OsString)]) -> Command {
     let mut cmd = Command::new("git");
     for var in LOCAL_ENV_VARS.iter().chain(&PATHSPEC_ENV_VARS) {
@@ -871,18 +874,22 @@ fn base_command(git_env: &[(OsString, OsString)]) -> Command {
     }
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_SSH_COMMAND", SSH_COMMAND)
+        .env("LC_ALL", "C")
         .envs(git_env.iter().map(|(key, value)| (key, value)))
         .args(FIXED_CONFIG)
         .stdin(Stdio::null());
     cmd
 }
 
+/// Runs `cmd` and collects its output; [`Error::DeveloperToolsMissing`] when it failed for lack of
+/// the Command Line Tools.
 fn output(cmd: &mut Command) -> Result<Output> {
-    cmd.output().map_err(Error::GitSpawn)
+    tools_checked(cmd.output().map_err(Error::GitSpawn)?)
 }
 
 /// Runs `cmd` under a watchdog that `running` controls and collects its output.
-/// [`Error::Quitting`] when `cmd` did not succeed and `running` has been stopped.
+/// [`Error::Quitting`] when `cmd` did not succeed and `running` has been stopped, and
+/// [`Error::DeveloperToolsMissing`] as [`output`] gives it.
 fn network_output(cmd: &mut Command, running: &Running) -> Result<Output> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let (child, watchdog) = running.start(cmd)?;
@@ -891,6 +898,15 @@ fn network_output(cmd: &mut Command, running: &Running) -> Result<Output> {
     let out = out.map_err(Error::GitSpawn)?;
     if !out.status.success() && running.is_stopped() {
         return Err(Error::Quitting);
+    }
+    tools_checked(out)
+}
+
+/// `out`, or [`Error::DeveloperToolsMissing`] when the command failed with the message that the
+/// Command Line Tools are not installed.
+fn tools_checked(out: Output) -> Result<Output> {
+    if !out.status.success() && parse::developer_tools_missing(&out.stderr) {
+        return Err(Error::DeveloperToolsMissing);
     }
     Ok(out)
 }
@@ -998,6 +1014,7 @@ mod tests {
             ("GIT_CONFIG_COUNT", "2"),
             ("GIT_TERMINAL_PROMPT", "0"),
             ("GIT_SSH_COMMAND", "ssh -o BatchMode=yes"),
+            ("LC_ALL", "C"),
         ] {
             assert!(
                 envs.contains(&(set.0.to_owned(), Some(set.1.to_owned()))),

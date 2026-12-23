@@ -39,7 +39,43 @@ const SSH_HINT: &str = "kumo cannot ask for an SSH key passphrase or confirm a h
                         key to ssh-agent (ssh-add --apple-use-keychain), or connect to the host \
                         once in a terminal, then try again.";
 
-const NETWORK_HINT: &str = "Check the remote URL and your network, then try again.";
+/// The hint for a clone, fetch or push that failed for another reason.
+const NETWORK_HINT: &str = "Check your network and the remote, then sync again. To change the \
+                            URL: git -C ~/.kumo remote set-url origin <url>";
+
+/// [`NETWORK_HINT`] in a first run.
+const FIRST_RUN_NETWORK_HINT: &str = "Check the remote URL and your network, then try again.";
+
+/// Stderr lines of git that mean it would have had to ask for a user name or password.
+const CREDENTIAL_PROMPTS: [&str; 2] = ["could not read Username", "could not read Password"];
+
+const CREDENTIALS_HINT: &str = "kumo cannot ask for a user name or token; store yours with gh \
+                                auth login and gh auth setup-git, then try again.";
+
+const AUTH_FAILED_HINT: &str = "Update the credentials git has stored for the remote, for example \
+                                with gh auth login, then try again.";
+
+/// Stderr lines of git that mean the credentials cannot write to the remote repository.
+const WRITE_REFUSALS: [&str; 3] = [
+    "returned error: 403",
+    "Permission to ",
+    "marked as read only",
+];
+
+const NO_WRITE_HINT: &str = "These credentials cannot write to the remote repository. Give them \
+                             write access, then try again.";
+
+/// The hint for a remote repository that does not exist or that the account cannot reach, in a
+/// sync.
+const NOT_FOUND_HINT: &str = "Check that your account can reach the repository. To change the \
+                              URL: git -C ~/.kumo remote set-url origin <url>";
+
+/// [`NOT_FOUND_HINT`] in a first run.
+const FIRST_RUN_NOT_FOUND_HINT: &str =
+    "Check the URL and that your account can reach the repository, then try again.";
+
+const NO_ORIGIN_HINT: &str =
+    "Add the remote with git -C ~/.kumo remote add origin <url>, then sync again.";
 
 const PUSH_REFUSED_HINT: &str = "Check why the remote refuses pushes, such as its hooks or branch \
                                  protection. The changes stay committed on this Mac; sync again \
@@ -48,10 +84,6 @@ const PUSH_REFUSED_HINT: &str = "Check why the remote refuses pushes, such as it
 /// [`PUSH_REFUSED_HINT`] for a first run.
 const FIRST_RUN_PUSH_REFUSED_HINT: &str =
     "Check why the remote refuses pushes, such as its hooks or branch protection, then try again.";
-
-/// The hint for [`Error::PushRejected`] in a first run.
-const FIRST_RUN_PUSH_REJECTED_HINT: &str =
-    "Another push reached the remote while kumo was setting up; try again.";
 
 const MERGE_HINT: &str = "kumo merges only the files it tracks. Merge the remote with git in a \
                           terminal in ~/.kumo, then sync again.";
@@ -62,9 +94,21 @@ const CANNOT_ENCODE_HINT: &str = "Fix the file, or choose another encryption for
 const REMOTE_TOP_LEVEL_HINT: &str = "Nothing was changed. The data repository must hold no other \
                                      files; undo the change on the remote.";
 
-/// What git writes when it refuses the objects a fetch or a clone receives: when they fail
-/// `transfer.fsckObjects`, and when an item's mode does not match the type of its object.
-const FSCK_REFUSALS: [&str; 2] = ["fsck error", "index-pack failed"];
+/// What git writes when the objects a fetch or a clone receives fail `transfer.fsckObjects`.
+const FSCK_ERROR: &str = "fsck error";
+
+/// What git writes when it cannot store the objects a fetch or a clone receives: when an item's
+/// mode does not match the type of its object, and also when the transfer stopped, which one of
+/// [`TRANSFER_FAILURES`] then tells.
+const INDEX_PACK_FAILED: &str = "index-pack failed";
+
+/// What git writes when a transfer stopped before all its objects arrived or could be written.
+const TRANSFER_FAILURES: [&str; 4] = [
+    "early EOF",
+    "unexpected disconnect",
+    "RPC failed",
+    "No space left on device",
+];
 
 /// The hint for a commit from the remote with files kumo does not write.
 const REMOTE_LAYOUT_HINT: &str =
@@ -146,11 +190,16 @@ impl Report {
     /// [`Report::from_error`] for a failed first run.
     pub(crate) fn from_first_run_error(error: &Error) -> Self {
         let mut report = Self::from_error(error);
-        match error {
-            Error::PushRefused { .. } => report.hint = Some(FIRST_RUN_PUSH_REFUSED_HINT),
-            Error::PushRejected => report.hint = Some(FIRST_RUN_PUSH_REJECTED_HINT),
-            _ => {}
+        if matches!(error, Error::PushRejected) {
+            "the remote changed while kumo was setting it up".clone_into(&mut report.message);
+            report.hint = Some("Try again.");
         }
+        report.hint = report.hint.map(|hint| match hint {
+            PUSH_REFUSED_HINT => FIRST_RUN_PUSH_REFUSED_HINT,
+            NETWORK_HINT => FIRST_RUN_NETWORK_HINT,
+            NOT_FOUND_HINT => FIRST_RUN_NOT_FOUND_HINT,
+            hint => hint,
+        });
         report
     }
 
@@ -739,27 +788,21 @@ fn backed_up(backups: &BackupReport) -> String {
 fn hint(error: &Error) -> Option<&'static str> {
     match error {
         Error::Git {
-            command: "clone" | "fetch" | "push",
+            command: command @ ("clone" | "fetch" | "push"),
             stderr,
             ..
-        } if SSH_REFUSALS.iter().any(|refusal| stderr.contains(refusal)) => Some(SSH_HINT),
-        Error::Git {
-            command: "clone" | "fetch",
-            stderr,
-            ..
-        } if FSCK_REFUSALS.iter().any(|refusal| stderr.contains(refusal)) => {
-            Some(REMOTE_LAYOUT_HINT)
-        }
-        Error::Git {
-            command: "clone" | "fetch" | "push",
-            ..
-        } => Some(NETWORK_HINT),
+        } => Some(remote_hint(command, stderr)),
         Error::PushRefused { .. } => Some(PUSH_REFUSED_HINT),
-        Error::Locked { .. } => Some("Quit the other kumo first."),
-        Error::OperationInProgress(_) => Some(
-            "Finish or abort it in a terminal in ~/.kumo first, for example with git merge \
-             --abort.",
+        Error::DeveloperToolsMissing => {
+            Some("Install them with xcode-select --install, then try again.")
+        }
+        Error::DetachedHead => Some("Switch to your branch with git -C ~/.kumo switch <branch>."),
+        Error::RemoteDetachedHead => Some(
+            "Point the remote's HEAD at a branch with git symbolic-ref HEAD refs/heads/<branch>, \
+             or use another remote.",
         ),
+        Error::Locked { .. } => Some("Quit the other kumo first."),
+        Error::OperationInProgress(operation) => Some(abort_hint(operation)),
         Error::RemoteHasDataKey => Some("Choose Sync in the menu, then add the file again."),
         Error::RemoteKeyChanged => Some(REMOTE_KEY_HINT),
         Error::CannotEncode { .. } => Some(CANNOT_ENCODE_HINT),
@@ -773,6 +816,54 @@ fn hint(error: &Error) -> Option<&'static str> {
             Some(source_hint(*from, REMOTE_LIMIT_HINT))
         }
         _ => None,
+    }
+}
+
+/// The hint, as in a sync, for a clone, fetch or push `command` that failed with `stderr`.
+/// [`Report::from_first_run_error`] replaces the hints that fit only a sync.
+fn remote_hint(command: &str, stderr: &str) -> &'static str {
+    let has = |lines: &[&str]| lines.iter().any(|line| stderr.contains(line));
+    if has(&SSH_REFUSALS) {
+        SSH_HINT
+    } else if command != "push"
+        && (stderr.contains(FSCK_ERROR)
+            || (stderr.contains(INDEX_PACK_FAILED) && !has(&TRANSFER_FAILURES)))
+    {
+        REMOTE_LAYOUT_HINT
+    } else if has(&CREDENTIAL_PROMPTS) {
+        CREDENTIALS_HINT
+    } else if stderr.contains("Authentication failed") {
+        AUTH_FAILED_HINT
+    } else if has(&WRITE_REFUSALS) {
+        NO_WRITE_HINT
+    } else if stderr.contains("Repository not found")
+        || (stderr.contains("repository '") && stderr.contains("' not found"))
+    {
+        NOT_FOUND_HINT
+    } else if stderr.contains("'origin' does not appear to be a git repository") {
+        NO_ORIGIN_HINT
+    } else {
+        NETWORK_HINT
+    }
+}
+
+/// The hint for a git `operation` stopped halfway in the data repository.
+fn abort_hint(operation: &str) -> &'static str {
+    macro_rules! abort_with {
+        ($operation:literal) => {
+            concat!(
+                "Finish or abort it in a terminal in ~/.kumo first, for example with git ",
+                $operation,
+                " --abort."
+            )
+        };
+    }
+    match operation {
+        "cherry-pick" => abort_with!("cherry-pick"),
+        "revert" => abort_with!("revert"),
+        "rebase" => abort_with!("rebase"),
+        "am" => abort_with!("am"),
+        _ => abort_with!("merge"),
     }
 }
 
@@ -842,10 +933,124 @@ mod tests {
             Some(FIRST_RUN_PUSH_REFUSED_HINT)
         );
         let rejected = Report::from_first_run_error(&Error::PushRejected);
-        assert_eq!(rejected.hint, Some(FIRST_RUN_PUSH_REJECTED_HINT));
-        assert_eq!(Report::from_error(&Error::PushRejected).hint, None);
+        assert_eq!(
+            rejected.message,
+            "the remote changed while kumo was setting it up"
+        );
+        assert_eq!(rejected.hint, Some("Try again."));
+        let in_sync = Report::from_error(&Error::PushRejected);
+        assert_eq!(in_sync.message, "the remote has new changes; sync again");
+        assert_eq!(in_sync.hint, None);
         let network = Report::from_first_run_error(&git("push", "fatal: unable to access"));
-        assert_eq!(network.hint, Some(NETWORK_HINT));
+        assert_eq!(network.hint, Some(FIRST_RUN_NETWORK_HINT));
+    }
+
+    #[test]
+    fn remote_failures_get_a_hint_for_their_cause() {
+        let cases = [
+            (
+                "fatal: could not read Username for 'https://github.com': terminal prompts \
+                 disabled",
+                CREDENTIALS_HINT,
+            ),
+            (
+                "fatal: could not read Password for 'https://u@host': terminal prompts disabled",
+                CREDENTIALS_HINT,
+            ),
+            (
+                "remote: Invalid username or token.\nfatal: Authentication failed for \
+                 'https://github.com/u/r.git/'",
+                AUTH_FAILED_HINT,
+            ),
+            (
+                "remote: Permission to u/r.git denied to v.\nfatal: unable to access \
+                 'https://github.com/u/r.git/': The requested URL returned error: 403",
+                NO_WRITE_HINT,
+            ),
+            (
+                "ERROR: Permission to u/r.git denied to v.\nfatal: Could not read from remote \
+                 repository.",
+                NO_WRITE_HINT,
+            ),
+            (
+                "remote: Repository not found.\nfatal: repository 'https://github.com/u/r.git/' \
+                 not found",
+                NOT_FOUND_HINT,
+            ),
+            (
+                "ERROR: The key you are authenticating with has been marked as read only.\n\
+                 fatal: Could not read from remote repository.",
+                NO_WRITE_HINT,
+            ),
+            (
+                "fatal: unable to access 'https://host/x.git/': The requested URL returned \
+                 error: 403",
+                NO_WRITE_HINT,
+            ),
+            (
+                "fatal: repository 'https://host/x.git/' not found",
+                NOT_FOUND_HINT,
+            ),
+            (
+                "ERROR: Repository not found.\nfatal: Could not read from remote repository.",
+                NOT_FOUND_HINT,
+            ),
+            (
+                "fatal: 'origin' does not appear to be a git repository\nfatal: Could not read \
+                 from remote repository.",
+                NO_ORIGIN_HINT,
+            ),
+            (
+                "fatal: unable to access 'https://host/': Could not resolve host",
+                NETWORK_HINT,
+            ),
+        ];
+        for (stderr, expected) in cases {
+            for command in ["fetch", "push"] {
+                let report = Report::from_error(&git(command, stderr));
+                assert_eq!(report.hint, Some(expected), "{command}: {stderr}");
+            }
+        }
+        let first_run = |stderr| Report::from_first_run_error(&git("clone", stderr)).hint;
+        assert_eq!(
+            first_run("remote: Repository not found."),
+            Some(FIRST_RUN_NOT_FOUND_HINT)
+        );
+        assert_eq!(
+            first_run("fatal: Could not resolve host"),
+            Some(FIRST_RUN_NETWORK_HINT)
+        );
+        assert_eq!(
+            first_run("fatal: could not read Username"),
+            Some(CREDENTIALS_HINT)
+        );
+        assert_eq!(
+            Report::from_error(&git("push", "fsck error in packed object")).hint,
+            Some(NETWORK_HINT)
+        );
+    }
+
+    #[test]
+    fn an_operation_in_progress_gets_the_abort_command_of_that_operation() {
+        for operation in ["merge", "cherry-pick", "revert", "rebase", "am"] {
+            let hint = Report::from_error(&Error::OperationInProgress(operation))
+                .hint
+                .unwrap();
+            assert!(
+                hint.ends_with(&format!("git {operation} --abort.")),
+                "{hint}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_command_line_tools_and_detached_heads_get_the_command_that_fixes_them() {
+        let hint = |error| Report::from_error(&error).hint.unwrap();
+        assert!(hint(Error::DeveloperToolsMissing).contains("xcode-select --install"));
+        assert!(hint(Error::DetachedHead).contains("git -C ~/.kumo switch <branch>"));
+        assert!(
+            hint(Error::RemoteDetachedHead).contains("git symbolic-ref HEAD refs/heads/<branch>")
+        );
     }
 
     #[test]
@@ -905,6 +1110,25 @@ mod tests {
                     Some(REMOTE_LAYOUT_HINT)
                 );
             }
+        }
+        let stopped = [
+            "fatal: early EOF\nfatal: index-pack failed",
+            "error: RPC failed; curl 18 transfer closed\nfatal: index-pack failed",
+            "fetch-pack: unexpected disconnect while reading sideband packet\n\
+             fatal: index-pack failed",
+            "fatal: write error: No space left on device\nfatal: index-pack failed",
+        ];
+        for stderr in stopped {
+            assert_eq!(
+                Report::from_error(&git("fetch", stderr)).hint,
+                Some(NETWORK_HINT),
+                "{stderr}"
+            );
+            assert_eq!(
+                Report::from_first_run_error(&git("clone", stderr)).hint,
+                Some(FIRST_RUN_NETWORK_HINT),
+                "{stderr}"
+            );
         }
     }
 

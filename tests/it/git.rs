@@ -919,6 +919,76 @@ fn reset_keep_moves_the_branch_and_its_files() {
 }
 
 #[test]
+fn git_in_the_c_locale_keeps_non_ascii_paths_file_names_and_messages() {
+    let remote = Remote::new();
+    let m = Machine::new("Test A");
+    let home = m.home().join("홈 e\u{301}");
+    std::fs::create_dir(&home).unwrap();
+    let work = home.join("repo");
+    let git = Git::clone_repo(remote.url(), &work, &m.env.git_env, &Running::default()).unwrap();
+    std::fs::write(work.join("메모.txt"), "x\n").unwrap();
+    git.stage(&["메모.txt"]).unwrap();
+    let commit = git.commit("Add 메모 from 맥북").unwrap().unwrap();
+    git.push().unwrap();
+    git.fetch().unwrap();
+    assert_eq!(git.upstream_head().unwrap(), Some(commit.clone()));
+    let names: Vec<String> = git
+        .list_top(&commit)
+        .unwrap()
+        .into_iter()
+        .map(|item| item.name)
+        .collect();
+    assert_eq!(names, ["메모.txt"]);
+    let subject = run_git(&work, &m.env.git_env, &["log", "-1", "--format=%s"]);
+    assert_eq!(
+        String::from_utf8(subject).unwrap().trim_end(),
+        "Add 메모 from 맥북"
+    );
+}
+
+#[test]
+fn git_without_the_command_line_tools_is_reported_even_where_exit_1_means_no() {
+    let messages = [
+        "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools), \
+         missing xcrun at: /Library/Developer/CommandLineTools/usr/bin/xcrun",
+        "xcode-select: note: No developer tools were found, requesting install.",
+    ];
+    for message in messages {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("git");
+        std::fs::write(&fake, format!("#!/bin/sh\necho '{message}' >&2\nexit 1\n")).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = [(
+            "PATH".into(),
+            format!("{}:/bin", dir.path().display()).into(),
+        )];
+        let git = Git::new(dir.path(), &env);
+        assert!(
+            matches!(git.head(), Err(Error::DeveloperToolsMissing)),
+            "{message}"
+        );
+        assert!(
+            matches!(git.branch(), Err(Error::DeveloperToolsMissing)),
+            "{message}"
+        );
+        assert!(
+            matches!(
+                git.tree_sizes(&["HEAD:".to_owned()]),
+                Err(Error::DeveloperToolsMissing)
+            ),
+            "{message}"
+        );
+        assert!(
+            matches!(
+                Git::clone_repo("/r.git", &dir.path().join("c"), &env, &Running::default()),
+                Err(Error::DeveloperToolsMissing)
+            ),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn a_missing_git_program_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let env = [("PATH".into(), dir.path().into())];

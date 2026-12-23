@@ -120,6 +120,18 @@ fn begin_refuses_an_operation_in_progress_or_a_detached_head() {
         Err(Error::OperationInProgress("rebase"))
     ));
     std::fs::remove_dir(a.repo().join(".git/rebase-merge")).unwrap();
+    let apply = a.repo().join(".git/rebase-apply");
+    std::fs::create_dir(&apply).unwrap();
+    assert!(matches!(
+        RepoWrite::begin(&ctx, &start),
+        Err(Error::OperationInProgress("rebase"))
+    ));
+    std::fs::write(apply.join("applying"), "").unwrap();
+    assert!(matches!(
+        RepoWrite::begin(&ctx, &start),
+        Err(Error::OperationInProgress("am"))
+    ));
+    std::fs::remove_dir_all(&apply).unwrap();
 
     a.run_git(&["checkout", "--quiet", "--detach"]);
     assert!(matches!(

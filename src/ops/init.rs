@@ -39,7 +39,10 @@ pub fn first_run(
     let git = Git::clone_repo(url, pending.path(), &env.git_env, running)?;
     let pending_paths = Paths::of_repo(pending.path());
     let lock = Lock::acquire(&pending_paths.lock)?;
-    git.branch()?;
+    match git.branch() {
+        Err(Error::DetachedHead) => return Err(Error::RemoteDetachedHead),
+        other => other?,
+    };
     let (state, initialized) = match git.head()? {
         None if git.has_remote_branches()? => return Err(Error::NotADataRepo),
         None => (commit_initial(&git, &machine_name)?, true),

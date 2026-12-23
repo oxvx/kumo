@@ -201,6 +201,16 @@ pub(crate) fn push_stderr(stderr: &[u8]) -> String {
     sanitize_stderr(&kept.join(&b'\n'))
 }
 
+/// Whether `stderr` is macOS's message that the Command Line Tools, which `/usr/bin/git` needs, are
+/// not installed: a line starting with `xcrun: error:`, or with `xcode-select:` and holding
+/// `No developer tools`.
+pub(crate) fn developer_tools_missing(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr).lines().any(|line| {
+        line.starts_with("xcrun: error:")
+            || (line.starts_with("xcode-select:") && line.contains("No developer tools"))
+    })
+}
+
 /// What starts the output [`sanitize_stderr`] cut.
 const CUT_MARK: &str = "…";
 
@@ -519,6 +529,26 @@ mod tests {
             push_stderr(b"error: failed to push some refs to '/r.git'\n"),
             ""
         );
+    }
+
+    #[test]
+    fn finds_the_message_of_missing_command_line_tools_only_at_the_start_of_a_line() {
+        for found in [
+            "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools)",
+            "warning: x\nxcode-select: note: No developer tools were found, requesting install.",
+        ] {
+            assert!(developer_tools_missing(found.as_bytes()), "{found}");
+        }
+        for not_found in [
+            "remote: xcrun: error: x",
+            "xcode-select: error: tool 'xcodebuild' requires Xcode",
+            "fatal: No developer tools",
+        ] {
+            assert!(
+                !developer_tools_missing(not_found.as_bytes()),
+                "{not_found}"
+            );
+        }
     }
 
     #[test]

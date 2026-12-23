@@ -159,6 +159,10 @@ pub enum Error {
     #[error("cannot run git; is it installed?")]
     GitSpawn(#[source] std::io::Error),
 
+    /// git failed with the message of macOS that the Command Line Tools are not installed.
+    #[error("git needs the Command Line Tools, which are not installed")]
+    DeveloperToolsMissing,
+
     /// A network git command was not started, or was ended, because kumo is quitting.
     #[error("kumo is quitting; git was stopped")]
     Quitting,
@@ -185,6 +189,9 @@ pub enum Error {
 
     #[error("the data repository is not on a branch")]
     DetachedHead,
+
+    #[error("the HEAD of the remote is not on a branch")]
+    RemoteDetachedHead,
 
     #[error("this Mac has no name yet")]
     MachineNotSet,

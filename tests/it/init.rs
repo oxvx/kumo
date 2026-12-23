@@ -289,7 +289,10 @@ fn a_detached_remote_head_is_refused() {
     remote.run_git(&["update-ref", "--no-deref", "HEAD", first.as_str()]);
 
     let m = Machine::new("Test A");
-    assert!(matches!(m.try_first_run(&remote), Err(Error::DetachedHead)));
+    assert!(matches!(
+        m.try_first_run(&remote),
+        Err(Error::RemoteDetachedHead)
+    ));
     assert_nothing_left(&m);
 }
 
