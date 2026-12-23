@@ -22,6 +22,8 @@ pub struct RepoStatus {
     pub last_sync: Option<u64>,
     /// Commits at `HEAD` that the last fetched upstream does not have. `None` without an upstream.
     pub unpushed: Option<u32>,
+    /// The URL of the remote `origin`, as [`Git::remote_url`] gives it.
+    pub remote_url: Option<String>,
 }
 
 /// Reads the status from `HEAD`, the state and the last fetched upstream.
@@ -40,6 +42,7 @@ pub fn status(ctx: &Ctx) -> Result<RepoStatus> {
         tracked,
         last_sync: State::load(&ctx.paths().state)?.last_sync,
         unpushed,
+        remote_url: git.remote_url()?,
     })
 }
 

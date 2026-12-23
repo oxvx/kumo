@@ -419,6 +419,19 @@ impl Git {
             })
     }
 
+    /// The URL of the remote `origin` as the repository's config holds it, with any user name or
+    /// token hidden by [`parse::redact_remote_url`], then made safe to show by
+    /// [`parse::sanitize_stderr`]; `None` without one.
+    pub fn remote_url(&self) -> Result<Option<String>> {
+        let out = self.output(&["config", "--local", "--get", "remote.origin.url"])?;
+        if !exit_zero_or_one("config", &out)? {
+            return Ok(None);
+        }
+        let url = String::from_utf8_lossy(&out.stdout);
+        let hidden = parse::redact_remote_url(url.trim_end_matches('\n'));
+        Ok(Some(parse::sanitize_stderr(hidden.as_bytes())))
+    }
+
     /// The last fetched commit of `origin/<current branch>`.
     pub fn upstream_head(&self) -> Result<Option<CommitId>> {
         self.verify_commit(&format!("refs/remotes/origin/{}", self.branch()?))

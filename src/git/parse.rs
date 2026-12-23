@@ -266,6 +266,14 @@ fn split_around_user_info(url: &str) -> Option<(&str, &str)> {
     Some((scheme, &rest[rest.rfind('@')?..]))
 }
 
+/// Whether `url` is an `http` or `https` URL with an `@` after `://`, as a user name or token
+/// before the host gives it.
+pub(crate) fn http_url_has_user_info(url: &str) -> bool {
+    split_around_user_info(url).is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    })
+}
+
 /// `url`, one remote URL, with everything between its first `://` and its last `@` replaced by
 /// `***`.
 pub(crate) fn redact_remote_url(url: &str) -> String {
@@ -577,6 +585,26 @@ mod tests {
             sanitize_stderr(b"see https://u:p/a/s/s@host/x and https://v:w@h2"),
             "see https://***@host/x and https://***@h2"
         );
+    }
+
+    #[test]
+    fn finds_user_info_only_in_http_urls() {
+        for with in [
+            "https://u:tok@github.com/u/r.git",
+            "https://tok@github.com/u/r.git",
+            "HTTP://u:pa/ss@host/r.git",
+        ] {
+            assert!(http_url_has_user_info(with), "{with}");
+        }
+        for without in [
+            "https://github.com/u/.kumo.git",
+            "ssh://git@github.com/u/r.git",
+            "git@github.com:u/r.git",
+            "/srv/remote.git",
+            "file:///srv/r@x.git",
+        ] {
+            assert!(!http_url_has_user_info(without), "{without}");
+        }
     }
 
     #[test]

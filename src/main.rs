@@ -8,9 +8,19 @@ use kumo::env::{Clock, Env};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+const USAGE: &str = "Usage: kumo [--version | --help]
+
+Syncs your dotfiles between your Macs through your own git repository.
+Run kumo without arguments in a terminal to open it.
+
+Options:
+  -v, --version  Print the version
+  -h, --help     Print this help";
+
 #[derive(PartialEq, Eq, Debug)]
 enum Cli {
     Version,
+    Help,
     Run,
 }
 
@@ -30,11 +40,13 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Cli, UnknownArg> {
     let Some(first) = args.next() else {
         return Ok(Cli::Run);
     };
-    if first != "--version" && first != "-v" {
-        return Err(unknown(first));
-    }
+    let cli = match first.to_str() {
+        Some("--version" | "-v") => Cli::Version,
+        Some("--help" | "-h") => Cli::Help,
+        _ => return Err(unknown(first)),
+    };
     match args.next() {
-        None => Ok(Cli::Version),
+        None => Ok(cli),
         Some(extra) => Err(unknown(extra)),
     }
 }
@@ -54,6 +66,10 @@ fn main() -> ExitCode {
     match parse(std::env::args_os().skip(1)) {
         Ok(Cli::Version) => {
             println!("kumo {VERSION}");
+            ExitCode::SUCCESS
+        }
+        Ok(Cli::Help) => {
+            println!("{USAGE}");
             ExitCode::SUCCESS
         }
         Ok(Cli::Run) => {
@@ -94,8 +110,10 @@ mod tests {
         assert_eq!(parsed(&[]), Ok(Cli::Run));
         assert_eq!(parsed(&["--version"]), Ok(Cli::Version));
         assert_eq!(parsed(&["-v"]), Ok(Cli::Version));
-        assert_eq!(parsed(&["--help"]), unknown("--help"));
+        assert_eq!(parsed(&["--help"]), Ok(Cli::Help));
+        assert_eq!(parsed(&["-h"]), Ok(Cli::Help));
         assert_eq!(parsed(&["--version", "x"]), unknown("x"));
+        assert_eq!(parsed(&["--help", "x"]), unknown("x"));
         assert_eq!(parsed(&["sync"]), unknown("sync"));
     }
 

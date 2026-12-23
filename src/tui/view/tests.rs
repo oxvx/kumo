@@ -32,7 +32,12 @@ fn now() -> SystemTime {
 
 /// `app`'s live area drawn on a test terminal `rows` high.
 fn drawn_rows(app: &App, rows: u16) -> Terminal<TestBackend> {
-    let mut terminal = Terminal::new(TestBackend::new(WIDTH, rows)).unwrap();
+    drawn_at(app, WIDTH, rows)
+}
+
+/// `app` drawn on a test terminal `width` cells wide and `rows` rows tall.
+fn drawn_at(app: &App, width: u16, rows: u16) -> Terminal<TestBackend> {
+    let mut terminal = Terminal::new(TestBackend::new(width, rows)).unwrap();
     terminal
         .draw(|frame| draw(frame, app, now(), THEME))
         .unwrap();
@@ -78,6 +83,7 @@ fn status(last_sync: Option<u64>, unpushed: Option<u32>) -> RepoStatus {
         tracked: 3,
         last_sync,
         unpushed,
+        remote_url: Some("https://github.com/you/.kumo.git".to_owned()),
     }
 }
 
@@ -528,11 +534,7 @@ fn keys_that_do_not_fit_are_left_out_whole() {
 #[test]
 fn the_menu_on_a_narrow_terminal_ends_its_keys_with_an_ellipsis() {
     let app = on_menu(None);
-    let mut terminal = Terminal::new(TestBackend::new(60, LIVE_ROWS)).unwrap();
-    terminal
-        .draw(|frame| draw(frame, &app, now(), THEME))
-        .unwrap();
-    let lines = text(terminal.backend().buffer());
+    let lines = text(drawn_at(&app, 60, LIVE_ROWS).backend().buffer());
     assert!(
         lines.iter().any(|line| line.ends_with(" · …")),
         "{lines:#?}"
@@ -1301,11 +1303,7 @@ fn the_theme_picker_describes_the_theme_under_the_cursor() {
 #[test]
 fn the_theme_picker_keeps_the_pointer_and_labels_on_a_narrow_terminal() {
     let app = picking_theme();
-    let mut terminal = Terminal::new(TestBackend::new(40, THEME_LIVE_ROWS)).unwrap();
-    terminal
-        .draw(|frame| draw(frame, &app, now(), THEME))
-        .unwrap();
-    let lines = text(terminal.backend().buffer());
+    let lines = text(drawn_at(&app, 40, THEME_LIVE_ROWS).backend().buffer());
     assert!(lines[3].starts_with("   Dark "), "{lines:#?}");
     assert!(lines[4].starts_with("   Light "), "{lines:#?}");
     assert!(lines[5].starts_with(" › Terminal "), "{lines:#?}");
@@ -1353,7 +1351,7 @@ fn settings_lines(app: &App) -> Vec<String> {
 fn settings_shows_the_name_the_theme_and_the_paths() {
     let mut app = in_settings();
     let lines = settings_lines(&app);
-    assert_eq!(lines.len(), 13, "{lines:#?}");
+    assert_eq!(lines.len(), 15, "{lines:#?}");
     assert_eq!(lines[2], "› Machine name     Work Mac");
     assert_eq!(lines[3], "  Theme            Terminal");
     assert_eq!(lines[4], "");
@@ -1363,13 +1361,22 @@ fn settings_shows_the_name_the_theme_and_the_paths() {
         "  Config file      /h/.kumo/.git/kumo/config.toml"
     );
     assert_eq!(lines[7], "  kumo program     unknown");
-    assert!(lines[8].starts_with('─'), "{lines:#?}");
-    assert_eq!(lines[9], "Written into every commit this Mac makes.");
-    assert_eq!(lines[10], "↑/↓ move · Enter edit · Esc back");
-    assert!(lines[11].starts_with(&format!("kumo {VERSION} · Work Mac")));
+    assert_eq!(
+        lines[8],
+        "  Remote URL       https://github.com/you/.kumo.git"
+    );
+    assert_eq!(
+        lines[9],
+        "  Change it with git -C ~/.kumo remote set-url origin <url>"
+    );
+    assert!(lines[10].starts_with('─'), "{lines:#?}");
+    assert_eq!(lines[11], "Written into every commit this Mac makes.");
+    assert_eq!(lines[12], "↑/↓ move · Enter edit · Esc back");
+    assert!(lines[13].starts_with(&format!("kumo {VERSION} · Work Mac")));
 
     let terminal = drawn_rows(&app, SETTINGS_LIVE_ROWS);
     let buffer = terminal.backend().buffer();
+    assert!(drawn_as(buffer[(2, 9)].style(), THEME.hint));
     assert!(drawn_as(buffer[(0, 2)].style(), THEME.bullet));
     assert!(drawn_as(
         buffer[(cell_x(&lines[2], "Work Mac"), 2)].style(),
@@ -1384,7 +1391,44 @@ fn settings_shows_the_name_the_theme_and_the_paths() {
     let lines = settings_lines(&app);
     assert_eq!(lines[2], "  Machine name     Work Mac");
     assert_eq!(lines[3], "› Theme            Terminal");
-    assert_eq!(lines[9], "The colors kumo draws with on this Mac.");
+    assert_eq!(lines[11], "The colors kumo draws with on this Mac.");
+}
+
+#[test]
+fn settings_shows_none_with_how_to_add_a_remote_and_unknown_without_the_status() {
+    let mut app = on_menu(Some(RepoStatus {
+        remote_url: None,
+        ..status(None, None)
+    }));
+    press(&mut app, KeyCode::Char('o'));
+    let lines = settings_lines(&app);
+    assert_eq!(lines[8], "  Remote URL       none");
+    assert_eq!(
+        lines[9],
+        "  Add it with git -C ~/.kumo remote add origin <url>"
+    );
+
+    let mut app = on_menu(Some(status(None, None)));
+    app.update(testing::done_status_unread(Outcome::Opened {
+        merge_undone: false,
+    }));
+    press(&mut app, KeyCode::Char('o'));
+    assert!(matches!(app.screen(), Screen::Settings(_)));
+    let lines = settings_lines(&app);
+    assert_eq!(lines[8], "  Remote URL       unknown");
+    assert_eq!(
+        lines[9],
+        "  Change it with git -C ~/.kumo remote set-url origin <url>"
+    );
+}
+
+#[test]
+fn the_remote_url_hint_fits_sixty_cells() {
+    let app = in_settings();
+    assert_eq!(
+        text(drawn_at(&app, 60, SETTINGS_LIVE_ROWS).backend().buffer())[9],
+        "  Change it with git -C ~/.kumo remote set-url origin <url>"
+    );
 }
 
 #[test]
@@ -1407,7 +1451,9 @@ fn settings_shows_the_save_in_place_of_the_keys() {
     assert_eq!(live_rows(app.screen()), SETTINGS_LIVE_ROWS);
     let lines = settings_lines(&app);
     assert_eq!(lines[3], "› Theme            Light");
-    assert_eq!(lines[10], "Saving the theme…");
+    assert_eq!(lines[12], "Saving the theme…");
+    let narrow = drawn_at(&app, 10, SETTINGS_LIVE_ROWS);
+    assert_eq!(text(narrow.backend().buffer())[12], "Saving th…");
 }
 
 #[test]
@@ -1418,12 +1464,9 @@ fn the_rename_field_takes_the_machine_name_row() {
     assert_eq!(lines[2], "  Machine name   › Work Mac");
     assert_eq!(lines[3], "  Theme            Terminal");
     assert_eq!(lines[7], "  kumo program     unknown");
-    assert_eq!(lines[9], "Written into every commit this Mac makes.");
-    assert_eq!(lines[10], "Enter save · Esc cancel");
-    let mut terminal = Terminal::new(TestBackend::new(WIDTH, SETTINGS_LIVE_ROWS)).unwrap();
-    terminal
-        .draw(|frame| draw(frame, &app, now(), THEME))
-        .unwrap();
+    assert_eq!(lines[11], "Written into every commit this Mac makes.");
+    assert_eq!(lines[12], "Enter save · Esc cancel");
+    let mut terminal = drawn_rows(&app, SETTINGS_LIVE_ROWS);
     terminal.backend_mut().assert_cursor_position((27, 2));
 }
 
@@ -1449,7 +1492,7 @@ fn the_theme_picker_of_settings_marks_the_theme_in_use_now() {
     );
     assert!(lines[6].starts_with('─'), "{lines:#?}");
     assert_eq!(lines[7], "Colors for a light terminal background.");
-    assert_eq!(lines[10], "↑/↓ move · Enter select · Esc back");
+    assert_eq!(lines[12], "↑/↓ move · Enter select · Esc back");
 }
 
 #[test]
@@ -1467,5 +1510,5 @@ fn settings_keeps_its_height_and_waits_on_no_word_of_the_setup_script() {
             assert!(!shows(&lines, word), "{word}: {lines:#?}");
         }
     }
-    assert_eq!(SETTINGS_LIVE_ROWS, 13);
+    assert_eq!(SETTINGS_LIVE_ROWS, 15);
 }

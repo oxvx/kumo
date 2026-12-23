@@ -281,6 +281,19 @@ fn an_empty_default_branch_beside_other_branches_is_refused() {
 }
 
 #[test]
+fn an_http_url_with_credentials_is_refused_before_anything_is_made() {
+    let m = Machine::new("Test A");
+    for url in [
+        "https://me:token@example.invalid/me/.kumo.git",
+        "https://token@example.invalid/me/.kumo.git",
+    ] {
+        let result = m.try_first_run_url(url, None);
+        assert!(matches!(result, Err(Error::CredentialsInUrl)), "{url}");
+        assert_nothing_left(&m);
+    }
+}
+
+#[test]
 fn a_detached_remote_head_is_refused() {
     let remote = Remote::new();
     seed(&remote, &[("kumo.toml", b"format = 1\n")]);
@@ -338,14 +351,7 @@ fn an_existing_data_repository_directory_is_never_replaced() {
 fn a_bad_url_leaves_nothing() {
     let m = Machine::new("Test A");
     let missing = m.home().join("missing.git");
-    let Err(err) = kumo::ops::init::first_run(
-        &m.env,
-        test_kdf(),
-        missing.to_str().unwrap(),
-        "Test A".parse().unwrap(),
-        None,
-        &Running::default(),
-    ) else {
+    let Err(err) = m.try_first_run_url(missing.to_str().unwrap(), None) else {
         panic!("the first run succeeded");
     };
     assert!(

@@ -3,7 +3,7 @@ use secrecy::ExposeSecret;
 use super::*;
 use crate::data::entry::Encryption;
 use crate::ops::files::{Group, Refusal};
-use crate::sync::{ConflictKind, RepoStatus, SyncOutcome, SyncPlan};
+use crate::sync::{ConflictKind, SyncOutcome, SyncPlan};
 use crate::tui::input::{MAX_TEXT_CHARS, SECRET_BYTES};
 use crate::tui::testing::{
     self, addable, ch, ctrl, file_row, file_rows, key, listing, paste, tracked_id,
@@ -191,15 +191,7 @@ fn a_refused_push_gets_a_hint_for_the_first_run_or_a_sync() {
             stderr: String::new(),
         })
     };
-    let mut app = testing::app("Mac");
-    app.start();
-    picked_theme(&mut app);
-    typed(&mut app, "/tmp/remote.git");
-    assert!(app.update(key(KeyCode::Enter)).is_none());
-    assert!(matches!(
-        app.update(key(KeyCode::Enter)),
-        Some(Effect::Run(Job::FirstRun { .. }))
-    ));
+    let mut app = submitted_first_run("/tmp/remote.git");
     app.take_notes();
     app.update(done(refused()));
     assert!(matches!(app.screen(), Screen::FirstRun(_)));
@@ -251,6 +243,21 @@ fn a_sync_that_fails_after_backing_up_names_the_backups() {
             ),
         ]
     );
+}
+
+/// A new app offering `Mac` after the theme is picked, `url` typed and the form submitted, with
+/// the notes left.
+fn submitted_first_run(url: &str) -> App {
+    let mut app = testing::app("Mac");
+    app.start();
+    picked_theme(&mut app);
+    typed(&mut app, url);
+    assert!(app.update(key(KeyCode::Enter)).is_none());
+    assert!(matches!(
+        app.update(key(KeyCode::Enter)),
+        Some(Effect::Run(Job::FirstRun { .. }))
+    ));
+    app
 }
 
 /// The first-run form on the screen of `app`.
@@ -376,19 +383,25 @@ fn a_missing_machine_name_is_asked_again() {
 
 #[test]
 fn the_remote_url_is_noted_without_credentials() {
-    let mut app = testing::app("Mac");
-    app.start();
-    picked_theme(&mut app);
-    typed(
-        &mut app,
-        "https://me:to/ken@example.com/me/\u{202e}dots.git",
-    );
-    app.update(key(KeyCode::Enter));
-    app.update(key(KeyCode::Enter));
+    let mut app = submitted_first_run("https://me:to/ken@example.com/me/\u{202e}dots.git");
     assert_eq!(
         app.take_notes()[0],
         Note::entered("Remote URL", "https://***@example.com/me/?dots.git")
     );
+}
+
+#[test]
+fn a_url_with_credentials_is_cleared_for_the_user_to_enter_again() {
+    let mut app = submitted_first_run("https://me:token@example.com/me/dots.git");
+    app.take_notes();
+    app.update(done(Outcome::Failed(Error::CredentialsInUrl)));
+    let form = first_run_form(&app);
+    assert_eq!(form.url.text(), "");
+    assert_eq!(form.focus, FirstRunField::Url);
+    assert_eq!(form.machine_name.text(), "Mac");
+    assert!(app.take_notes().contains(&Note::Failed(
+        "the remote URL holds a user name or token".to_owned()
+    )));
 }
 
 #[test]
@@ -2393,6 +2406,7 @@ fn in_settings() -> App {
         tracked: 0,
         last_sync: None,
         unpushed: None,
+        remote_url: None,
     };
     let mut app = testing::on_menu(Some(status));
     assert!(app.update(ch('o')).is_none());
@@ -2493,7 +2507,7 @@ fn settings_renames_this_mac() {
     assert_eq!(app.take_notes(), [Note::Done("Saved.".to_owned())]);
     assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
     assert!(app.running_label().is_none());
-    assert_eq!(app.machine_name().unwrap().as_str(), "Mac Pro");
+    assert_eq!(app.status().unwrap().machine_name.as_str(), "Mac Pro");
 
     app.update(key(KeyCode::Enter));
     typed(&mut app, "2");
@@ -2503,7 +2517,7 @@ fn settings_renames_this_mac() {
     ));
     app.update(done(Outcome::Failed(Error::MachineNotSet)));
     assert_eq!(on_settings(&app), Some(SettingsItem::MachineName));
-    assert_eq!(app.machine_name().unwrap().as_str(), "Mac Pro");
+    assert_eq!(app.status().unwrap().machine_name.as_str(), "Mac Pro");
     let notes = app.take_notes();
     assert_eq!(notes[0], Note::entered("Machine name", "Mac Pro2"));
     assert!(matches!(notes[1], Note::Failed(_)), "{notes:?}");

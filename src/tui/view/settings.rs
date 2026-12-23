@@ -21,6 +21,12 @@ const LONGEST_SETTINGS_LABEL: &str = "Data repository";
 /// values after it line up: the longest label and two cells before the value.
 const SETTINGS_LABEL_CELLS: usize = LONGEST_SETTINGS_LABEL.len() + 2;
 
+/// How to change the remote URL, as Settings shows it.
+const REMOTE_URL_HINT: &str = "Change it with git -C ~/.kumo remote set-url origin <url>";
+
+/// How to add the remote, as Settings shows it when the data repository has none.
+const NO_REMOTE_HINT: &str = "Add it with git -C ~/.kumo remote add origin <url>";
+
 const FIRST_RUN_THEME_KEYS: &[Key] = &[("↑/↓", "move"), ("Enter", "select"), ("Esc", "quit")];
 const SETTINGS_KEYS: &[Key] = &[("↑/↓", "move"), ("Enter", "edit"), ("Esc", "back")];
 const RENAME_KEYS: &[Key] = &[("Enter", "save"), ("Esc", "cancel")];
@@ -37,7 +43,7 @@ pub(super) fn settings_theme_page(cursor: Appearance, now: Appearance, theme: &T
 }
 
 /// The machine name and the theme of `app` with the cursor on `cursor`, then where kumo keeps its
-/// files. The label of the job `app` runs replaces the keys.
+/// files and the remote URL. The label of the job `app` runs replaces the keys.
 pub(super) fn page(app: &App, cursor: SettingsItem, theme: &Theme) -> Page {
     let mut page = Page {
         keys: SETTINGS_KEYS,
@@ -51,7 +57,7 @@ pub(super) fn page(app: &App, cursor: SettingsItem, theme: &Theme) -> Page {
         name,
         theme,
     ));
-    theme_and_path_rows(&mut page, app, cursor == SettingsItem::Theme, theme);
+    rows_after_the_name(&mut page, app, cursor == SettingsItem::Theme, theme);
     page.description(description(cursor));
     page
 }
@@ -65,13 +71,15 @@ pub(super) fn rename_page(app: &App, input: &TextInput, theme: &Theme) -> Page {
     let label_cells = SETTINGS_LABEL_CELLS - FIELD_SEPARATOR.chars().count();
     let label = format!("  {:<label_cells$}", "Machine name");
     page.text_field(&label, input, true, theme);
-    theme_and_path_rows(&mut page, app, false, theme);
+    rows_after_the_name(&mut page, app, false, theme);
     page.description(description(SettingsItem::MachineName));
     page
 }
 
-/// The theme row, with the pointer when `on_theme`, a blank row, then a row for each path.
-fn theme_and_path_rows(page: &mut Page, app: &App, on_theme: bool, theme: &Theme) {
+/// The rows after the machine name: the theme, with the pointer when `on_theme`, a blank row, a
+/// row for each path, the remote URL, then how to change it, or how to add it when there is none.
+/// The URL is `unknown` while the status cannot be read.
+fn rows_after_the_name(page: &mut Page, app: &App, on_theme: bool, theme: &Theme) {
     page.row(item_row(
         on_theme,
         "Theme",
@@ -84,16 +92,23 @@ fn theme_and_path_rows(page: &mut Page, app: &App, on_theme: bool, theme: &Theme
         .exe
         .as_deref()
         .map_or_else(|| "unknown".to_owned(), shown);
-    for (label, path) in [
+    let (url, hint) = match app.status().map(|status| status.remote_url.as_deref()) {
+        Some(Some(url)) => (url, REMOTE_URL_HINT),
+        Some(None) => ("none", NO_REMOTE_HINT),
+        None => ("unknown", REMOTE_URL_HINT),
+    };
+    for (label, value) in [
         (LONGEST_SETTINGS_LABEL, shown(&info.data_repo)),
         ("Config file", shown(&info.config)),
         ("kumo program", exe),
+        ("Remote URL", url.to_owned()),
     ] {
         page.row(Line::from(vec![
             Span::raw(format!("  {label:<SETTINGS_LABEL_CELLS$}")),
-            Span::styled(path, theme.text),
+            Span::styled(value, theme.text),
         ]));
     }
+    page.row(Line::styled(format!("  {hint}"), theme.hint));
 }
 
 /// `label` and `value`, after the pointer when `under_cursor`.

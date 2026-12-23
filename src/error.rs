@@ -204,6 +204,9 @@ pub enum Error {
     #[error("the repository is not a kumo data repository; use an empty repository")]
     NotADataRepo,
 
+    #[error("the remote URL holds a user name or token")]
+    CredentialsInUrl,
+
     #[error("~/.kumo is not a kumo data repository")]
     LocalNotADataRepo,
 

@@ -27,7 +27,7 @@ use crate::error::printable;
 use crate::fs::home::HomePath;
 use crate::git::parse::redact_remote_url;
 use crate::ops::files::FileState;
-use crate::sync::{Choice, ConflictKind, MIN_PASSPHRASE_CHARS, SyncOutcome};
+use crate::sync::{Choice, ConflictKind, MIN_PASSPHRASE_CHARS, RepoStatus, SyncOutcome};
 use crate::tui::Event;
 use crate::tui::input::{Edit, Pasted, SecretInput, TextInput};
 use crate::tui::wording::{
@@ -363,6 +363,13 @@ impl App {
         &self.info
     }
 
+    pub(crate) fn status(&self) -> Option<&RepoStatus> {
+        match &self.status {
+            StatusRead::Read(status) => Some(status),
+            StatusRead::NotOpen | StatusRead::Unread { .. } => None,
+        }
+    }
+
     /// The status as the last job that opened the data repository read it.
     pub(crate) fn status_read(&self) -> &StatusRead {
         &self.status
@@ -529,8 +536,12 @@ impl App {
                 self.note_report(Report::from_error(&e));
                 Screen::Stopped
             }
-            (Task::FirstRun(form), Outcome::Failed(e)) => {
+            (Task::FirstRun(mut form), Outcome::Failed(e)) => {
                 self.note_report(Report::from_first_run_error(&e));
+                if matches!(e, Error::CredentialsInUrl) {
+                    form.url = TextInput::default();
+                    form.focus = FirstRunField::Url;
+                }
                 Screen::FirstRun(form)
             }
             (Task::Sync, Outcome::Synced(SyncOutcome::Cancelled)) => {
@@ -898,7 +909,9 @@ impl App {
             KeyCode::Enter => {
                 self.note(Note::entered("Theme", theme_label(cursor)));
                 self.note(Note::Info(
-                    "kumo clones the remote into ~/.kumo. An empty remote is set up for kumo."
+                    "kumo clones the remote into ~/.kumo. Use a private repository that is empty \
+                     or already set up by kumo.\n\
+                     For example https://github.com/<you>/.kumo.git, or an SSH URL."
                         .to_owned(),
                 ));
                 let form = FirstRunForm {

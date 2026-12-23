@@ -54,8 +54,9 @@ pub(crate) const SETTINGS_LIVE_ROWS: u16 = {
 /// Rows of a theme picker: a title and a row for each theme.
 const THEME_PICKER_ROWS: u16 = 1 + THEME_ROWS;
 
-/// Rows of Settings: the machine name, the theme, a blank row and the three paths.
-const SETTINGS_ROWS: u16 = 2 + 1 + 3;
+/// Rows of Settings: the machine name, the theme, a blank row, the three paths, the remote URL and
+/// how to change or add it.
+const SETTINGS_ROWS: u16 = 2 + 1 + 3 + 2;
 
 /// One row for each theme.
 const THEME_ROWS: u16 = {

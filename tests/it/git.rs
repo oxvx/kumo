@@ -919,6 +919,23 @@ fn reset_keep_moves_the_branch_and_its_files() {
 }
 
 #[test]
+fn the_remote_url_is_read_from_the_config_with_credentials_hidden_until_origin_is_removed() {
+    let remote = Remote::new();
+    let m = Machine::new("Test A");
+    let git = m.clone_remote(&remote);
+    assert_eq!(git.remote_url().unwrap().as_deref(), Some(remote.url()));
+    let long_token = format!("{}SECRET", "t/".repeat(1200));
+    let with_token = format!("https://me:{long_token}@example.invalid/me/.kumo.git");
+    m.run_git(&["remote", "set-url", "origin", &with_token]);
+    assert_eq!(
+        git.remote_url().unwrap().as_deref(),
+        Some("https://***@example.invalid/me/.kumo.git")
+    );
+    m.run_git(&["remote", "remove", "origin"]);
+    assert_eq!(git.remote_url().unwrap(), None);
+}
+
+#[test]
 fn git_in_the_c_locale_keeps_non_ascii_paths_file_names_and_messages() {
     let remote = Remote::new();
     let m = Machine::new("Test A");

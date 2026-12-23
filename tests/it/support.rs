@@ -1007,10 +1007,16 @@ impl Machine {
         remote: &Remote,
         theme: Option<Appearance>,
     ) -> kumo::Result<Ctx> {
+        self.try_first_run_url(remote.url(), theme)
+    }
+
+    /// [`first_run`] against the remote at `url` with this machine's name, [`test_kdf`] and
+    /// `theme`.
+    pub fn try_first_run_url(&self, url: &str, theme: Option<Appearance>) -> kumo::Result<Ctx> {
         first_run(
             &self.env,
             test_kdf(),
-            remote.url(),
+            url,
             self.name.parse().unwrap(),
             theme,
             &Running::default(),

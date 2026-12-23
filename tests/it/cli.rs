@@ -48,6 +48,24 @@ fn prints_version() {
 }
 
 #[test]
+fn prints_usage_without_a_home() {
+    for flag in ["--help", "-h"] {
+        let out = kumo_with_home(&[flag], None);
+        assert!(out.status.success(), "{flag}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.starts_with("Usage: kumo [--version | --help]\n"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("  -h, --help     Print this help\n"),
+            "{stdout}"
+        );
+        assert!(out.stderr.is_empty(), "{flag}");
+    }
+}
+
+#[test]
 fn rejects_unknown_arguments() {
     let out = kumo(&["--bogus"]);
     assert_eq!(out.status.code(), Some(2));

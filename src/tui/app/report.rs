@@ -822,6 +822,10 @@ fn hint(error: &Error) -> Option<&'static str> {
              or use another remote.",
         ),
         Error::Locked { .. } => Some("Quit the other kumo first."),
+        Error::CredentialsInUrl => Some(
+            "Remove them from the URL; git uses your stored credentials, such as from gh auth \
+             login and gh auth setup-git.",
+        ),
         Error::LocalNotADataRepo => Some("Move ~/.kumo somewhere else, then start kumo again."),
         Error::SealedKeyConflict { .. } => Some(
             "Quit kumo, move ~/.kumo away with mv ~/.kumo ~/.kumo-old, set up this Mac again, then \

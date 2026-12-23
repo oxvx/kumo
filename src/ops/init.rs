@@ -10,7 +10,7 @@ use crate::data::{ATTRIBUTES_CONTENTS, ATTRIBUTES_FILE, MANIFEST_FILE};
 use crate::env::{Env, Paths};
 use crate::fs::lock::Lock;
 use crate::fs::{self, PendingDir, atomic};
-use crate::git::{Git, Running};
+use crate::git::{Git, Running, parse};
 use crate::state::State;
 use crate::sync::commit::{INIT_SUBJECT, commit_message};
 use crate::sync::{Ctx, ensure_data_repo, read_upstream};
@@ -18,6 +18,8 @@ use crate::{Error, Result};
 
 /// Clones `url` into the data repository, names this machine `machine_name` and saves `theme`.
 /// The returned [`Ctx`] holds the lock. `running` stops the network git commands.
+/// Returns [`Error::CredentialsInUrl`] before making anything when an `http` or `https` URL has a
+/// user name or token in it.
 ///
 /// Everything happens in a temporary directory next to the data repository, which is renamed into
 /// place only at the end: when this returns an error before the rename, nothing is left in the
@@ -33,6 +35,9 @@ pub fn first_run(
     theme: Option<Appearance>,
     running: &Running,
 ) -> Result<Ctx> {
+    if parse::http_url_has_user_info(url) {
+        return Err(Error::CredentialsInUrl);
+    }
     let paths = env.paths();
     ensure_absent(&paths.data_repo)?;
     let pending = PendingDir::create(&env.home, ".kumo-init-")?;
