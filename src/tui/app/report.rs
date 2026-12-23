@@ -11,8 +11,8 @@ use crate::ops::convert::{Converted, Inspection};
 use crate::ops::files::{Applied, FileState, Scan, Variable, Variables};
 use crate::sync::safety::SecretWarning;
 use crate::sync::{
-    BackupReport, Conflict, ConflictKind, Exposed, Incoming, Resolved, SyncFailure, SyncOutcome,
-    SyncPlan, Weakened,
+    BackupReport, Choice, Conflict, ConflictKind, Exposed, Incoming, Merged, Resolved, SyncFailure,
+    SyncOutcome, SyncPlan, Weakened,
 };
 use crate::tui::wording::{
     FORGET_EDITED_NOTE, choice_label, count, refusal_sentence, values_encrypted,
@@ -182,6 +182,9 @@ impl Report {
                         .iter()
                         .map(|resolved| report_resolution(plan, resolved)),
                 );
+                details.extend(plan.merged.iter().map(|Merged { path, .. }| {
+                    format!("Merged {path}{}", incoming_note(plan, path))
+                }));
                 details.extend(backups.as_ref().map(backed_up));
                 report.warnings = plan_warnings(plan, "now");
                 report
@@ -269,9 +272,10 @@ impl Report {
     }
 }
 
-/// The counts and paths of `plan` when it moves or resolves any file, with a note on each forgotten
-/// file edited on this Mac and the resolved entries last, then its warnings, then the commits it
-/// pushes and pulls when there are any, or that the remote has none.
+/// The counts and paths of `plan` when it moves, resolves or merges any file, with a note on each
+/// forgotten file edited on this Mac, the resolved and then the merged entries following the other
+/// paths, then its warnings, then the commits it pushes and pulls when there are any, or that the
+/// remote has none.
 pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
     let mut notes = Vec::new();
     let [send, receive, forget] = unresolved(plan);
@@ -279,7 +283,7 @@ pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
     let kept = plan.resolved.len() - forgotten;
     let any_forget = !forget.is_empty() || forgotten > 0;
     let moves = !(send.is_empty() && receive.is_empty() && forget.is_empty());
-    if moves || !plan.resolved.is_empty() {
+    if moves || !plan.resolved.is_empty() || !plan.merged.is_empty() {
         let mut counts = vec![
             format!("{} send", send.len()),
             format!("{} receive", receive.len()),
@@ -287,6 +291,9 @@ pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
         ];
         if kept > 0 {
             counts.push(format!("{kept} keep"));
+        }
+        if !plan.merged.is_empty() {
+            counts.push(format!("{} merge", plan.merged.len()));
         }
         notes.push(Note::Info(counts.join(" · ")));
         for (kind, paths) in [("send", send), ("receive", receive), ("forget", forget)] {
@@ -303,6 +310,14 @@ pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
         }
         for resolved in &plan.resolved {
             notes.push(Note::Detail(plan_resolution(plan, resolved)));
+        }
+        for Merged { path, kind } in &plan.merged {
+            let side = choice_label(*kind, Choice::Theirs);
+            let note = incoming_note(plan, path);
+            notes.push(Note::Detail(format!(
+                "{:<PLAN_LABEL_CELLS$}{path}: edits from this Mac and {side} combined{note}",
+                "merge"
+            )));
         }
     }
     let warnings = plan_warnings(plan, "after Sync");
@@ -1126,6 +1141,71 @@ mod tests {
         );
         let merge = Report::from_sync(&SyncOutcome::NonEntryConflict);
         assert_eq!(merge.hint, Some(MERGE_HINT));
+    }
+
+    #[test]
+    fn merged_entries_are_counted_and_named_after_the_kept_ones() {
+        let merged = |rel, kind| Merged {
+            path: path(rel),
+            kind,
+        };
+        let only_merges = SyncPlan {
+            merged: vec![
+                merged("~/.f", ConflictKind::Repository),
+                merged("~/.g", ConflictKind::Home),
+            ],
+            incoming: [(
+                path("~/.g"),
+                Incoming {
+                    before: Some("0600".parse().unwrap()),
+                    after: "0640".parse().unwrap(),
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            plan_notes(&only_merges),
+            [
+                Note::Info("0 send · 0 receive · 0 forget · 2 merge".to_owned()),
+                Note::Detail(
+                    "merge   ~/.f: edits from this Mac and the remote combined".to_owned()
+                ),
+                Note::Detail(
+                    "merge   ~/.g: edits from this Mac and the synced version combined, 0600 → 0640"
+                        .to_owned()
+                ),
+                Note::Info("The remote has no commits yet.".to_owned()),
+            ]
+        );
+        assert_eq!(
+            Report::from_sync(&synced(only_merges)).details,
+            ["Merged ~/.f", "Merged ~/.g, 0600 → 0640"]
+        );
+
+        let mut plan = resolving_plan();
+        plan.merged = vec![merged("~/.f", ConflictKind::Repository)];
+        let notes = plan_notes(&plan);
+        assert_eq!(
+            notes[0],
+            Note::Info("0 send · 1 receive · 2 forget · 2 keep · 1 merge".to_owned())
+        );
+        assert_eq!(
+            notes[notes.len() - 4..],
+            [
+                Note::Detail("forget  ~/.d, as on the remote".to_owned()),
+                Note::Detail(
+                    "merge   ~/.f: edits from this Mac and the remote combined".to_owned()
+                ),
+                Note::Info("The remote has no commits yet.".to_owned()),
+                Note::Hint("Forgotten entries are no longer synced; their files stay."),
+            ]
+        );
+        let report = Report::from_sync(&synced(plan));
+        assert_eq!(
+            report.details.last().map(String::as_str),
+            Some("Merged ~/.f")
+        );
     }
 
     #[test]

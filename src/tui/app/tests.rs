@@ -2099,6 +2099,32 @@ fn a_plan_is_noted_before_the_confirmation() {
 }
 
 #[test]
+fn a_plan_with_only_a_merge_is_noted_and_confirmed() {
+    let plan = SyncPlan {
+        merged: vec![crate::sync::Merged {
+            path: "~/.a".parse().unwrap(),
+            kind: crate::sync::ConflictKind::Home,
+        }],
+        ..SyncPlan::default()
+    };
+    let mut app = asking(Question::Confirm(plan));
+    let notes = app.take_notes();
+    assert_eq!(
+        notes[1..3],
+        [
+            Note::Info("0 send · 0 receive · 0 forget · 1 merge".to_owned()),
+            Note::Detail(
+                "merge   ~/.a: edits from this Mac and the synced version combined".to_owned()
+            ),
+        ]
+    );
+    assert!(matches!(
+        app.update(ch('y')),
+        Some(Effect::Answer(Answer::Confirm(true)))
+    ));
+}
+
+#[test]
 fn a_new_passphrase_must_be_typed_twice_alike() {
     let mut app = asking(Question::NewPassphrase);
     app.take_notes();
