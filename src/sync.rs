@@ -10,6 +10,7 @@ mod merge;
 mod run;
 pub mod safety;
 mod status;
+mod three_way;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -23,6 +24,7 @@ pub use run::run_sync;
 use safety::SecretWarning;
 pub use status::{RepoStatus, status, tracked_entries};
 pub(crate) use status::{Tracked, TrackedEntry, tracked_at, tracked_entry_at};
+pub(crate) use three_way::MAX_COMPARED_BYTES;
 
 use crate::config::{Config, MachineName};
 use crate::crypto::kdf::KdfParams;
@@ -143,6 +145,14 @@ pub struct Resolved {
     pub removed: bool,
 }
 
+/// A conflicting entry whose two versions were merged line by line without a question.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Merged {
+    pub path: HomePath,
+    /// The kind of conflict the entry had.
+    pub kind: ConflictKind,
+}
+
 /// An entry the merge leaves with weaker encryption than this machine's `HEAD` had: `before`
 /// encrypts content that `after` does not.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -160,7 +170,7 @@ pub struct Exposed {
     pub warning: SecretWarning,
 }
 
-/// The permissions a write in [`SyncPlan::receive`] gives a home file.
+/// The permissions a write in [`SyncPlan::receive`] or [`SyncPlan::merged`] gives a home file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Incoming {
     /// The home file's permissions when its entry was judged; `None` when it did not exist.
@@ -175,7 +185,8 @@ pub struct SyncPlan {
     pub send: Vec<HomePath>,
     /// Home files written with content from the remote.
     pub receive: Vec<HomePath>,
-    /// What each write of `receive` does to the permissions of its home file, by path.
+    /// What each write of `receive` or of `merged` does to the permissions of its home file, by
+    /// path.
     pub incoming: BTreeMap<HomePath, Incoming>,
     /// Recorded entries the merge removes. Their home files stay.
     pub forget: Vec<HomePath>,
@@ -183,8 +194,13 @@ pub struct SyncPlan {
     /// differ from the content recorded at the last sync, and that no entry of the predicted merge
     /// has, ignoring ASCII case.
     pub forget_edited: BTreeSet<HomePath>,
-    /// The conflicting entries, in the order they were asked about.
+    /// The conflicting entries asked about, in that order.
     pub resolved: Vec<Resolved>,
+    /// The conflicting entries merged without a question, in the order of their paths. They are in
+    /// neither `send` nor `receive`; a merge that writes the home file has its permissions in
+    /// `incoming`, and a merge that is committed counts as a sent file in `divergence` and
+    /// `exposed`.
+    pub merged: Vec<Merged>,
     /// The commits the sync pushes to the remote branch (`ahead`), counting the commit of the sent
     /// files and the merge commit, and the commits it takes from the remote branch (`behind`).
     /// `None` when the remote branch has no commits.
@@ -198,14 +214,15 @@ pub struct SyncPlan {
 }
 
 impl SyncPlan {
-    /// Whether the user is asked before the sync goes ahead: when the plan sends, receives, forgets
-    /// or resolves an entry, when it weakens the encryption of an entry, when it pushes or pulls a
-    /// commit, or when the remote branch has no commits.
+    /// Whether the user is asked before the sync goes ahead: when the plan sends, receives,
+    /// forgets, resolves or merges an entry, when it weakens the encryption of an entry, when it
+    /// pushes or pulls a commit, or when the remote branch has no commits.
     fn needs_confirmation(&self) -> bool {
         !(self.send.is_empty()
             && self.receive.is_empty()
             && self.forget.is_empty()
             && self.resolved.is_empty()
+            && self.merged.is_empty()
             && self.weakened.is_empty()
             && self
                 .divergence
@@ -444,5 +461,13 @@ mod tests {
             ..with(0, 0)
         };
         assert!(weakening.needs_confirmation());
+        let merging = SyncPlan {
+            merged: vec![Merged {
+                path: "~/.a".parse().unwrap(),
+                kind: ConflictKind::Home,
+            }],
+            ..with(0, 0)
+        };
+        assert!(merging.needs_confirmation());
     }
 }

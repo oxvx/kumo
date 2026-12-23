@@ -3,7 +3,7 @@
 
 use similar::{ChangeTag, TextDiff};
 
-use crate::sync::{Choice, ConflictKind};
+use crate::sync::{Choice, ConflictKind, MAX_COMPARED_BYTES};
 use crate::tui::app::report::printable;
 use crate::tui::wording::{choice_label, count};
 
@@ -19,9 +19,6 @@ const MAX_RUN_LINES: usize = 100;
 
 /// Characters kept of one line.
 const MAX_LINE_CHARS: usize = 400;
-
-/// Larger versions are not compared.
-const MAX_COMPARED_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum DiffKind {

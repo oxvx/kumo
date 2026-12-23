@@ -55,7 +55,7 @@ pub(super) fn exposed(
     let candidates: Vec<_> = sends
         .iter()
         .filter_map(|send| {
-            let sent = safety::readable(&send.entry.encryption, send.bytes);
+            let sent = safety::readable(&send.entry.encryption, &send.bytes);
             let found = baselines(head_entries, send.id, send.entry);
             (!sent.is_empty()).then_some((send, sent, found))
         })

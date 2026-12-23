@@ -93,13 +93,7 @@ fn a_push_a_hook_refuses_keeps_the_commit_until_the_remote_accepts_it() {
 #[test]
 fn a_change_made_after_a_failed_push_is_sent_next_time() {
     let w = World::new();
-    w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
-    w.remote.reject_pushes();
-    assert!(matches!(
-        try_sync(&w.b_ctx, pass_and_confirm()),
-        Err(Error::PushRefused { .. })
-    ));
-    w.remote.accept_pushes();
+    w.commit_unpushed_on_b(".zshrc", b"zsh 2\n", 0o600);
     w.b.write_home(".zshrc", b"zsh 3\n", 0o600);
 
     let plan = sync_confirming(&w.b_ctx);

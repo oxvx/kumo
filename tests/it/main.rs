@@ -2,6 +2,7 @@
 #![allow(unreachable_pub)]
 
 mod add;
+mod auto_merge;
 mod backup;
 mod cli;
 mod codec;

@@ -26,6 +26,19 @@ use kumo::sync::{
 };
 use tempfile::TempDir;
 
+/// Changes the encryption of entry `id` to `to` and commits it.
+pub fn convert_to(ctx: &Ctx, id: EntryId, to: &Encryption) {
+    kumo::ops::convert::convert(
+        ctx,
+        &mut Session::default(),
+        &mut ScriptedPrompts::new([pass()]),
+        id,
+        to,
+    )
+    .unwrap()
+    .unwrap();
+}
+
 /// Scrypt parameters far below the production minimum.
 pub fn test_kdf() -> KdfParams {
     KdfParams::new(4, 8, 1).unwrap()
@@ -884,6 +897,33 @@ impl World {
             b_ctx,
             zshrc,
         }
+    }
+
+    /// Writes `bytes` with `mode` to B's `rel` and has B commit it, with the push refused.
+    pub fn commit_unpushed_on_b(&self, rel: &str, bytes: &[u8], mode: u32) {
+        self.b.write_home(rel, bytes, mode);
+        self.remote.reject_pushes();
+        assert!(matches!(
+            try_sync(&self.b_ctx, pass_and_confirm()),
+            Err(kumo::Error::PushRefused { .. })
+        ));
+        self.remote.accept_pushes();
+    }
+
+    /// Checks that A and B have the remote's commit, and both `~/.zshrc` files have `bytes`,
+    /// recorded.
+    pub fn agree(&self, bytes: &[u8]) {
+        for m in [&self.a, &self.b] {
+            assert_eq!(m.read_home(".zshrc").unwrap(), bytes);
+            assert_eq!(m.recorded_hash(self.zshrc), ContentHash::of(bytes));
+            assert_no_merge(m);
+            m.assert_clean();
+        }
+        assert_eq!(self.a.git().head().unwrap(), self.b.git().head().unwrap());
+        assert_eq!(
+            self.b.git().head().unwrap(),
+            Some(self.remote.branch_tip("main"))
+        );
     }
 }
 

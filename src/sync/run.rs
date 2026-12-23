@@ -1,8 +1,10 @@
-//! The sync: fetch, check the remote, judge every entry and ask about conflicts, then commit,
-//! merge, write and push.
+//! The sync: fetch, check the remote, judge every entry and merge or ask about conflicts, then
+//! commit, merge, write and push.
 
+mod auto_merge;
 mod exposure;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -22,8 +24,8 @@ use crate::sync::detect::{self, Decision};
 use crate::sync::layout::{self, EntryTree};
 use crate::sync::merge::MergeSession;
 use crate::sync::{
-    Choice, Conflict, ConflictKind, Ctx, Incoming, NO_SEALED_KEY, Prompts, Resolved, Session,
-    SyncFailure, SyncOutcome, SyncPlan, Version,
+    Choice, Conflict, ConflictKind, Ctx, Incoming, Merged, NO_SEALED_KEY, Prompts, Resolved,
+    Session, SyncFailure, SyncOutcome, SyncPlan, Version,
 };
 use crate::{Error, Result, Source};
 
@@ -31,18 +33,18 @@ use crate::{Error, Result, Source};
 ///
 /// Once [`StartingHead::read`] has succeeded, the backup folders under
 /// [`Paths::backups`](crate::env::Paths::backups) more than 30 days old are deleted, even when the
-/// sync then changes nothing else. Every entry is judged, and the version to keep of every
-/// conflicting entry is asked for, before anything else changes; cancelling any question changes
-/// nothing else. Nothing is asked when already up to date. Confirmation is asked when there is
-/// anything to send, receive, forget or resolve, when the merge weakens the encryption of an
-/// entry, when it pushes or pulls a commit, or when the remote branch has no commits. The plan to
-/// confirm also names the home files to send that leave secrets readable on the remote that
-/// `HEAD` did not ([`exposure::exposed`]); a store at `HEAD` read for that comparison that does
-/// not decode stops the sync. Each home file a write replaces is first copied to this sync's
-/// backup folder; a failed copy fails the write. When every home file is applied without error,
-/// [`State::base_commit`] moves to `HEAD`. An error after the first copy comes with the backups
-/// made ([`SyncFailure::backups`]). A home file to send that its
-/// entry's encryption cannot encode is refused as soon as the send is decided, before any later
+/// sync then changes nothing else. Every entry is judged, and every conflicting entry is merged
+/// line by line or its version to keep asked for, before anything else changes; cancelling any
+/// question changes nothing else. Nothing is asked when already up to date. Confirmation is asked
+/// when there is anything to send, receive, forget, resolve or merge, when the merge weakens the
+/// encryption of an entry, when it pushes or pulls a commit, or when the remote branch has no
+/// commits. The plan to confirm also names the home files to send that leave secrets readable on
+/// the remote that `HEAD` did not ([`exposure::exposed`]); a store at `HEAD` read for that
+/// comparison that does not decode stops the sync. Each home file a write replaces is first
+/// copied to this sync's backup folder; a failed copy fails the write. When every home file is
+/// applied without error, [`State::base_commit`] moves to `HEAD`. An error after the first copy
+/// comes with the backups made ([`SyncFailure::backups`]). A home file to send that its entry's
+/// encryption cannot encode is refused as soon as the send is decided, before any later
 /// question. The home files to send are encoded before the confirmation, and refused there
 /// when an entry file or a store would be too large, or the commit of the sends or the merge would
 /// pass the limits on entries and stores. Until the last question is answered, only undoing a
@@ -63,20 +65,25 @@ pub fn run_sync(
 
     let home = &ctx.env().home;
     let data_repo = &ctx.paths().data_repo;
-    let mut predicted = Part::read(git, sides.predicted_tree.clone(), home, data_repo)?;
+    let predicted = Part::read(git, sides.predicted_tree.clone(), home, data_repo)?;
     detect::check_duplicates(predicted.pairs())?;
     let conflicting = |tree| detect::subtree(tree, &sides.conflict_ids);
-    let mut at_head = Part::read(git, conflicting(&sides.head_tree), home, data_repo)?;
-    let mut at_upstream = Part::read(git, conflicting(&sides.upstream_tree), home, data_repo)?;
+    let mut parts = Parts {
+        at_head: Part::read(git, conflicting(&sides.head_tree), home, data_repo)?,
+        at_upstream: Part::read(git, conflicting(&sides.upstream_tree), home, data_repo)?,
+        predicted,
+    };
     let mut state = State::load(&ctx.paths().state)?;
-    if is_up_to_date(&sides, &state, &predicted) {
+    if is_up_to_date(&sides, &state, &parts.predicted) {
         start.clean(ctx)?;
         save_last_sync(ctx, &mut state)?;
         return Ok(SyncOutcome::UpToDate);
     }
 
     let keys = match &sides.sealed_key {
-        Some(sealed_key) if !predicted.entries.is_empty() || !sides.conflict_ids.is_empty() => {
+        Some(sealed_key)
+            if !parts.predicted.entries.is_empty() || !sides.conflict_ids.is_empty() =>
+        {
             let Some(keys) = session.unlock(sealed_key, prompts)? else {
                 return Ok(SyncOutcome::Cancelled);
             };
@@ -85,25 +92,15 @@ pub fn run_sync(
         _ => None,
     };
     if let Some(keys) = keys {
-        for part in [&mut predicted, &mut at_head, &mut at_upstream] {
-            part.decode(git, keys)?;
-        }
+        parts.decode(git, keys)?;
     }
-    let mut actions = Actions::collect(&sides, &predicted, &state)?;
-    mark_edited_forgets(&mut actions, &predicted, &state, home, data_repo);
-    let answered = ask_conflicts(
-        &mut actions,
-        prompts,
-        &sides,
-        &predicted,
-        &at_head,
-        &at_upstream,
-        &state,
-    )?;
+    let mut actions = Actions::collect(&sides, &parts.predicted, &state)?;
+    mark_edited_forgets(&mut actions, &parts.predicted, &state, home, data_repo);
+    let answered = resolve_conflicts(&mut actions, prompts, git, keys, &sides, &parts, &state)?;
     if !answered {
         return Ok(SyncOutcome::Cancelled);
     }
-    let kept = kept_entries(&actions, &sides, &predicted, &at_head, &at_upstream);
+    let kept = kept_entries(&actions, &sides, &parts);
     check_targets(&actions, &kept, home, data_repo)?;
     let stores = match keys {
         Some(keys) => encode_sends(keys, &actions.to_send)?,
@@ -157,19 +154,34 @@ pub fn run_sync(
     })
 }
 
-/// Asks which version to keep of every conflict, in the order of their paths, and records each
-/// choice in `actions`; false when a question is cancelled. Every entry of the parts must be
-/// decoded.
-fn ask_conflicts<'a>(
+/// Merges each conflict that [`auto_merge`] can merge, and asks which version to keep of every
+/// other, in the order of their paths, recording each result in `actions`; false when a question
+/// is cancelled. Every entry of `parts` must be decoded, with `keys`.
+fn resolve_conflicts<'a>(
     actions: &mut Actions<'a>,
     prompts: &mut dyn Prompts,
+    git: &Git,
+    keys: Option<&StoreKeys>,
     sides: &Sides,
-    predicted: &'a Part,
-    at_head: &'a Part,
-    at_upstream: &'a Part,
+    parts: &'a Parts,
     state: &State,
 ) -> Result<bool> {
-    for (id, kind) in questions(sides, predicted, at_head, at_upstream, actions) {
+    let Parts {
+        predicted,
+        at_head,
+        at_upstream,
+    } = parts;
+    for (id, kind) in conflicts(sides, parts, actions) {
+        let merged = keys.and_then(|keys| match kind {
+            ConflictKind::Repository => {
+                auto_merge::repository(git, keys, id, sides, at_head, at_upstream, state)
+            }
+            ConflictKind::Home => auto_merge::home(git, keys, id, sides, predicted, state),
+        });
+        if let Some(merged) = merged {
+            actions.keep_merged(id, kind, merged, sides, parts);
+            continue;
+        }
         let conflict = match kind {
             ConflictKind::Repository => repository_conflict(id, at_head, at_upstream),
             ConflictKind::Home => home_conflict(id, predicted, state),
@@ -211,18 +223,20 @@ fn check_targets(
 fn kept_entries<'p>(
     actions: &Actions<'_>,
     sides: &Sides,
-    predicted: &'p Part,
-    at_head: &'p Part,
-    at_upstream: &'p Part,
+    parts: &'p Parts,
 ) -> BTreeMap<EntryId, &'p Part> {
     let conflicts = sides.conflict_ids.iter().filter_map(|id| {
-        let part = actions.choices.get(id)?.pick(at_head, at_upstream);
+        let part = actions
+            .choices
+            .get(id)?
+            .pick(&parts.at_head, &parts.at_upstream);
         part.entries.contains_key(id).then_some((*id, part))
     });
-    predicted
+    parts
+        .predicted
         .entries
         .keys()
-        .map(|id| (*id, predicted))
+        .map(|id| (*id, &parts.predicted))
         .chain(conflicts)
         .collect()
 }
@@ -355,29 +369,44 @@ impl Part {
     }
 }
 
-/// The conflicts to ask about, in the order of their paths.
-fn questions(
-    sides: &Sides,
-    predicted: &Part,
-    at_head: &Part,
-    at_upstream: &Part,
-    actions: &Actions<'_>,
-) -> Vec<(EntryId, ConflictKind)> {
+/// The predicted entries, and both sides of the entries both sides committed differently.
+struct Parts {
+    predicted: Part,
+    at_head: Part,
+    at_upstream: Part,
+}
+
+impl Parts {
+    fn decode(&mut self, git: &Git, keys: &StoreKeys) -> Result<()> {
+        for part in [
+            &mut self.predicted,
+            &mut self.at_head,
+            &mut self.at_upstream,
+        ] {
+            part.decode(git, keys)?;
+        }
+        Ok(())
+    }
+}
+
+/// Every conflict, in the order of their paths.
+fn conflicts(sides: &Sides, parts: &Parts, actions: &Actions<'_>) -> Vec<(EntryId, ConflictKind)> {
     let repository = sides.conflict_ids.iter().map(|id| {
-        let entry = at_head
+        let entry = parts
+            .at_head
             .entries
             .get(id)
-            .or_else(|| at_upstream.entries.get(id));
+            .or_else(|| parts.at_upstream.entries.get(id));
         let path = &entry.expect("a conflict has a side").path;
         (path, *id, ConflictKind::Repository)
     });
     let home = actions
         .home_conflicts
         .iter()
-        .map(|id| (&predicted.entries[id].path, *id, ConflictKind::Home));
-    let mut questions: Vec<_> = repository.chain(home).collect();
-    questions.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-    questions
+        .map(|id| (&parts.predicted.entries[id].path, *id, ConflictKind::Home));
+    let mut conflicts: Vec<_> = repository.chain(home).collect();
+    conflicts.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    conflicts
         .into_iter()
         .map(|(_, id, kind)| (id, kind))
         .collect()
@@ -423,11 +452,15 @@ fn home_conflict(id: EntryId, predicted: &Part, state: &State) -> Conflict {
     }
 }
 
-/// A home file to commit.
+/// A home file, or the merge of its versions, to commit.
 struct HomeSend<'a> {
     id: EntryId,
     entry: &'a Entry,
-    bytes: &'a [u8],
+    bytes: Cow<'a, [u8]>,
+    /// The hash recorded for the entry when the commit is made: of `bytes`, or for a merge, of the
+    /// home file as judged, or of the committed content when the home file is missing, until the
+    /// merge is written to the home file.
+    recorded: ContentHash,
     /// Whether to commit the entry file too, because `HEAD` has another one.
     with_entry_file: bool,
 }
@@ -441,8 +474,9 @@ struct Actions<'a> {
     /// Predicted entries whose home file differs from the predicted content and is not known to be
     /// unchanged since the last sync.
     home_conflicts: Vec<EntryId>,
-    /// The version kept of each repository conflict, and of each home conflict kept as this
-    /// machine's, because sending its home file can make the entry conflict in the merge.
+    /// The version the merge keeps of each repository conflict, and [`Choice::Mine`] for each home
+    /// conflict whose home file or merge is sent. A merged repository conflict has
+    /// [`Choice::Theirs`] when the merge is the upstream's content, else [`Choice::Mine`].
     /// [`merge_upstream`] returns [`Error::UnexpectedMerge`] when an entry that conflicts in the
     /// merge has no choice here.
     choices: BTreeMap<EntryId, Choice>,
@@ -530,14 +564,68 @@ impl<'a> Actions<'a> {
         match choice {
             Choice::Mine => {
                 self.choices.insert(id, choice);
-                let blob = |tree: &EntryTree| tree.get(&id).map(|blobs| blobs.entry_blob.clone());
-                let with_entry_file = blob(&sides.head_tree) != blob(&sides.predicted_tree);
-                self.send(id, entry, &file.bytes, with_entry_file)?;
+                self.send(id, entry, &file.bytes, entry_file_differs(id, sides))?;
             }
             Choice::Theirs => self.write(id, entry, predicted.content(id), Some(file)),
         }
         self.push_resolved(&entry.path, ConflictKind::Home, choice, false);
         Ok(())
+    }
+
+    /// Keeps `merged`, the merge [`auto_merge`] gave of a conflict of `kind`. [`auto_merge`] has
+    /// checked that the entry can encode `merged`.
+    fn keep_merged(
+        &mut self,
+        id: EntryId,
+        kind: ConflictKind,
+        merged: Vec<u8>,
+        sides: &Sides,
+        parts: &'a Parts,
+    ) {
+        let (entry, local, committed, theirs) = match kind {
+            ConflictKind::Repository => (
+                &parts.at_head.entries[&id],
+                parts.at_head.home_file(id),
+                Some(parts.at_head.content(id)),
+                parts.at_upstream.content(id),
+            ),
+            ConflictKind::Home => (
+                &parts.predicted.entries[&id],
+                parts.predicted.home_file(id),
+                None,
+                parts.predicted.content(id),
+            ),
+        };
+        let with_entry_file = kind == ConflictKind::Home && entry_file_differs(id, sides);
+        let judged = local
+            .map(|file| file.bytes.as_slice())
+            .or(committed)
+            .expect("a home conflict has a home file");
+        let recorded = ContentHash::of(judged);
+        let send = merged != theirs && committed != Some(merged.as_slice());
+        if merged != theirs {
+            self.choices.insert(id, Choice::Mine);
+        } else if kind == ConflictKind::Repository {
+            self.choices.insert(id, Choice::Theirs);
+        }
+        if local.is_none_or(|file| file.bytes != merged) {
+            self.write_home(id, entry, &merged, local);
+        }
+        if send {
+            self.to_send.push(HomeSend {
+                id,
+                entry,
+                bytes: Cow::Owned(merged),
+                recorded,
+                with_entry_file,
+            });
+        } else {
+            self.record(id, entry, recorded);
+        }
+        self.plan.merged.push(Merged {
+            path: entry.path.clone(),
+            kind,
+        });
     }
 
     fn push_resolved(
@@ -563,10 +651,15 @@ impl<'a> Actions<'a> {
         });
     }
 
-    /// Writes `bytes` over `local`, the home file of `entry` when it was judged; `None` when it
-    /// did not exist.
+    /// Receives `bytes`: writes them as [`Self::write_home`] does, and lists the write in the plan.
     fn write(&mut self, id: EntryId, entry: &Entry, bytes: &[u8], local: Option<&HomeFile>) {
         self.plan.receive.push(entry.path.clone());
+        self.write_home(id, entry, bytes, local);
+    }
+
+    /// Writes `bytes` over `local`, the home file of `entry` when it was judged; `None` when it
+    /// did not exist.
+    fn write_home(&mut self, id: EntryId, entry: &Entry, bytes: &[u8], local: Option<&HomeFile>) {
         let incoming = Incoming {
             before: local.map(|file| file.permissions),
             after: entry.permissions,
@@ -594,11 +687,19 @@ impl<'a> Actions<'a> {
         self.to_send.push(HomeSend {
             id,
             entry,
-            bytes,
+            bytes: Cow::Borrowed(bytes),
+            recorded: ContentHash::of(bytes),
             with_entry_file,
         });
         Ok(())
     }
+}
+
+/// Whether `HEAD`'s entry file of `id` differs from the predicted one, so a send of it commits the
+/// entry file too.
+fn entry_file_differs(id: EntryId, sides: &Sides) -> bool {
+    let blob = |tree: &EntryTree| tree.get(&id).map(|blobs| blobs.entry_blob.clone());
+    blob(&sides.head_tree) != blob(&sides.predicted_tree)
 }
 
 /// Adds to [`SyncPlan::forget_edited`] the path of each entry in `actions.home.forget` whose home
@@ -645,7 +746,7 @@ fn planned_divergence(current: Divergence, sends: bool) -> Divergence {
 fn encode_sends(keys: &StoreKeys, sends: &[HomeSend<'_>]) -> Result<Vec<Vec<u8>>> {
     sends
         .iter()
-        .map(|send| encode_store(send.id, send.entry, keys, send.bytes))
+        .map(|send| encode_store(send.id, send.entry, keys, &send.bytes))
         .collect()
 }
 
@@ -690,16 +791,17 @@ fn commit_sends(
             repo_write.write_entry_file(send.id, send.entry)?;
         }
         repo_write.write_store_file(send.id, stored)?;
-        state.record(send.id, &send.entry.path, ContentHash::of(send.bytes));
+        state.record(send.id, &send.entry.path, send.recorded);
     }
     let paths: Vec<&HomePath> = sends.iter().map(|send| &send.entry.path).collect();
     repo_write.commit(&update_subject(&paths), state).map(drop)
 }
 
-/// Merges the upstream unless `HEAD` already contains it, keeping the version `choices` names of
-/// each entry both sides changed differently, then checks that the merge gave the expected entries
-/// and sealed key; when it did not, or the check failed, `HEAD` goes back to the commit before the
-/// merge. `false` when files that are not entries conflict; the merge is aborted then.
+/// Merges the upstream unless `HEAD` already contains it, keeping for each entry in `choices` the
+/// version it names, even when `HEAD` has that entry as at the merge base, and for every other
+/// entry the version of the side that changed it; then checks that the merge gave the expected
+/// entries and sealed key; when it did not, or the check failed, `HEAD` goes back to the commit
+/// before the merge. `false` when files that are not entries conflict; the merge is aborted then.
 fn merge_upstream(
     ctx: &Ctx,
     git: &Git,
@@ -714,11 +816,17 @@ fn merge_upstream(
         return Ok(true);
     }
     let tree_before_merge = layout::read_commit(git, &head_before_merge)?.tree;
-    let prediction = detect::predict_merge(
+    let mut prediction = detect::predict_merge(
         &sides.merge_base_tree,
         &tree_before_merge,
         &sides.upstream_tree,
     );
+    for id in choices.keys() {
+        if !prediction.conflict_ids.contains(id) {
+            prediction.tree.remove(id);
+            prediction.conflict_ids.push(*id);
+        }
+    }
     let expected = detect::expected_tree(
         &prediction,
         &tree_before_merge,
@@ -875,7 +983,8 @@ mod tests {
         actions.to_send.push(HomeSend {
             id: id(1),
             entry: &entry,
-            bytes: b"",
+            bytes: Cow::Borrowed(b""),
+            recorded: ContentHash::of(b""),
             with_entry_file: false,
         });
         let send =
@@ -911,7 +1020,8 @@ mod tests {
             actions.to_send.push(HomeSend {
                 id: id(1),
                 entry: &entry,
-                bytes: b"",
+                bytes: Cow::Borrowed(b""),
+                recorded: ContentHash::of(b""),
                 with_entry_file: false,
             });
             let send = |size: usize| check_send_limits(&conflicting, &actions, &[vec![0; size]]);
@@ -948,7 +1058,8 @@ mod tests {
             actions.to_send.push(HomeSend {
                 id,
                 entry: &entry,
-                bytes: b"",
+                bytes: Cow::Borrowed(b""),
+                recorded: ContentHash::of(b""),
                 with_entry_file,
             });
             let result = check_send_limits(&sides, &actions, &[vec![0; 10]]);

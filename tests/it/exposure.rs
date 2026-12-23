@@ -1,29 +1,15 @@
 use kumo::Error;
 use kumo::data::entry::{Encryption, EntryId};
-use kumo::ops::convert::convert;
 use kumo::ops::files::{Changes, apply};
 use kumo::sync::safety::SecretWarning;
 use kumo::sync::{Choice, Ctx, Exposed, Session, SyncOutcome, SyncPlan, Weakened};
 
 use crate::support::{
-    Answer, ScriptedPrompts, World, dotenv_values, expect_unchanged, home_path, pass, push_change,
-    resolving, sync_confirming, sync_plan, track, try_sync,
+    Answer, ScriptedPrompts, World, convert_to, dotenv_values, expect_unchanged, home_path, pass,
+    push_change, resolving, sync_confirming, sync_plan, track, try_sync,
 };
 
 const ENV: &[u8] = b"API_TOKEN=s3cr3t\nDB_PASSWORD=\"p w\"\nPORT=8080\n";
-
-/// Changes the encryption of entry `id` to `to` and commits it.
-fn convert_to(ctx: &Ctx, id: EntryId, to: &Encryption) {
-    convert(
-        ctx,
-        &mut Session::default(),
-        &mut ScriptedPrompts::new([pass()]),
-        id,
-        to,
-    )
-    .unwrap()
-    .unwrap();
-}
 
 /// Stops tracking entry `id` and commits it.
 fn untrack(ctx: &Ctx, id: EntryId) {

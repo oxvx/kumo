@@ -38,18 +38,6 @@ fn both_edited() -> World {
     w
 }
 
-/// Checks that A and B have the same commit, and both `~/.zshrc` files have `bytes`, recorded.
-fn agree(w: &World, bytes: &[u8]) {
-    for m in [&w.a, &w.b] {
-        assert_eq!(m.read_home(".zshrc").unwrap(), bytes);
-        assert_eq!(m.recorded_hash(w.zshrc), ContentHash::of(bytes));
-        assert_no_merge(m);
-        m.assert_clean();
-    }
-    assert_eq!(w.a.git().head().unwrap(), w.b.git().head().unwrap());
-    assert_eq!(w.b.git().head().unwrap(), Some(w.remote.branch_tip("main")));
-}
-
 #[test]
 fn keeping_the_synced_version_backs_up_this_machines_file() {
     let w = both_edited();
@@ -68,7 +56,7 @@ fn keeping_the_synced_version_backs_up_this_machines_file() {
     assert_eq!(w.b.backup_folders(), [FOLDER]);
     assert_eq!(w.b.only_backup(".zshrc"), b"from b\n");
     assert_eq!(try_sync(&w.a_ctx, []).unwrap(), SyncOutcome::UpToDate);
-    agree(&w, b"from a\n");
+    w.agree(b"from a\n");
 }
 
 #[test]
@@ -89,7 +77,7 @@ fn keeping_this_machines_file_sends_it_through_a_merge() {
     let plan = sync_confirming(&w.a_ctx);
     assert_eq!(plan.receive, [home_path(".zshrc")]);
     assert_eq!(w.a.only_backup(".zshrc"), b"from a\n");
-    agree(&w, b"from b\n");
+    w.agree(b"from b\n");
 }
 
 #[test]
@@ -162,16 +150,29 @@ fn one_conflict_does_not_hold_up_the_other_entries() {
 /// B committed `from b` but could not push it; A then sent `from a`.
 fn committed_differently() -> World {
     let w = World::new();
-    w.b.write_home(".zshrc", b"from b\n", 0o600);
-    w.remote.reject_pushes();
-    assert!(matches!(
-        try_sync(&w.b_ctx, pass_and_confirm()),
-        Err(Error::PushRefused { .. })
-    ));
-    w.remote.accept_pushes();
+    w.commit_unpushed_on_b(".zshrc", b"from b\n", 0o600);
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     sync_confirming(&w.a_ctx);
     w
+}
+
+#[test]
+fn this_machines_file_kept_as_at_the_merge_base_reaches_the_remote() {
+    let w = World::new();
+    // The NUL byte keeps the versions from merging, so kumo asks.
+    w.commit_unpushed_on_b(".zshrc", b"from \0 b\n", 0o640);
+    w.a.write_home(".zshrc", b"from \0 b\n", 0o640);
+    sync_confirming(&w.a_ctx);
+    w.b.write_home(".zshrc", b"zsh 1\n", 0o640);
+    // The commit of b, the commit that sends `~/.zshrc`, and the merge commit.
+    let answers = resolving(".zshrc", Choice::Mine);
+    let plan = sync_counting(&w.b, &w.b_ctx, &w.remote, commits(3, 1), answers);
+    assert_eq!(
+        plan.resolved,
+        [kept(".zshrc", ConflictKind::Home, Choice::Mine, false)]
+    );
+    sync_confirming(&w.a_ctx);
+    w.agree(b"zsh 1\n");
 }
 
 #[test]
@@ -201,7 +202,7 @@ fn entries_committed_differently_keep_the_chosen_version() {
         }
         assert_eq!(w.b.last_subject(), "Merge origin/main");
         sync_confirming(&w.a_ctx);
-        agree(&w, kept);
+        w.agree(kept);
     }
 }
 
@@ -229,7 +230,7 @@ fn a_home_file_edited_after_its_commit_is_kept_or_backed_up() {
                     [kept(".zshrc", ConflictKind::Repository, choice, false)]
                 );
                 assert_eq!(w.b.only_backup(".zshrc"), b"edited b\n");
-                agree(&w, b"from a\n");
+                w.agree(b"from a\n");
             }
             Choice::Mine => {
                 assert_eq!(plan.send, [home_path(".zshrc")]);
@@ -238,7 +239,7 @@ fn a_home_file_edited_after_its_commit_is_kept_or_backed_up() {
                     [kept(".zshrc", ConflictKind::Repository, choice, false)]
                 );
                 w.b.assert_no_backups();
-                agree(&w, b"edited b\n");
+                w.agree(b"edited b\n");
             }
         }
     }
@@ -250,10 +251,7 @@ fn conflicts_are_asked_in_path_order_and_cancelling_the_second_changes_nothing()
     w.a.add(&w.a_ctx, ".a", b"a 1\n", 0o600, pass());
     sync_confirming(&w.a_ctx);
     sync_confirming(&w.b_ctx);
-    w.b.write_home(".zshrc", b"from b\n", 0o600);
-    w.remote.reject_pushes();
-    assert!(try_sync(&w.b_ctx, pass_and_confirm()).is_err());
-    w.remote.accept_pushes();
+    w.commit_unpushed_on_b(".zshrc", b"from b\n", 0o600);
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     w.a.write_home(".a", b"a 2\n", 0o600);
     sync_confirming(&w.a_ctx);
@@ -321,7 +319,7 @@ fn an_entry_removed_here_and_changed_there_can_come_back() {
     assert_eq!(w.b.read_home(".zshrc").unwrap(), b"from a\n");
     assert_eq!(w.b.only_backup(".zshrc"), b"zsh 1\n");
     sync_confirming(&w.a_ctx);
-    agree(&w, b"from a\n");
+    w.agree(b"from a\n");
 }
 
 #[test]
@@ -344,10 +342,7 @@ fn an_entry_removed_here_and_changed_there_can_stay_removed() {
 fn an_entry_changed_here_and_removed_there() {
     for choice in [Choice::Mine, Choice::Theirs] {
         let w = World::new();
-        w.b.write_home(".zshrc", b"from b\n", 0o600);
-        w.remote.reject_pushes();
-        assert!(try_sync(&w.b_ctx, pass_and_confirm()).is_err());
-        w.remote.accept_pushes();
+        w.commit_unpushed_on_b(".zshrc", b"from b\n", 0o600);
         remove_on_remote(&w);
         let inspect = Box::new(|conflict: &kumo::sync::Conflict| {
             assert!(conflict.theirs.is_none());
@@ -374,7 +369,7 @@ fn an_entry_changed_here_and_removed_there() {
             Choice::Mine => {
                 let plan = sync_confirming(&w.a_ctx);
                 assert_eq!(plan.receive, [home_path(".zshrc")]);
-                agree(&w, b"from b\n");
+                w.agree(b"from b\n");
             }
         }
     }
