@@ -30,7 +30,7 @@ pub(crate) fn commit_message(subject: &str, machine_name: &MachineName) -> Strin
 /// `Add <n> files`, `Stop tracking <path>`, `Stop tracking <n> files`, or both joined by `, add`.
 pub(crate) fn files_subject(untracked: &[&HomePath], added: &[&HomePath]) -> String {
     let named = |paths: &[&HomePath]| match paths {
-        [path] => path.to_string(),
+        [path] => path.as_str().to_owned(),
         _ => format!("{} files", paths.len()),
     };
     match (untracked.is_empty(), added.is_empty()) {
@@ -44,7 +44,7 @@ pub(crate) fn files_subject(untracked: &[&HomePath], added: &[&HomePath]) -> Str
 /// `Update <n> files` for more.
 pub(crate) fn update_subject(paths: &[&HomePath]) -> String {
     match paths {
-        [path] => format!("Update {path}"),
+        [path] => format!("Update {}", path.as_str()),
         _ => format!("Update {} files", paths.len()),
     }
 }
@@ -52,7 +52,7 @@ pub(crate) fn update_subject(paths: &[&HomePath]) -> String {
 /// The subject of a commit that changes the encryption of `path` to `to`:
 /// `Change encryption of <path> to <name>`, where the name is [`Encryption::name`].
 pub(crate) fn convert_subject(path: &HomePath, to: &Encryption) -> String {
-    format!("Change encryption of {path} to {}", to.name())
+    format!("Change encryption of {} to {}", path.as_str(), to.name())
 }
 
 /// The subject of the commit that merges `origin/<branch>`.
@@ -240,6 +240,13 @@ mod tests {
         );
         assert_eq!(update_subject(&[&a]), "Update ~/.zshrc");
         assert_eq!(update_subject(&[&a, &b]), "Update 2 files");
+        let marked: HomePath = "~/a\u{202e}b".parse().unwrap();
+        assert_eq!(files_subject(&[], &[&marked]), "Add ~/a\u{202e}b");
+        assert_eq!(update_subject(&[&marked]), "Update ~/a\u{202e}b");
+        assert_eq!(
+            convert_subject(&marked, &Encryption::None),
+            "Change encryption of ~/a\u{202e}b to none"
+        );
         assert_eq!(
             convert_subject(&a, &Encryption::None),
             "Change encryption of ~/.zshrc to none"

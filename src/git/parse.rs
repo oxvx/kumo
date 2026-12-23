@@ -1,5 +1,6 @@
 //! Parsers for git's machine-readable output, and the cleanup applied to its error output.
 
+use crate::error::printable;
 use crate::git::{CommitId, Divergence, ItemKind, ItemMode, ObjectId, TreeItem};
 
 /// Lines of git's error output kept in an error.
@@ -200,45 +201,68 @@ pub(crate) fn push_stderr(stderr: &[u8]) -> String {
     sanitize_stderr(&kept.join(&b'\n'))
 }
 
-/// Makes git's error output safe to show: replaces control characters other than newlines with
-/// `?`, hides credentials in URLs, and keeps only the last lines, without spaces at either end.
+/// What starts the output [`sanitize_stderr`] cut.
+const CUT_MARK: &str = "…";
+
+/// Makes git's error output safe to show: replaces what [`printable`] replaces, hides credentials
+/// in URLs, removes spaces at either end, and keeps at most the last [`MAX_STDERR_LINES`] lines
+/// and [`MAX_STDERR_BYTES`] bytes. Output cut to either limit starts with [`CUT_MARK`].
 pub(crate) fn sanitize_stderr(stderr: &[u8]) -> String {
-    let text: String = String::from_utf8_lossy(stderr)
-        .chars()
-        .map(|c| if c.is_control() && c != '\n' { '?' } else { c })
-        .collect();
-    let text = redact_urls(&text);
+    let text = redact_urls(&printable(&String::from_utf8_lossy(stderr)));
     let lines: Vec<&str> = text.trim().lines().collect();
-    let kept = lines[lines.len().saturating_sub(MAX_STDERR_LINES)..].join("\n");
-    let mut start = kept.len().saturating_sub(MAX_STDERR_BYTES);
+    let first = lines.len().saturating_sub(MAX_STDERR_LINES);
+    let kept = lines[first..].join("\n");
+    if first == 0 && kept.len() <= MAX_STDERR_BYTES {
+        return kept;
+    }
+    let mut start = kept.len().saturating_sub(MAX_STDERR_BYTES - CUT_MARK.len());
     while !kept.is_char_boundary(start) {
         start += 1;
     }
-    kept[start..].trim_start().to_owned()
+    format!("{CUT_MARK}{}", kept[start..].trim_start())
 }
 
-/// Replaces the user information in every `scheme://user:password@host` with `***`.
-pub(crate) fn redact_urls(text: &str) -> String {
+/// Replaces the user information in every `scheme://user:password@host` with `***`: everything
+/// after `://` up to the last `@` before the next quote, whitespace or `://`, so a password with
+/// `/` in it is hidden too. An `@` in a path hides the host and the part of the path before it.
+fn redact_urls(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find("://") {
         let (head, tail) = rest.split_at(i + 3);
         out.push_str(head);
         let end = tail
-            .find(|c: char| c == '/' || c == '\'' || c == '"' || c.is_whitespace())
-            .unwrap_or(tail.len());
-        let authority = &tail[..end];
-        match authority.rfind('@') {
+            .find(|c: char| c == '\'' || c == '"' || c.is_whitespace())
+            .unwrap_or(tail.len())
+            .min(tail.find("://").unwrap_or(tail.len()));
+        let url = &tail[..end];
+        match url.rfind('@') {
             Some(at) => {
                 out.push_str("***");
-                out.push_str(&authority[at..]);
+                out.push_str(&url[at..]);
             }
-            None => out.push_str(authority),
+            None => out.push_str(url),
         }
         rest = &tail[end..];
     }
     out.push_str(rest);
     out
+}
+
+/// The scheme of `url` and what follows its user name or token, from the last `@` on; `None`
+/// without `://` or without an `@` after it.
+fn split_around_user_info(url: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    Some((scheme, &rest[rest.rfind('@')?..]))
+}
+
+/// `url`, one remote URL, with everything between its first `://` and its last `@` replaced by
+/// `***`.
+pub(crate) fn redact_remote_url(url: &str) -> String {
+    match split_around_user_info(url) {
+        Some((scheme, from_at)) => format!("{scheme}://***{from_at}"),
+        None => url.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -512,34 +536,64 @@ mod tests {
         for kept in ["git@host:x.git not found", "https://host/x.git not found"] {
             assert_eq!(sanitize_stderr(kept.as_bytes()), kept);
         }
+        assert_eq!(redact_urls("://ahttps://u:pw@h/x"), "://ahttps://***@h/x");
+        assert_eq!(
+            sanitize_stderr(
+                b"fatal: unable to access 'https://u:pa/ss@host/x.git/': URL rejected: Port number"
+            ),
+            "fatal: unable to access 'https://***@host/x.git/': URL rejected: Port number"
+        );
+        assert_eq!(
+            sanitize_stderr(b"see https://u:p/a/s/s@host/x and https://v:w@h2"),
+            "see https://***@host/x and https://***@h2"
+        );
+    }
+
+    #[test]
+    fn hides_everything_before_the_last_at_of_one_url() {
+        for (url, shown) in [
+            ("https://u:pa/ss@host/x.git", "https://***@host/x.git"),
+            ("HTTP://tok@host", "HTTP://***@host"),
+            ("ssh://u:pw@host/x.git", "ssh://***@host/x.git"),
+            ("\"https://u:pa/ss@host/x\"", "\"https://***@host/x\""),
+            (
+                "git clone https://u:pw@host/x",
+                "git clone https://***@host/x",
+            ),
+        ] {
+            assert_eq!(redact_remote_url(url), shown);
+        }
+        for kept in [
+            "https://github.com/you/.kumo.git",
+            "git@host:x.git",
+            "/srv/remote.git",
+        ] {
+            assert_eq!(redact_remote_url(kept), kept);
+        }
     }
 
     #[test]
     fn replaces_control_characters_and_keeps_the_tail() {
         assert_eq!(sanitize_stderr(b"\x1b[31mred\r\n"), "?[31mred?");
+        assert_eq!(sanitize_stderr("a\u{202e}b\u{2066}c".as_bytes()), "a?b?c");
         let many = (0..20)
             .map(|i| format!("line {i}"))
             .collect::<Vec<_>>()
             .join("\n");
         let kept = sanitize_stderr(many.as_bytes());
         assert_eq!(kept.lines().count(), MAX_STDERR_LINES);
-        assert!(kept.starts_with("line 10") && kept.ends_with("line 19"));
+        assert!(kept.starts_with("…line 10") && kept.ends_with("line 19"));
         let long = "가".repeat(1000);
         let kept = sanitize_stderr(long.as_bytes());
-        assert!(kept.len() <= MAX_STDERR_BYTES && kept.chars().all(|c| c == '가'));
+        let tail = kept.strip_prefix(CUT_MARK).unwrap();
+        assert!(kept.len() <= MAX_STDERR_BYTES && tail.chars().all(|c| c == '가'));
         let cut_before_a_space = format!("a {}", "b".repeat(MAX_STDERR_BYTES - 1));
         assert_eq!(
             sanitize_stderr(cut_before_a_space.as_bytes()),
-            "b".repeat(MAX_STDERR_BYTES - 1)
+            format!("…{}", "b".repeat(MAX_STDERR_BYTES - 3))
         );
-    }
-
-    /// `stderr` decoded with every control character other than a newline replaced by `?`.
-    fn printable(stderr: &[u8]) -> String {
-        String::from_utf8_lossy(stderr)
-            .chars()
-            .map(|c| if c.is_control() && c != '\n' { '?' } else { c })
-            .collect()
+        let exactly = "c".repeat(MAX_STDERR_BYTES);
+        assert_eq!(sanitize_stderr(exactly.as_bytes()), exactly);
     }
 
     /// A line of error output of at most 90 bytes: lowercase text, control and bidi characters.
@@ -656,7 +710,7 @@ mod tests {
         #[test]
         fn sanitized_stderr_is_printable_bounded_trimmed_and_stable(stderr in any_stderr()) {
             let out = sanitize_stderr(&stderr);
-            prop_assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
+            prop_assert_eq!(printable(&out), out.clone());
             prop_assert!(out.lines().count() <= MAX_STDERR_LINES, "{out:?}");
             prop_assert!(out.len() <= MAX_STDERR_BYTES, "{}", out.len());
             prop_assert_eq!(out.trim(), out.as_str());
@@ -677,7 +731,7 @@ mod tests {
         fn short_stderr_without_urls_is_only_made_printable_and_trimmed(
             stderr in short_stderr_without_urls(),
         ) {
-            let expected = printable(stderr.as_bytes());
+            let expected = printable(&stderr);
             prop_assert_eq!(sanitize_stderr(stderr.as_bytes()), expected.trim());
         }
 
@@ -688,7 +742,7 @@ mod tests {
             let out = sanitize_stderr(line.as_bytes());
             if line.len() > MAX_STDERR_BYTES {
                 prop_assert!(out.len() >= MAX_STDERR_BYTES - 3, "{}", out.len());
-                prop_assert!(line.ends_with(&out));
+                prop_assert!(line.ends_with(out.strip_prefix(CUT_MARK).unwrap()));
             } else {
                 prop_assert_eq!(out, line);
             }

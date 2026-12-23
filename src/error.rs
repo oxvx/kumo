@@ -284,6 +284,26 @@ fn shown(text: impl Display) -> String {
     text.to_string().escape_debug().to_string()
 }
 
+/// Unicode's bidirectional control characters.
+const DIRECTION_MARKS: [char; 12] = [
+    '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}',
+    '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+];
+
+/// `text` with control characters other than line breaks, and [`DIRECTION_MARKS`], replaced by
+/// `?`.
+pub(crate) fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if (c.is_control() && c != '\n') || DIRECTION_MARKS.contains(&c) {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 fn exit_text(code: Option<i32>) -> String {
     code.map_or_else(
         || "killed by a signal".to_owned(),
@@ -324,6 +344,15 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printable_text_replaces_control_characters_and_direction_marks() {
+        assert_eq!(printable("a\u{1b}[31m\tb\nc"), "a?[31m?b\nc");
+        for mark in DIRECTION_MARKS {
+            assert_eq!(printable(&format!("x{mark}y")), "x?y");
+        }
+        assert_eq!(printable("가é\u{301}❤\u{fe0f}"), "가é\u{301}❤\u{fe0f}");
+    }
 
     #[test]
     fn paths_in_messages_escape_control_characters() {

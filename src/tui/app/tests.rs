@@ -379,12 +379,15 @@ fn the_remote_url_is_noted_without_credentials() {
     let mut app = testing::app("Mac");
     app.start();
     picked_theme(&mut app);
-    typed(&mut app, "https://me:token@example.com/me/dots.git");
+    typed(
+        &mut app,
+        "https://me:to/ken@example.com/me/\u{202e}dots.git",
+    );
     app.update(key(KeyCode::Enter));
     app.update(key(KeyCode::Enter));
     assert_eq!(
         app.take_notes()[0],
-        Note::entered("Remote URL", "https://***@example.com/me/dots.git")
+        Note::entered("Remote URL", "https://***@example.com/me/?dots.git")
     );
 }
 

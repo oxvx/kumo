@@ -87,7 +87,7 @@ pub(super) fn page(
     let longest = list
         .items()
         .iter()
-        .map(|item| Span::raw(item.row.path.as_str()).width())
+        .map(|item| Span::raw(item.row.path.to_string()).width())
         .max()
         .unwrap_or(0);
     let column = longest
@@ -282,7 +282,7 @@ fn item_line(item: &Item, pointer: &'static str, column: usize, theme: &Theme) -
     let mut spans = vec![
         Span::styled(pointer, theme.bullet),
         Span::raw(mark),
-        Span::raw(format!("{}  ", fit_end(item.row.path.as_str(), column))),
+        Span::raw(format!("{}  ", fit_end(&item.row.path.to_string(), column))),
     ];
     match (&item.row.state, item.marked) {
         (FileState::Tracked { .. }, true) => {

@@ -6,6 +6,7 @@ use std::error::Error as _;
 use super::files::{Item, unencrypted_secrets};
 use super::{Note, diff};
 use crate::data::entry::Encryption;
+use crate::error::printable;
 use crate::fs::home::HomePath;
 use crate::ops::convert::{Converted, Inspection};
 use crate::ops::files::{Applied, FileState, Scan, Variable, Variables};
@@ -785,13 +786,6 @@ fn source_hint(from: Source, remote: &'static str) -> &'static str {
         Source::Merge => MERGE_HINT,
         Source::MergeBase => MERGE_BASE_HINT,
     }
-}
-
-/// `text` with control characters other than line breaks replaced by `?`.
-pub(super) fn printable(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() && c != '\n' { '?' } else { c })
-        .collect()
 }
 
 #[cfg(test)]

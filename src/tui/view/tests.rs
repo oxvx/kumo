@@ -798,6 +798,20 @@ fn a_private_key_left_by_values_marks_secrets() {
 }
 
 #[test]
+fn a_path_in_the_list_shows_direction_marks_as_question_marks() {
+    let app = listing(vec![file_row(
+        "a\u{202e}b",
+        Group::Other,
+        FileState::Missing,
+    )]);
+    let lines = text(drawn_rows(&app, FILES_LIVE_ROWS).backend().buffer());
+    assert!(
+        lines.iter().any(|line| line.contains("~/a?b")),
+        "{lines:#?}"
+    );
+}
+
+#[test]
 fn nothing_panics_on_a_short_terminal() {
     let menu = on_menu(None);
     let list = listing(file_rows());

@@ -23,8 +23,9 @@ pub(crate) use settings::SettingsItem;
 use crate::Error;
 use crate::config::{Appearance, MachineName};
 use crate::data::entry::Encryption;
+use crate::error::printable;
 use crate::fs::home::HomePath;
-use crate::git::parse::redact_urls;
+use crate::git::parse::redact_remote_url;
 use crate::ops::files::FileState;
 use crate::sync::{Choice, ConflictKind, MIN_PASSPHRASE_CHARS, RepoStatus, SyncOutcome};
 use crate::tui::Event;
@@ -936,7 +937,10 @@ impl App {
             Edit::Submit => match form.machine_name.text().parse::<MachineName>() {
                 Ok(machine_name) => {
                     let url = form.url.text().trim().to_owned();
-                    self.note(Note::entered("Remote URL", redact_urls(&url)));
+                    self.note(Note::entered(
+                        "Remote URL",
+                        printable(&redact_remote_url(&url)),
+                    ));
                     self.note(Note::entered("Machine name", machine_name.to_string()));
                     let job = Job::FirstRun {
                         url,

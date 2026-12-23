@@ -10,6 +10,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::env::DATA_REPO_NAME;
+use crate::error::printable;
 use crate::fs::{O_NOFOLLOW_ANY, Permissions, atomic};
 use crate::{Error, Result};
 
@@ -63,7 +64,7 @@ impl FromStr for HomePath {
                 if rest
                     .split('/')
                     .next()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(DATA_REPO_NAME)) =>
+                    .is_some_and(|s| s.to_lowercase() == DATA_REPO_NAME) =>
             {
                 Some("is inside the data repository")
             }
@@ -93,9 +94,10 @@ impl From<HomePath> for String {
     }
 }
 
+/// The path made [`printable`]; [`HomePath::as_str`] is the path as it is.
 impl fmt::Display for HomePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&printable(&self.0))
     }
 }
 
@@ -485,6 +487,7 @@ mod tests {
             "~/.kumo/x",
             "~/.KUMO/x",
             "~/.Kumo",
+            "~/.\u{212A}umo/x",
         ] {
             assert!(bad.parse::<HomePath>().is_err(), "{bad:?}");
         }
@@ -501,6 +504,13 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn a_home_path_shows_direction_marks_as_question_marks() {
+        let path: HomePath = "~/a\u{202e}b".parse().unwrap();
+        assert_eq!(path.to_string(), "~/a?b");
+        assert_eq!(path.as_str(), "~/a\u{202e}b");
     }
 
     #[test]
@@ -667,12 +677,10 @@ mod tests {
             .prop_map(|(prefix, segments)| format!("{prefix}{}", segments.join("/")))
     }
 
-    /// A segment accepted in any position. Never U+212A: the data repository check folds only
-    /// ASCII case, so a first segment such as `.\u{212A}umo` is accepted, and the properties of
-    /// accepted paths state the first segment is not `.kumo` in ASCII case only.
+    /// A segment accepted in any position.
     fn accepted_segment() -> impl Strategy<Value = String> {
         prop_oneof![
-            3 => "[^/\\p{Cc}\u{212A}]{1,8}",
+            3 => "[^/\\p{Cc}]{1,8}",
             1 => prop::sample::select(vec![
                 ".kumo", ".KuMo", ".kumo-mine", ".kumorc", "~", " ", "...", "가", "é",
             ])
@@ -681,11 +689,11 @@ mod tests {
         .prop_filter("'.' and '..' are refused", |s| s != "." && s != "..")
     }
 
-    /// One to four accepted segments, the first not the data repository in any ASCII case.
+    /// One to four accepted segments, the first not the data repository in any case.
     fn accepted_segments() -> impl Strategy<Value = Vec<String>> {
         prop::collection::vec(accepted_segment(), 1..5)
             .prop_filter("the first segment is not the data repository", |segments| {
-                !segments[0].eq_ignore_ascii_case(DATA_REPO_NAME)
+                segments[0].to_lowercase() != DATA_REPO_NAME
             })
     }
 
@@ -721,10 +729,12 @@ mod tests {
                     format!("~/{}", segments.join("/"))
                 }),
             accepted_path().prop_map(|path| path + "/"),
-            (accepted_segments(), "\\.[kK][uU][mM][oO]").prop_map(|(mut segments, repo)| {
-                segments.insert(0, repo);
-                format!("~/{}", segments.join("/"))
-            }),
+            (accepted_segments(), "\\.[kK\u{212A}][uU][mM][oO]").prop_map(
+                |(mut segments, repo)| {
+                    segments.insert(0, repo);
+                    format!("~/{}", segments.join("/"))
+                }
+            ),
         ]
     }
 
@@ -751,7 +761,7 @@ mod tests {
         fn an_accepted_home_path_keeps_its_text(path in accepted_path()) {
             let parsed = accepted(&path)?;
             prop_assert_eq!(parsed.as_str(), path.as_str());
-            prop_assert_eq!(parsed.to_string(), path.as_str());
+            prop_assert_eq!(parsed.to_string(), printable(&path));
             prop_assert_eq!(String::from(parsed.clone()), path.as_str());
             prop_assert_eq!(accepted(parsed.as_str())?, parsed);
         }
@@ -762,7 +772,7 @@ mod tests {
         ) {
             let parsed = accepted(&path)?;
             let first = parsed.relative_to_home().split('/').next().unwrap();
-            prop_assert!(!first.eq_ignore_ascii_case(DATA_REPO_NAME), "{path:?}");
+            prop_assert_ne!(first.to_lowercase(), DATA_REPO_NAME, "{:?}", path);
             let home = Path::new("/home/user");
             let expanded = parsed.expand(home);
             let below = expanded.strip_prefix(home);

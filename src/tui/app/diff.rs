@@ -3,8 +3,8 @@
 
 use similar::{ChangeTag, TextDiff};
 
+use crate::error::printable;
 use crate::sync::{Choice, ConflictKind, MAX_COMPARED_BYTES};
-use crate::tui::app::report::printable;
 use crate::tui::wording::{choice_label, count};
 
 /// Unchanged lines shown around each change.
@@ -216,7 +216,7 @@ pub(crate) fn lines(
     lines
 }
 
-/// `text` without its line break, with tabs as four spaces and control characters as `?`, cut at
+/// `text` without its line break, with tabs as four spaces and made [`printable`], cut at
 /// [`MAX_LINE_CHARS`].
 fn shown_line(text: &str) -> String {
     let text = text.strip_suffix('\n').unwrap_or(text);
@@ -641,15 +641,15 @@ mod tests {
         Ok(())
     }
 
-    /// Checks `line`, shown from a version split into `source`: no control characters, cut at
-    /// [`MAX_LINE_CHARS`] with `…`, numbered after `last`, and the line of `source` under its
-    /// number as [`shown_line`] shows it. Sets `last` to the line's number.
+    /// Checks `line`, shown from a version split into `source`: nothing [`printable`] replaces,
+    /// cut at [`MAX_LINE_CHARS`] with `…`, numbered after `last`, and the line of `source` under
+    /// its number as [`shown_line`] shows it. Sets `last` to the line's number.
     fn check_shown_line(
         line: &DiffLine,
         source: &[&str],
         last: &mut usize,
     ) -> Result<(), TestCaseError> {
-        prop_assert!(!line.text.chars().any(char::is_control), "{line:?}");
+        prop_assert_eq!(&printable(&line.text), &line.text);
         let chars = line.text.chars().count();
         prop_assert!(
             chars <= MAX_LINE_CHARS || (chars == MAX_LINE_CHARS + 1 && line.text.ends_with('…')),
