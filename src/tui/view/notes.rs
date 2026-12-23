@@ -8,7 +8,7 @@ use ratatui::widgets::{Paragraph, Widget};
 
 use crate::tui::app::{DiffKind, DiffLine, Note, VERSION};
 use crate::tui::theme::Theme;
-use crate::tui::view::FIELD_SEPARATOR;
+use crate::tui::view::{FIELD_SEPARATOR, fit, symbol_cells, text_cells};
 
 /// Rows printed with one [`Terminal::insert_before`].
 const ROWS_AT_ONCE: usize = 1_000;
@@ -100,33 +100,12 @@ fn diff_lines(lines: &[DiffLine], theme: &Theme) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// `line` exactly `width` cells wide: filled with spaces, or cut with `…` as its last cell.
-fn fit(line: Line<'static>, width: usize) -> Line<'static> {
-    let style = line.style;
-    let used = line.width();
-    let mut spans = line.spans;
-    if used <= width {
-        spans.push(Span::raw(" ".repeat(width - used)));
-        return Line::from(spans).style(style);
+/// The cells by which the rows of `note` after its first are indented when they are wrapped.
+fn hang(note: &Note) -> usize {
+    match note {
+        Note::Done(_) | Note::Failed(_) | Note::Detail(_) | Note::Warning(_) => 4,
+        _ => 2,
     }
-    let room = width - 1;
-    let mut kept = Vec::new();
-    let mut used = 0;
-    'spans: for span in spans {
-        let mut text = String::new();
-        for c in span.content.chars() {
-            let c_width = Span::raw(c.to_string()).width();
-            if used + c_width > room {
-                kept.push(Span::styled(text, span.style));
-                break 'spans;
-            }
-            text.push(c);
-            used += c_width;
-        }
-        kept.push(Span::styled(text, span.style));
-    }
-    kept.push(Span::raw(format!("{}…", " ".repeat(room - used))));
-    Line::from(kept).style(style)
 }
 
 /// The lines `note` prints as in `theme`.
@@ -174,7 +153,7 @@ pub(crate) fn print_notes<B: Backend>(
                 .collect(),
             _ => lines(note, theme)
                 .into_iter()
-                .flat_map(|line| wrap(line, width))
+                .flat_map(|line| wrap(line, width, hang(note)))
                 .collect(),
         })
         .collect();
@@ -187,35 +166,44 @@ pub(crate) fn print_notes<B: Backend>(
     Ok(())
 }
 
-/// `line` split into rows of at most `width` cells. A word that fits in a row starts a new row
-/// when it does not fit in the current one; a wider word is broken where the row ends. A space
-/// that does not fit at the end of a row is dropped, and a row holding only spaces is not ended.
-pub(super) fn wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
-    let mut rows = Rows::new(line.style);
+/// `line` split into rows of at most `width` cells, except a row of one grapheme wider than that,
+/// each row after the first starting with `hang` spaces, or none when `width` leaves fewer than two
+/// cells after them. A word that fits in a row starts a new row when it does not fit in the current
+/// one; a wider word is broken between graphemes where the row ends. A space that does not fit at
+/// the end of a row ends it and is dropped, as are the spaces at the start of the rows after the
+/// first; a row holding only spaces is dropped.
+pub(super) fn wrap(line: Line<'static>, width: usize, hang: usize) -> Vec<Line<'static>> {
+    let hang = if hang + 2 > width { 0 } else { hang };
+    let mut rows = Rows::new(line.style, hang);
     for span in line.spans {
         for word in span.content.split_inclusive(' ') {
-            let word_width = Span::raw(word.trim_end_matches(' ')).width();
-            if word_width <= width && rows.used + word_width > width {
+            let word_width = text_cells(word.trim_end_matches(' '));
+            if word_width + hang <= width && rows.used + word_width > width {
                 rows.next_row();
             }
-            for c in word.chars() {
-                let c_width = Span::raw(c.to_string()).width();
-                if rows.used + c_width > width {
-                    if c == ' ' {
+            for grapheme in Span::raw(word).styled_graphemes(Style::default()) {
+                let grapheme_width = symbol_cells(grapheme.symbol);
+                if grapheme.symbol == " " && !rows.visible && !rows.done.is_empty() {
+                    continue;
+                }
+                if rows.used + grapheme_width > width {
+                    rows.next_row();
+                    if grapheme.symbol == " " {
                         continue;
                     }
-                    rows.next_row();
                 }
-                rows.push(c, c_width, span.style);
+                rows.push(grapheme.symbol, grapheme_width, span.style);
             }
         }
     }
     rows.finish()
 }
 
-/// Rows being filled by [`wrap`]. Characters of one style next to each other share a span.
+/// Rows being filled by [`wrap`]. Graphemes of one style next to each other share a span.
 struct Rows {
     style: Style,
+    /// The spaces each row after the first starts with.
+    hang: usize,
     done: Vec<Line<'static>>,
     spans: Vec<Span<'static>>,
     text: String,
@@ -227,9 +215,10 @@ struct Rows {
 }
 
 impl Rows {
-    fn new(style: Style) -> Self {
+    fn new(style: Style, hang: usize) -> Self {
         Self {
             style,
+            hang,
             done: Vec::new(),
             spans: Vec::new(),
             text: String::new(),
@@ -239,14 +228,14 @@ impl Rows {
         }
     }
 
-    fn push(&mut self, c: char, width: usize, style: Style) {
+    fn push(&mut self, grapheme: &str, width: usize, style: Style) {
         if style != self.text_style {
             self.end_span();
             self.text_style = style;
         }
-        self.text.push(c);
+        self.text.push_str(grapheme);
         self.used += width;
-        self.visible |= c != ' ';
+        self.visible |= grapheme != " ";
     }
 
     fn end_span(&mut self) {
@@ -256,22 +245,34 @@ impl Rows {
         }
     }
 
-    /// Ends the current row unless it holds only spaces.
-    fn next_row(&mut self) {
-        if !self.visible {
-            return;
-        }
+    /// Adds the current row to the done rows.
+    fn push_row(&mut self) {
         self.end_span();
         let spans = std::mem::take(&mut self.spans);
         self.done.push(Line::from(spans).style(self.style));
-        self.used = 0;
+    }
+
+    /// Ends the current row, or drops its spaces when it holds only spaces, and starts the next
+    /// with [`Rows::hang`] spaces.
+    fn next_row(&mut self) {
+        if self.visible {
+            self.push_row();
+        } else {
+            self.spans.clear();
+            self.text.clear();
+        }
+        if self.hang > 0 {
+            self.spans.push(Span::raw(" ".repeat(self.hang)));
+        }
+        self.used = self.hang;
         self.visible = false;
     }
 
+    /// The rows, with the current one unless it holds only spaces after another row.
     fn finish(mut self) -> Vec<Line<'static>> {
-        self.end_span();
-        let spans = std::mem::take(&mut self.spans);
-        self.done.push(Line::from(spans).style(self.style));
+        if self.visible || self.done.is_empty() {
+            self.push_row();
+        }
         self.done
     }
 }
@@ -282,15 +283,26 @@ mod tests {
 
     use super::*;
     use crate::tui::theme;
+    use crate::tui::view::line_cells;
 
     /// Text of a diff line, without control characters: letters, wide, combining and bidi
-    /// characters, any printable text, or a long line. Never U+FE0E, U+FE0F, U+200D,
-    /// U+1F3FB–U+1F3FF or U+0644: after an emoji or before an alef they make a string's width
-    /// differ from the sum of its characters' widths, which `fit` adds up.
+    /// characters, emoji with their selectors, joiners and skin tones, any printable text, or a
+    /// long line.
     fn diff_text() -> impl Strategy<Value = String> {
         prop_oneof![
             3 => "[a-z 가é\u{301}\u{202e}…]{0,40}",
-            1 => "[\\PC&&[^\u{FE0E}\u{FE0F}\u{200D}\u{1F3FB}-\u{1F3FF}\u{644}]]{0,20}",
+            2 => "[a ❤⌚👨\u{FE0E}\u{FE0F}\u{200D}\u{1F3FB}\u{644}\u{627}]{0,20}",
+            1 => "\\PC{0,20}",
+            1 => "[a가]{0,200}",
+        ]
+    }
+
+    /// Text of a note: words of letters, wide and combining characters and emoji, spaces, any
+    /// printable text, or one long word.
+    fn note_text() -> impl Strategy<Value = String> {
+        prop_oneof![
+            3 => "[a-z 가é\u{301}❤\u{FE0F}\u{200D}]{0,80}",
+            1 => "\\PC{0,40}",
             1 => "[a가]{0,200}",
         ]
     }
@@ -321,8 +333,34 @@ mod tests {
         ) {
             for line in diff_lines(&lines, &theme::DARK) {
                 let fitted = fit(line.clone(), width);
-                prop_assert_eq!(fitted.width(), width, "{:?} -> {:?}", line, fitted);
+                prop_assert_eq!(line_cells(&fitted), width, "{:?} -> {:?}", line, fitted);
             }
+        }
+
+        #[test]
+        fn wrapped_rows_fit_and_keep_every_grapheme_but_dropped_spaces(
+            text in note_text(),
+            width in 1..60usize,
+            hang in 0..5usize,
+        ) {
+            let rows = wrap(Line::raw(text.clone()), width, hang);
+            let start = if hang + 2 > width { 0 } else { hang };
+            for row in &rows {
+                let marks: Vec<usize> = row
+                    .styled_graphemes(Style::default())
+                    .filter(|grapheme| grapheme.symbol != " ")
+                    .map(|grapheme| symbol_cells(grapheme.symbol))
+                    .collect();
+                let too_wide_alone = matches!(marks[..], [one] if start + one > width);
+                prop_assert!(
+                    line_cells(row) <= width || too_wide_alone,
+                    "{:?} in {} cells",
+                    row,
+                    width
+                );
+            }
+            let kept: String = rows.iter().map(ToString::to_string).collect();
+            prop_assert_eq!(kept.replace(' ', ""), text.replace(' ', ""));
         }
     }
 }

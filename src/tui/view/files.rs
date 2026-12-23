@@ -8,7 +8,7 @@ use crate::data::entry::Encryption;
 use crate::ops::files::{FileState, Group};
 use crate::tui::app::{EncryptionChoice, FileList, Item, ListLine, Panel, ValuePicker, window};
 use crate::tui::theme::Theme;
-use crate::tui::view::{Key, Page};
+use crate::tui::view::{Key, Page, symbol_cells, text_cells};
 use crate::tui::wording::{APPLY_QUESTION, CONVERT_QUESTION, refusal_label, values_encrypted};
 
 /// Cells before a path: the pointer and the mark.
@@ -87,7 +87,7 @@ pub(super) fn page(
     let longest = list
         .items()
         .iter()
-        .map(|item| Span::raw(item.row.path.to_string()).width())
+        .map(|item| text_cells(&item.row.path.to_string()))
         .max()
         .unwrap_or(0);
     let column = longest
@@ -181,7 +181,7 @@ fn value_picker(
     let variables = picker.variables();
     let longest = variables
         .iter()
-        .map(|variable| Span::raw(variable.name.as_str()).width())
+        .map(|variable| text_cells(&variable.name))
         .max()
         .unwrap_or(0);
     let column = longest
@@ -339,8 +339,7 @@ fn item_line(item: &Item, pointer: &'static str, column: usize, theme: &Theme) -
 /// `text` filled with spaces to `width` cells, or `…` and as much of its end as fits, filled to
 /// `width` cells. Empty when `width` is 0.
 fn fit_end(text: &str, width: usize) -> String {
-    let cells = |s: &str| Span::raw(s).width();
-    let all = cells(text);
+    let all = text_cells(text);
     if all <= width {
         return format!("{text}{}", " ".repeat(width - all));
     }
@@ -349,13 +348,15 @@ fn fit_end(text: &str, width: usize) -> String {
     }
     let mut used = 0;
     let mut tail = Vec::new();
-    for c in text.chars().rev() {
-        let one = cells(c.encode_utf8(&mut [0; 4]));
+    let span = Span::raw(text);
+    let graphemes: Vec<_> = span.styled_graphemes(Style::default()).collect();
+    for grapheme in graphemes.iter().rev() {
+        let one = symbol_cells(grapheme.symbol);
         if used + one > width - 1 {
             break;
         }
         used += one;
-        tail.push(c);
+        tail.push(grapheme.symbol);
     }
     let tail: String = tail.into_iter().rev().collect();
     format!("…{}{tail}", " ".repeat(width - 1 - used))
@@ -371,5 +372,6 @@ mod tests {
         assert_eq!(fit_end("~/.ssh/keys/github", 8), "…/github");
         assert_eq!(fit_end("~/日本語", 6), "… 本語");
         assert_eq!(fit_end("~/.a", 0), "");
+        assert_eq!(fit_end("~/ab❤\u{fe0f}", 4), "…b❤\u{fe0f}");
     }
 }

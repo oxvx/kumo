@@ -428,11 +428,11 @@ fn a_long_note_wraps_instead_of_being_cut() {
         lines[..8],
         [
             format!("  {}", "a".repeat(18)),
-            "a".repeat(12),
+            format!("  {}", "a".repeat(12)),
             "  one two three four".to_owned(),
-            "five".to_owned(),
+            "  five".to_owned(),
             "    가나다라마바사아".to_owned(),
-            "자차".to_owned(),
+            "    자차".to_owned(),
             "  first".to_owned(),
             "  second".to_owned(),
         ]
@@ -442,10 +442,104 @@ fn a_long_note_wraps_instead_of_being_cut() {
 #[test]
 fn wrapping_keeps_styles_and_skips_rows_of_spaces() {
     let line = Line::from(vec![Span::raw("  "), Span::styled("abcdef", THEME.title)]);
-    let rows = notes::wrap(line, 5);
+    let rows = notes::wrap(line.clone(), 5, 0);
     let texts: Vec<String> = rows.iter().map(ToString::to_string).collect();
     assert_eq!(texts, ["  abc", "def"]);
     assert_eq!(rows[1].spans[0].style, THEME.title);
+    let hung = notes::wrap(line.clone(), 5, 2);
+    let texts: Vec<String> = hung.iter().map(ToString::to_string).collect();
+    assert_eq!(texts, ["  abc", "  def"]);
+    assert_eq!(hung[1].spans[1].style, THEME.title);
+    let too_narrow = notes::wrap(line, 3, 2);
+    let texts: Vec<String> = too_narrow.iter().map(ToString::to_string).collect();
+    assert_eq!(texts, ["  a", "bcd", "ef"]);
+    let wrapped = |text: &str, width, hang| -> Vec<String> {
+        notes::wrap(Line::raw(text.to_owned()), width, hang)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    };
+    assert_eq!(wrapped("  abcd", 5, 0), ["abcd"]);
+    assert_eq!(wrapped("    abc        ", 10, 4), ["    abc   "]);
+    assert_eq!(wrapped("abc  d", 3, 0), ["abc", "d"]);
+    for row in notes::wrap(Line::raw("ab❤ \u{fe0f}"), 3, 0) {
+        assert!(super::line_cells(&row) <= 3, "{row:?}");
+    }
+    assert_eq!(wrapped("      abcdef", 10, 4), ["    abcdef"]);
+}
+
+#[test]
+fn notes_with_a_mark_hang_four_cells_and_others_two() {
+    let mut terminal = inline_terminal(12, 12);
+    let notes = [
+        Note::Done("aaaa bbbb cccc".to_owned()),
+        Note::Failed("aaaa bbbb cccc".to_owned()),
+        Note::Warning("aaaa bbbb cccc".to_owned()),
+        Note::Hint("aaaa bbbb cccc dddd"),
+    ];
+    print_notes(&mut terminal, &notes, THEME).unwrap();
+    let lines = text(terminal.backend().buffer());
+    assert_eq!(
+        lines[..8],
+        [
+            "  ✓ aaaa",
+            "    bbbb",
+            "    cccc",
+            "  ✗ aaaa",
+            "    bbbb",
+            "    cccc",
+            "  ! aaaa",
+            "    bbbb",
+        ]
+    );
+}
+
+#[test]
+fn keys_that_do_not_fit_are_left_out_whole() {
+    let keys = [("a", "one"), ("b", "two"), ("c", "three")];
+    let line = |width| super::keys_line(&keys, width, THEME).to_string();
+    assert_eq!(line(40), "a one · b two · c three");
+    assert_eq!(line(22), "a one · b two · …");
+    assert_eq!(line(10), "a one · …");
+    assert_eq!(line(4), "a o…");
+}
+
+#[test]
+fn the_menu_on_a_narrow_terminal_ends_its_keys_with_an_ellipsis() {
+    let app = on_menu(None);
+    let mut terminal = Terminal::new(TestBackend::new(60, LIVE_ROWS)).unwrap();
+    terminal
+        .draw(|frame| draw(frame, &app, now(), THEME))
+        .unwrap();
+    let lines = text(terminal.backend().buffer());
+    assert!(
+        lines.iter().any(|line| line.ends_with(" · …")),
+        "{lines:#?}"
+    );
+}
+
+#[test]
+fn a_description_wider_than_the_terminal_is_cut_with_an_ellipsis() {
+    let mut page = super::Page::default();
+    page.description("Written into every commit this Mac makes, and longer than the row.");
+    let mut terminal = Terminal::new(TestBackend::new(30, 4)).unwrap();
+    terminal
+        .draw(|frame| page.render(frame, frame.area(), THEME))
+        .unwrap();
+    let lines = text(terminal.backend().buffer());
+    assert_eq!(lines[2], "Written into every commit thi…");
+}
+
+#[test]
+fn wrapping_and_cutting_count_the_cells_of_graphemes() {
+    let emoji = "❤\u{fe0f}";
+    let rows = notes::wrap(Line::raw(format!("ab{emoji}{emoji}")), 4, 0);
+    let texts: Vec<String> = rows.iter().map(ToString::to_string).collect();
+    assert_eq!(texts, [format!("ab{emoji}"), emoji.to_owned()]);
+    let cut = super::cut(Line::raw(format!("ab{emoji}{emoji}")), 4);
+    assert_eq!(cut.to_string(), "ab …");
+    assert_eq!(super::line_cells(&cut), 4);
+    assert_eq!(super::line_cells(&Line::raw("لا")), 2);
 }
 
 #[test]
@@ -807,6 +901,16 @@ fn a_path_in_the_list_shows_direction_marks_as_question_marks() {
     let lines = text(drawn_rows(&app, FILES_LIVE_ROWS).backend().buffer());
     assert!(
         lines.iter().any(|line| line.contains("~/a?b")),
+        "{lines:#?}"
+    );
+}
+
+#[test]
+fn a_path_whose_graphemes_are_wider_than_its_text_is_not_cut() {
+    let app = listing(vec![file_row("لا", Group::Other, FileState::Missing)]);
+    let lines = text(drawn_rows(&app, FILES_LIVE_ROWS).backend().buffer());
+    assert!(
+        lines.iter().any(|line| line.contains("~/لا  not found")),
         "{lines:#?}"
     );
 }

@@ -147,9 +147,10 @@ pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme)
         page.rows.len() + usize::from(page.description.is_some()) <= page_rows(app.screen()),
         "a page has more rows than its live area"
     );
+    let keys_width = usize::from(keys.width);
     let keys_text = match page.progress {
-        Some(text) => Line::styled(text, theme.text),
-        None => keys_line(page.keys, theme),
+        Some(text) => cut(Line::styled(text, theme.text), keys_width),
+        None => keys_line(page.keys, keys_width, theme),
     };
     frame.render_widget(Paragraph::new(keys_text), keys);
     page.render(frame, content, theme);
@@ -179,24 +180,41 @@ where
     Line::from(spans)
 }
 
-/// `keys` as `<key> <action> · <key> <action>`.
-fn keys_line(keys: &[Key], theme: &Theme) -> Line<'static> {
-    let parts = keys.iter().map(|&(key, action)| {
-        [
-            Span::styled(key, theme.key),
-            Span::styled(format!(" {action}"), theme.text),
-        ]
-    });
-    separated(parts, theme)
+/// `keys` as `<key> <action> · <key> <action>` in `width` cells: as many keys from the first as fit
+/// before ` · …`, when not all of them fit.
+fn keys_line(keys: &[Key], width: usize, theme: &Theme) -> Line<'static> {
+    let line = |keys: &[Key]| {
+        separated(
+            keys.iter().map(|&(key, action)| {
+                [
+                    Span::styled(key, theme.key),
+                    Span::styled(format!(" {action}"), theme.text),
+                ]
+            }),
+            theme,
+        )
+    };
+    let all = line(keys);
+    if line_cells(&all) <= width {
+        return all;
+    }
+    for shown in (1..keys.len()).rev() {
+        let mut some = line(&keys[..shown]);
+        some.spans.push(Span::styled(" · …", theme.rule));
+        if line_cells(&some) <= width {
+            return some;
+        }
+    }
+    cut(all, width)
 }
 
 /// What [`Page::field`] puts between its label and its text.
 const FIELD_SEPARATOR: &str = " › ";
 
-/// What the live area shows: its rows, a rule below them, then its description. A page without
-/// rows keeps one empty row above the rule. Rows are not wrapped; a row with the cursor beyond the
-/// right edge is shifted left by whole characters until the cursor shows. Rows below the area are
-/// not drawn.
+/// What the live area shows: its rows, a rule below them, then its description, [`cut`] to the
+/// width. A page without rows keeps one empty row above the rule. Rows are not wrapped; a row with
+/// the cursor beyond the right edge is shifted left by whole characters until the cursor shows.
+/// Rows below the area are not drawn.
 #[derive(Default)]
 struct Page {
     rows: Vec<Line<'static>>,
@@ -223,7 +241,7 @@ impl Page {
     fn field(&mut self, label: &str, before: &str, after: &str, focused: bool, theme: &Theme) {
         let label = format!("{label}{FIELD_SEPARATOR}");
         if focused {
-            let column = Span::raw(&label).width() + Span::raw(before).width();
+            let column = text_cells(&label) + text_cells(before);
             self.cursor = Some((column, self.rows.len()));
         }
         self.rows.push(Line::from(vec![
@@ -249,11 +267,11 @@ impl Page {
             .intersection(area)
         };
         draw_rule(frame, below(fields), theme);
+        let width = usize::from(area.width);
         if let Some(text) = self.description {
-            let paragraph = Paragraph::new(Line::styled(text, theme.text));
+            let paragraph = Paragraph::new(cut(Line::styled(text, theme.text), width));
             frame.render_widget(paragraph, below(fields + 1));
         }
-        let width = usize::from(area.width);
         for (row, line) in self.rows.into_iter().enumerate() {
             let line_area = below(row);
             let mut shift = 0;
@@ -279,9 +297,66 @@ fn whole_graphemes(line: &Line, at_least: usize) -> usize {
         if width >= at_least {
             break;
         }
-        width += usize::from(grapheme.symbol.cell_width());
+        width += symbol_cells(grapheme.symbol);
     }
     width
+}
+
+/// The cells `symbol`, one grapheme, takes on the screen.
+fn symbol_cells(symbol: &str) -> usize {
+    usize::from(symbol.cell_width())
+}
+
+/// The cells `text` takes on the screen: the sum of the widths of its graphemes.
+fn text_cells(text: &str) -> usize {
+    line_cells(&Line::raw(text))
+}
+
+/// The cells `line` takes on the screen: the sum of the widths of its graphemes.
+fn line_cells(line: &Line) -> usize {
+    line.styled_graphemes(Style::default())
+        .map(|grapheme| symbol_cells(grapheme.symbol))
+        .sum()
+}
+
+/// `line` when it fits in `width` cells, else its first whole graphemes and `…`, exactly `width`
+/// cells wide. Each span keeps its style.
+fn cut(line: Line<'static>, width: usize) -> Line<'static> {
+    if line_cells(&line) <= width {
+        return line;
+    }
+    let style = line.style;
+    if width == 0 {
+        return Line::default().style(style);
+    }
+    let room = width - 1;
+    let mut kept = Vec::new();
+    let mut used = 0;
+    'spans: for span in &line.spans {
+        let mut text = String::new();
+        for grapheme in span.styled_graphemes(Style::default()) {
+            let grapheme_width = symbol_cells(grapheme.symbol);
+            if used + grapheme_width > room {
+                kept.push(Span::styled(text, span.style));
+                break 'spans;
+            }
+            text.push_str(grapheme.symbol);
+            used += grapheme_width;
+        }
+        kept.push(Span::styled(text, span.style));
+    }
+    kept.push(Span::raw(format!("{}…", " ".repeat(room - used))));
+    Line::from(kept).style(style)
+}
+
+/// `line` exactly `width` cells wide: filled with spaces, or [`cut`].
+fn fit(line: Line<'static>, width: usize) -> Line<'static> {
+    let mut line = cut(line, width);
+    let used = line_cells(&line);
+    if used < width {
+        line.spans.push(Span::raw(" ".repeat(width - used)));
+    }
+    line
 }
 
 /// `n` as a count of screen cells, stopping at the largest one.
