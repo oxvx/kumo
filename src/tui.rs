@@ -4,6 +4,7 @@
 
 mod app;
 mod input;
+mod restore;
 #[cfg(test)]
 mod testing;
 mod theme;
@@ -17,8 +18,7 @@ use std::time::Duration;
 
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event as TerminalEvent, KeyEvent,
-    KeyEventKind,
+    self, EnableBracketedPaste, Event as TerminalEvent, KeyEvent, KeyEventKind,
 };
 use ratatui::crossterm::{execute, terminal};
 use ratatui::{DefaultTerminal, Terminal, TerminalOptions, Viewport};
@@ -28,6 +28,7 @@ use crate::crypto::kdf::KdfParams;
 use crate::env::Env;
 use crate::ops::settings;
 use crate::tui::app::{App, Effect, SettingsInfo};
+use crate::tui::restore::RestoreTerminal;
 use crate::tui::worker::FromWorker;
 
 /// How long to wait for a key before checking the worker's channel again.
@@ -70,7 +71,7 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("stdin and stdout must be a terminal"));
     }
-    restore_on_panic();
+    let panic_reports = restore::set_panic_hook();
     terminal::enable_raw_mode()?;
     let _restore = RestoreTerminal;
     execute!(io::stdout(), EnableBracketedPaste)?;
@@ -108,12 +109,12 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
             Some(Effect::ForceQuit) => {
                 let cleared = clear_live_area(&mut terminal);
                 worker.stop(&events, STOP_WAIT);
-                return cleared;
+                return cleared.and_then(|()| restore::check_panics(&panic_reports));
             }
             None => {}
         }
         terminal.draw(|frame| view::draw(frame, &app, env.now(), theme))?;
-        match next_event(&events) {
+        match next_event(&events, &panic_reports) {
             Ok(event) => effect = app.update(event),
             Err(e) => {
                 let _ = clear_live_area(&mut terminal);
@@ -123,7 +124,7 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
     }
     clear_live_area(&mut terminal)?;
     worker.shut_down();
-    Ok(())
+    restore::check_panics(&panic_reports)
 }
 
 /// Erases the live area and leaves the cursor on its second row, one blank row below the last
@@ -135,36 +136,17 @@ fn clear_live_area(terminal: &mut DefaultTerminal) -> io::Result<()> {
     terminal.set_cursor_position(below)
 }
 
-/// Turns raw mode and bracketed paste off before a panic is reported.
-fn restore_on_panic() {
-    let report = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        restore_terminal();
-        report(info);
-    }));
-}
-
-/// Turns raw mode and bracketed paste off, whether or not they were on.
-fn restore_terminal() {
-    let _ = execute!(io::stdout(), DisableBracketedPaste);
-    let _ = terminal::disable_raw_mode();
-}
-
-struct RestoreTerminal;
-
-impl Drop for RestoreTerminal {
-    fn drop(&mut self) {
-        restore_terminal();
-    }
-}
-
-/// The next message from the worker, key press, paste or resize. Keys are read on the drawing
-/// thread.
-fn next_event(worker_events: &Receiver<Event>) -> io::Result<Event> {
+/// The next message from the worker, key press, paste or resize. Fails when the worker has ended,
+/// which it does here only by panicking. Keys are read on the drawing thread.
+fn next_event(
+    worker_events: &Receiver<Event>,
+    panic_reports: &Receiver<String>,
+) -> io::Result<Event> {
     loop {
         match worker_events.try_recv() {
             Ok(event) => return Ok(event),
             Err(TryRecvError::Disconnected) => {
+                restore::check_panics(panic_reports)?;
                 return Err(io::Error::other("stopped after an internal error"));
             }
             Err(TryRecvError::Empty) => {}
@@ -179,5 +161,22 @@ fn next_event(worker_events: &Receiver<Event>) -> io::Result<Event> {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_end_of_the_worker_is_an_error_with_its_panic() {
+        let (events_tx, events) = mpsc::channel();
+        let (reports_tx, reports) = mpsc::channel();
+        drop(events_tx);
+        reports_tx.send("panicked at a.rs:1:2".to_owned()).unwrap();
+        assert_eq!(
+            next_event(&events, &reports).unwrap_err().to_string(),
+            "stopped after an internal error: panicked at a.rs:1:2"
+        );
     }
 }
