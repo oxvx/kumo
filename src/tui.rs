@@ -99,6 +99,7 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> 
     let mut app = App::new(app::suggested_machine_name(hostname), appearance, info);
     let mut effect = Some(app.start());
     let mut rows = view::LIVE_ROWS;
+    let mut last_shown = None;
     loop {
         let theme = theme::of(app.appearance());
         let wanted = view::live_rows(app.screen());
@@ -119,7 +120,7 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> 
             }
             None => {}
         }
-        let shown = view::draw_live(&mut terminal, &app, env.now(), theme)?;
+        let shown = view::draw_live(&mut terminal, last_shown.as_ref(), &app, env.now(), theme)?;
         let mut clear = || {
             view::follow_resize(&mut terminal, &shown, rows, in_terminal_app)?;
             clear_live_area(&mut terminal)
@@ -135,6 +136,7 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> 
                 return Err(e);
             }
         }
+        last_shown = Some(shown);
     }
     clear_live_area(&mut terminal)?;
     worker.shut_down();

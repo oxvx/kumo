@@ -135,9 +135,11 @@ impl Shown {
 }
 
 /// Draws `app` in the live area, and puts a hidden cursor on its top row, where [`follow_resize`]
-/// looks for it.
+/// looks for it. `previous` is what the draw before left. Terminals wrap the spaces [`Terminal`]
+/// writes over removed text as they wrap text, so the end of a row that got shorter is erased.
 pub(crate) fn draw_live<B: Backend>(
     terminal: &mut Terminal<B>,
+    previous: Option<&Shown>,
     app: &App,
     now: SystemTime,
     theme: &Theme,
@@ -147,9 +149,22 @@ pub(crate) fn draw_live<B: Backend>(
         .draw(|frame| cursor = draw(frame, app, now, theme))?
         .buffer
         .clone();
-    let cursor = cursor.unwrap_or(live.area.as_position());
+    let area = live.area;
+    let cursor = cursor.unwrap_or(area.as_position());
+    let shown = Shown { live, cursor };
+    if let Some(previous) = previous.filter(|previous| previous.live.area == area) {
+        for y in area.top()..area.bottom() {
+            let end = shown.row_end(y);
+            if end < previous.row_end(y) {
+                terminal.set_cursor_position((end, y))?;
+                terminal
+                    .backend_mut()
+                    .clear_region(ClearType::UntilNewLine)?;
+            }
+        }
+    }
     terminal.set_cursor_position(cursor)?;
-    Ok(Shown { live, cursor })
+    Ok(shown)
 }
 
 /// When the terminal has another size than the live area was laid out for, waits until the size
@@ -211,7 +226,9 @@ fn settled<E>(mut read: impl FnMut() -> Result<Size, E>) -> Result<Size, E> {
 mod tests {
     use std::time::UNIX_EPOCH;
 
-    use ratatui::backend::TestBackend;
+    use ratatui::backend::{CrosstermBackend, TestBackend};
+    use ratatui::layout::Rect;
+    use ratatui::style::Style;
     use ratatui::{TerminalOptions, Viewport};
 
     use super::*;
@@ -237,7 +254,7 @@ mod tests {
 
     fn draw_menu(terminal: &mut TestTerminal) -> Shown {
         let menu = on_menu(None);
-        draw_live(terminal, &menu, UNIX_EPOCH, &theme::DARK).unwrap()
+        draw_live(terminal, None, &menu, UNIX_EPOCH, &theme::DARK).unwrap()
     }
 
     /// What was drawn when the live area is `rows` from row 1 on.
@@ -274,6 +291,32 @@ mod tests {
         terminal.autoresize().unwrap();
         assert_eq!(terminal.backend().inner.buffer(), &before);
         assert_eq!(terminal.get_frame().area().width, 80);
+    }
+
+    #[test]
+    fn the_end_of_a_row_that_got_shorter_is_erased() {
+        let area = Rect::new(0, 0, 80, LIVE_ROWS);
+        let menu = on_menu(None);
+        let erased_with = |previous: &str| {
+            let mut out = Vec::new();
+            let options = TerminalOptions {
+                viewport: Viewport::Fixed(area),
+            };
+            let mut terminal =
+                Terminal::with_options(CrosstermBackend::new(&mut out), options).unwrap();
+            let mut live = Buffer::empty(area);
+            live.set_string(0, 2, previous, Style::new());
+            let cursor = Position::ORIGIN;
+            let previous = Some(&Shown { live, cursor });
+            draw_live(&mut terminal, previous, &menu, UNIX_EPOCH, &theme::DARK).unwrap();
+            drop(terminal);
+            // The menu row is 36 columns wide.
+            String::from_utf8(out)
+                .unwrap()
+                .contains("\u{1b}[3;37H\u{1b}[K")
+        };
+        assert!(erased_with(&"x".repeat(80)));
+        assert!(!erased_with("x"));
     }
 
     #[test]
