@@ -38,10 +38,14 @@ fn drawn_rows(app: &App, rows: u16) -> Terminal<TestBackend> {
 /// `app` drawn on a test terminal `width` cells wide and `rows` rows tall.
 fn drawn_at(app: &App, width: u16, rows: u16) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, rows)).unwrap();
+    draw_app(&mut terminal, app);
+    terminal
+}
+
+fn draw_app(terminal: &mut Terminal<TestBackend>, app: &App) {
     terminal
         .draw(|frame| draw(frame, app, now(), THEME))
         .unwrap();
-    terminal
 }
 
 /// An inline test terminal `width` cells wide and `extra_rows` rows taller than the live area, which
@@ -1061,17 +1065,12 @@ fn switching_heights_clears_what_was_drawn() {
     let mut terminal = inline_terminal(WIDTH, 20);
     let notes: Vec<Note> = (0..20).map(|n| Note::Info(format!("n{n:02}"))).collect();
     print_notes(&mut terminal, &notes, THEME).unwrap();
-    terminal
-        .draw(|frame| draw(frame, &on_menu(None), now(), THEME))
-        .unwrap();
+    draw_app(&mut terminal, &on_menu(None));
     set_live_rows(&mut terminal, FILES_LIVE_ROWS).unwrap();
     let lines = text(terminal.backend().buffer());
     assert!(lines[10..].iter().all(String::is_empty), "{lines:#?}");
 
-    let list = listing(file_rows());
-    terminal
-        .draw(|frame| draw(frame, &list, now(), THEME))
-        .unwrap();
+    draw_app(&mut terminal, &listing(file_rows()));
     set_live_rows(&mut terminal, LIVE_ROWS).unwrap();
     let lines = text(terminal.backend().buffer());
     assert!(lines[10..].iter().all(String::is_empty), "{lines:#?}");
@@ -1081,9 +1080,7 @@ fn switching_heights_clears_what_was_drawn() {
 fn clearing_the_live_rows_keeps_the_notes_and_leaves_the_cursor_on_the_top_row() {
     let mut terminal = inline_terminal(WIDTH, 6);
     print_notes(&mut terminal, &[Note::Info("n0".to_owned())], THEME).unwrap();
-    terminal
-        .draw(|frame| draw(frame, &on_menu(None), now(), THEME))
-        .unwrap();
+    draw_app(&mut terminal, &on_menu(None));
     clear_live_rows(&mut terminal).unwrap();
     let lines = text(terminal.backend().buffer());
     assert_eq!(lines[0], "  n0");
@@ -1099,10 +1096,7 @@ fn the_list_takes_a_terminal_shorter_than_its_rows() {
     let mut terminal = Terminal::with_options(TestBackend::new(WIDTH, 10), options).unwrap();
     set_live_rows(&mut terminal, FILES_LIVE_ROWS).unwrap();
     assert_eq!(terminal.get_frame().area(), Rect::new(0, 0, WIDTH, 10));
-    let list = listing(file_rows());
-    terminal
-        .draw(|frame| draw(frame, &list, now(), THEME))
-        .unwrap();
+    draw_app(&mut terminal, &listing(file_rows()));
     assert_eq!(text(terminal.backend().buffer())[2], "  Shell");
 }
 
