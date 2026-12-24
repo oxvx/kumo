@@ -44,7 +44,9 @@ fn drawn_at(app: &App, width: u16, rows: u16) -> Terminal<TestBackend> {
 
 fn draw_app(terminal: &mut Terminal<TestBackend>, app: &App) {
     terminal
-        .draw(|frame| draw(frame, app, now(), THEME))
+        .draw(|frame| {
+            draw(frame, app, now(), THEME);
+        })
         .unwrap();
 }
 
@@ -58,7 +60,7 @@ fn inline_terminal(width: u16, extra_rows: u16) -> Terminal<TestBackend> {
 }
 
 /// The rows of `buffer` as text, without styles. The cell after a wide character is skipped.
-fn text(buffer: &Buffer) -> Vec<String> {
+pub(super) fn text(buffer: &Buffer) -> Vec<String> {
     (0..buffer.area.height)
         .map(|y| {
             let mut row = String::new();
@@ -551,7 +553,9 @@ fn a_description_wider_than_the_terminal_is_cut_with_an_ellipsis() {
     page.description("Written into every commit this Mac makes, and longer than the row.");
     let mut terminal = Terminal::new(TestBackend::new(30, 4)).unwrap();
     terminal
-        .draw(|frame| page.render(frame, frame.area(), THEME))
+        .draw(|frame| {
+            page.render(frame, frame.area(), THEME);
+        })
         .unwrap();
     let lines = text(terminal.backend().buffer());
     assert_eq!(lines[2], "Written into every commit thi…");

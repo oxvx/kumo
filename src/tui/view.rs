@@ -6,6 +6,7 @@ mod busy;
 mod files;
 mod menu;
 mod notes;
+mod resize;
 mod settings;
 mod setup;
 
@@ -20,6 +21,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 
 pub(crate) use notes::print_notes;
+pub(crate) use resize::{HeldSize, draw_live, follow_resize};
 
 use crate::tui::app::{App, FileList, LIST_LINES, Screen, VERSION};
 use crate::tui::input::TextInput;
@@ -84,14 +86,21 @@ fn page_rows(screen: &Screen) -> usize {
     usize::from(live_rows(screen) - (LIVE_ROWS - PAGE_ROWS))
 }
 
-/// Makes the live area of an inline `terminal` `rows` high, starting on its top row: clears from
-/// that row down, then makes a new terminal on the same backend. The terminal scrolls up when the
-/// new area does not fit below that row.
+/// Makes the live area of an inline `terminal` `rows` high, starting on its top row, and clears
+/// from that row down. The terminal scrolls up when the new area does not fit below that row.
 pub(crate) fn set_live_rows<B: Backend + Clone>(
     terminal: &mut Terminal<B>,
     rows: u16,
 ) -> Result<(), B::Error> {
     clear_live_rows(terminal)?;
+    start_live_rows(terminal, rows)
+}
+
+/// Makes a new terminal on the same backend, its live area `rows` high from the row of the cursor.
+fn start_live_rows<B: Backend + Clone>(
+    terminal: &mut Terminal<B>,
+    rows: u16,
+) -> Result<(), B::Error> {
     let options = TerminalOptions {
         viewport: Viewport::Inline(rows),
     };
@@ -105,12 +114,18 @@ pub(crate) fn set_live_rows<B: Backend + Clone>(
 /// cleared, so make a new one to draw again.
 pub(crate) fn clear_live_rows<B: Backend>(terminal: &mut Terminal<B>) -> Result<(), B::Error> {
     let top = terminal.get_frame().area().as_position();
+    clear_from(terminal, top)
+}
+
+/// Clears from `top` down and leaves the cursor there.
+fn clear_from<B: Backend>(terminal: &mut Terminal<B>, top: Position) -> Result<(), B::Error> {
     terminal.set_cursor_position(top)?;
     terminal.backend_mut().clear_region(ClearType::AfterCursor)
 }
 
-/// Draws `app` in the live area in `theme`. `now` is the time the status line counts from.
-pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme) {
+/// Draws `app` in the live area in `theme`, and returns where the cursor is shown, or `None` when
+/// it is hidden. `now` is the time the status line counts from.
+fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme) -> Option<Position> {
     let [_, rule, content, keys, status, _] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
@@ -159,9 +174,10 @@ pub(crate) fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme)
         None => keys_line(page.keys, keys_width, theme),
     };
     frame.render_widget(Paragraph::new(keys_text), keys);
-    page.render(frame, content, theme);
+    let cursor = page.render(frame, content, theme);
     let status_text = status_line(app.status_read(), now, theme);
     frame.render_widget(Paragraph::new(status_text), status);
+    cursor
 }
 
 fn draw_rule(frame: &mut Frame, area: Rect, theme: &Theme) {
@@ -262,7 +278,9 @@ impl Page {
         self.field(label, before, after, focused, theme);
     }
 
-    fn render(self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Draws the page in `area` and returns where the cursor is shown, or `None` when it is hidden.
+    fn render(self, frame: &mut Frame, area: Rect, theme: &Theme) -> Option<Position> {
+        let mut shown_cursor = None;
         let fields = self.rows.len().max(1);
         let below = |by: usize| {
             Rect {
@@ -287,11 +305,13 @@ impl Page {
                     Position::new(offset(area.x, column.saturating_sub(shift)), line_area.y);
                 if area.contains(position) {
                     frame.set_cursor_position(position);
+                    shown_cursor = Some(position);
                 }
             }
             let paragraph = Paragraph::new(line).scroll((0, cells(shift)));
             frame.render_widget(paragraph, line_area);
         }
+        shown_cursor
     }
 }
 

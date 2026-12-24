@@ -29,6 +29,7 @@ use crate::env::Env;
 use crate::ops::settings;
 use crate::tui::app::{App, Effect, SettingsInfo};
 use crate::tui::restore::{RestoreTerminal, Sigterm};
+use crate::tui::view::HeldSize;
 use crate::tui::worker::FromWorker;
 
 /// How long to wait for a key before checking the worker's channel again.
@@ -37,7 +38,7 @@ const KEY_WAIT: Duration = Duration::from_millis(50);
 /// How long a forced quit waits for the worker to end after stopping its network git command.
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
-type LiveTerminal<'a> = Terminal<CrosstermBackend<&'a io::Stdout>>;
+type LiveTerminal<'a> = Terminal<HeldSize<CrosstermBackend<&'a io::Stdout>>>;
 
 /// Everything the drawing thread waits for.
 pub(crate) enum Event {
@@ -82,7 +83,10 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
         viewport: Viewport::Inline(view::LIVE_ROWS),
     };
     let stdout = io::stdout();
-    let mut terminal = Terminal::with_options(CrosstermBackend::new(&stdout), options)?;
+    // Starts listening for resizes before the size is read.
+    event::poll(Duration::ZERO)?;
+    let backend = HeldSize::new(CrosstermBackend::new(&stdout))?;
+    let mut terminal = Terminal::with_options(backend, options)?;
     let appearance = settings::stored_theme(env).unwrap_or(theme::DEFAULT);
     let paths = env.paths();
     let info = SettingsInfo {
@@ -115,12 +119,19 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
             }
             None => {}
         }
-        terminal.draw(|frame| view::draw(frame, &app, env.now(), theme))?;
+        let shown = view::draw_live(&mut terminal, &app, env.now(), theme)?;
+        let mut clear = || {
+            view::follow_resize(&mut terminal, &shown, rows)?;
+            clear_live_area(&mut terminal)
+        };
         match next_event(&events, &panic_reports, &sigterm) {
-            Ok(Some(event)) => effect = app.update(event),
-            Ok(None) => return Err(restore::end_by_sigterm(|| clear_live_area(&mut terminal))),
+            Ok(Some(event)) => {
+                view::follow_resize(&mut terminal, &shown, rows)?;
+                effect = app.update(event);
+            }
+            Ok(None) => return Err(restore::end_by_sigterm(clear)),
             Err(e) => {
-                let _ = clear_live_area(&mut terminal);
+                let _ = clear();
                 return Err(e);
             }
         }

@@ -141,7 +141,6 @@ pub(crate) fn print_notes<B: Backend>(
     notes: &[Note],
     theme: &Theme,
 ) -> Result<(), B::Error> {
-    terminal.autoresize()?;
     let width = usize::from(terminal.size()?.width.max(1));
     let rows: Vec<Line<'static>> = notes
         .iter()
