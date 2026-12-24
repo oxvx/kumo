@@ -21,7 +21,7 @@ use ratatui::crossterm::event::{
     self, EnableBracketedPaste, Event as TerminalEvent, KeyEvent, KeyEventKind,
 };
 use ratatui::crossterm::{execute, terminal};
-use ratatui::{DefaultTerminal, Terminal, TerminalOptions, Viewport};
+use ratatui::{Terminal, TerminalOptions, Viewport};
 use zeroize::Zeroizing;
 
 use crate::crypto::kdf::KdfParams;
@@ -36,6 +36,8 @@ const KEY_WAIT: Duration = Duration::from_millis(50);
 
 /// How long a forced quit waits for the worker to end after stopping its network git command.
 const STOP_WAIT: Duration = Duration::from_secs(2);
+
+type LiveTerminal<'a> = Terminal<CrosstermBackend<&'a io::Stdout>>;
 
 /// Everything the drawing thread waits for.
 pub(crate) enum Event {
@@ -79,7 +81,8 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
     let options = TerminalOptions {
         viewport: Viewport::Inline(view::LIVE_ROWS),
     };
-    let mut terminal = Terminal::with_options(CrosstermBackend::new(io::stdout()), options)?;
+    let stdout = io::stdout();
+    let mut terminal = Terminal::with_options(CrosstermBackend::new(&stdout), options)?;
     let appearance = settings::stored_theme(env).unwrap_or(theme::DEFAULT);
     let paths = env.paths();
     let info = SettingsInfo {
@@ -97,9 +100,7 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
         let wanted = view::live_rows(app.screen());
         let quitting = matches!(effect, Some(Effect::Quit | Effect::ForceQuit));
         if wanted != rows && !quitting {
-            view::set_live_rows(&mut terminal, wanted, |_| {
-                CrosstermBackend::new(io::stdout())
-            })?;
+            view::set_live_rows(&mut terminal, wanted)?;
             rows = wanted;
         }
         view::print_notes(&mut terminal, &app.take_notes(), theme)?;
@@ -131,7 +132,7 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
 
 /// Erases the live area and leaves the cursor on its second row, one blank row below the last
 /// note.
-fn clear_live_area(terminal: &mut DefaultTerminal) -> io::Result<()> {
+fn clear_live_area(terminal: &mut LiveTerminal) -> io::Result<()> {
     let mut below = terminal.get_frame().area().as_position();
     below.y = below.y.saturating_add(1);
     view::clear_live_rows(terminal)?;

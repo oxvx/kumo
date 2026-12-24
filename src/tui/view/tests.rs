@@ -1064,7 +1064,7 @@ fn switching_heights_clears_what_was_drawn() {
     terminal
         .draw(|frame| draw(frame, &on_menu(None), now(), THEME))
         .unwrap();
-    set_live_rows(&mut terminal, FILES_LIVE_ROWS, TestBackend::clone).unwrap();
+    set_live_rows(&mut terminal, FILES_LIVE_ROWS).unwrap();
     let lines = text(terminal.backend().buffer());
     assert!(lines[10..].iter().all(String::is_empty), "{lines:#?}");
 
@@ -1072,7 +1072,7 @@ fn switching_heights_clears_what_was_drawn() {
     terminal
         .draw(|frame| draw(frame, &list, now(), THEME))
         .unwrap();
-    set_live_rows(&mut terminal, LIVE_ROWS, TestBackend::clone).unwrap();
+    set_live_rows(&mut terminal, LIVE_ROWS).unwrap();
     let lines = text(terminal.backend().buffer());
     assert!(lines[10..].iter().all(String::is_empty), "{lines:#?}");
 }
@@ -1097,7 +1097,7 @@ fn the_list_takes_a_terminal_shorter_than_its_rows() {
         viewport: Viewport::Inline(LIVE_ROWS),
     };
     let mut terminal = Terminal::with_options(TestBackend::new(WIDTH, 10), options).unwrap();
-    set_live_rows(&mut terminal, FILES_LIVE_ROWS, TestBackend::clone).unwrap();
+    set_live_rows(&mut terminal, FILES_LIVE_ROWS).unwrap();
     assert_eq!(terminal.get_frame().area(), Rect::new(0, 0, WIDTH, 10));
     let list = listing(file_rows());
     terminal
@@ -1206,7 +1206,7 @@ fn a_taller_live_area_scrolls_the_notes_up_and_a_shorter_one_keeps_its_top() {
     print_notes(&mut terminal, &notes, THEME).unwrap();
     assert_eq!(terminal.get_frame().area().y, 20);
 
-    set_live_rows(&mut terminal, FILES_LIVE_ROWS, TestBackend::clone).unwrap();
+    set_live_rows(&mut terminal, FILES_LIVE_ROWS).unwrap();
     let area = terminal.get_frame().area();
     assert_eq!((area.y, area.height), (10, FILES_LIVE_ROWS));
     let lines = text(terminal.backend().buffer());
@@ -1221,7 +1221,7 @@ fn a_taller_live_area_scrolls_the_notes_up_and_a_shorter_one_keeps_its_top() {
     let scrolled = text(terminal.backend().scrollback());
     assert_eq!(scrolled[scrolled.len() - 10..][0], "  n00", "{scrolled:#?}");
 
-    set_live_rows(&mut terminal, LIVE_ROWS, TestBackend::clone).unwrap();
+    set_live_rows(&mut terminal, LIVE_ROWS).unwrap();
     assert_eq!(terminal.get_frame().area().y, 10);
     print_notes(&mut terminal, &[Note::Info("n20".to_owned())], THEME).unwrap();
     let lines = text(terminal.backend().buffer());

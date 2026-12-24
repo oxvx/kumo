@@ -85,18 +85,17 @@ fn page_rows(screen: &Screen) -> usize {
 }
 
 /// Makes the live area of an inline `terminal` `rows` high, starting on its top row: clears from
-/// that row down, then makes a new terminal on the backend `reopen` gives. The terminal scrolls up
-/// when the new area does not fit below that row.
-pub(crate) fn set_live_rows<B: Backend>(
+/// that row down, then makes a new terminal on the same backend. The terminal scrolls up when the
+/// new area does not fit below that row.
+pub(crate) fn set_live_rows<B: Backend + Clone>(
     terminal: &mut Terminal<B>,
     rows: u16,
-    reopen: impl FnOnce(&B) -> B,
 ) -> Result<(), B::Error> {
     clear_live_rows(terminal)?;
     let options = TerminalOptions {
         viewport: Viewport::Inline(rows),
     };
-    *terminal = Terminal::with_options(reopen(terminal.backend()), options)?;
+    *terminal = Terminal::with_options(terminal.backend().clone(), options)?;
     Ok(())
 }
 
