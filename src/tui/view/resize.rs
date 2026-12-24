@@ -106,6 +106,17 @@ impl Shown {
         above + own.min(self.wrapped_rows(self.cursor.y, width) - 1)
     }
 
+    /// The top row of the live area once a terminal `height_before` rows high has become `size`, if
+    /// what was on its last row is still on the last row. 0 when the top row is above the screen.
+    fn top_from_bottom(&self, height_before: u16, size: Size) -> u16 {
+        let live = self.live.area;
+        let to_bottom = height_before.saturating_sub(live.top());
+        let added: u16 = (live.top()..live.bottom())
+            .map(|y| self.wrapped_rows(y, size.width) - 1)
+            .sum();
+        size.height.saturating_sub(to_bottom + added)
+    }
+
     /// The rows that the drawn row `y` takes when it is wrapped at `width` columns, at least one.
     /// Counts one cell too few for each wide character that does not fit at the end of a row.
     fn wrapped_rows(&self, y: u16, width: u16) -> u16 {
@@ -146,15 +157,18 @@ pub(crate) fn draw_live<B: Backend>(
 /// there. `shown` is what the last draw left; nothing else may have been drawn since.
 ///
 /// Terminals keep the cursor on its text when they wrap rows at a new width, so the cursor tells
-/// where the live area went. In a terminal that cuts rows instead of wrapping them, the rows of
-/// notes just above the live area are cleared, up to as many as wrapping would have added above a
-/// visible cursor.
+/// where the live area went. `in_terminal_app` is whether this is Terminal.app, which moves the
+/// cursor to the last row when the row it was on leaves the screen. In a terminal that cuts rows
+/// instead of wrapping them, the rows of notes just above the live area are cleared, up to as many
+/// as wrapping would have added above a visible cursor.
 pub(crate) fn follow_resize<B: Backend + Clone>(
     terminal: &mut Terminal<HeldSize<B>>,
     shown: &Shown,
     rows: u16,
+    in_terminal_app: bool,
 ) -> Result<(), B::Error> {
-    if terminal.backend().inner.size()? == terminal.backend().size {
+    let before = terminal.backend().size;
+    if terminal.backend().inner.size()? == before {
         return Ok(());
     }
     let (size, cursor) = loop {
@@ -165,7 +179,12 @@ pub(crate) fn follow_resize<B: Backend + Clone>(
             break (size, cursor);
         }
     };
-    let top = cursor.y.saturating_sub(shown.rows_above_cursor(size.width));
+    // Rows are always drawn below the cursor, so it is on the last row only after such a move.
+    let top = if in_terminal_app && cursor.y + 1 >= size.height {
+        shown.top_from_bottom(before.height, size)
+    } else {
+        cursor.y.saturating_sub(shown.rows_above_cursor(size.width))
+    };
     clear_from(terminal, Position::new(0, top))?;
     terminal.backend_mut().size = size;
     start_live_rows(terminal, rows)
@@ -262,7 +281,7 @@ mod tests {
         let mut terminal = terminal();
         let shown = draw_menu(&mut terminal);
         let before = terminal.backend().inner.buffer().clone();
-        follow_resize(&mut terminal, &shown, LIVE_ROWS).unwrap();
+        follow_resize(&mut terminal, &shown, LIVE_ROWS, true).unwrap();
         assert_eq!(terminal.backend().inner.buffer(), &before);
     }
 
@@ -274,10 +293,11 @@ mod tests {
         let rule = "─".repeat(40);
         let rows = ["  n0", "", &rule, &rule, "menu"];
         becomes(&mut terminal, 20, &rows, (0, 1));
-        follow_resize(&mut terminal, &shown, LIVE_ROWS).unwrap();
+        follow_resize(&mut terminal, &shown, LIVE_ROWS, true).unwrap();
         assert_eq!(left(&mut terminal), (vec!["  n0".to_owned()], 1, 40));
     }
 
+    /// The cursor is on the last row, which means a move only in Terminal.app.
     #[test]
     fn rows_wrapped_above_a_visible_cursor_are_cleared() {
         let mut terminal = terminal();
@@ -286,8 +306,27 @@ mod tests {
         let half = "─".repeat(40);
         let rows = ["  n0", "", &half, &half, "Name › Mac"];
         becomes(&mut terminal, 5, &rows, (10, 4));
-        follow_resize(&mut terminal, &shown, 4).unwrap();
+        follow_resize(&mut terminal, &shown, 4, false).unwrap();
         assert_eq!(left(&mut terminal), (vec!["  n0".to_owned()], 1, 40));
+    }
+
+    #[test]
+    fn a_cursor_terminal_app_moved_to_the_last_row_is_not_followed() {
+        let mut terminal = terminal();
+        let rule = "─".repeat(80);
+        let shown = shown(&["", &rule, "menu", &rule], (0, 1));
+        let half = "─".repeat(40);
+        let rows = ["  n0", "", &half, &half, "menu", &half, &half];
+        // Two rows more from wrapping and two rows more on the screen keep `n0` on the first row.
+        becomes(&mut terminal, 22, &rows, (0, 21));
+        follow_resize(&mut terminal, &shown, LIVE_ROWS, true).unwrap();
+        assert_eq!(left(&mut terminal), (vec!["  n0".to_owned()], 1, 40));
+    }
+
+    #[test]
+    fn a_live_area_above_the_screen_starts_on_the_first_row() {
+        let shown = shown(&["", "menu"], (0, 1));
+        assert_eq!(shown.top_from_bottom(20, Size::new(40, 10)), 0);
     }
 
     #[test]
@@ -312,7 +351,7 @@ mod tests {
         let mut terminal = Terminal::with_options(backend, options).unwrap();
         let shown = draw_menu(&mut terminal);
         becomes(&mut terminal, 20, &[], (0, 0));
-        follow_resize(&mut terminal, &shown, LIVE_ROWS).unwrap();
+        follow_resize(&mut terminal, &shown, LIVE_ROWS, false).unwrap();
         assert_eq!(left(&mut terminal), (vec![], 0, 40));
     }
 

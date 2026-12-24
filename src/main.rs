@@ -78,7 +78,9 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             };
             let hostname = gethostname::gethostname().to_string_lossy().into_owned();
-            match kumo::tui::run(&env, KdfParams::default(), &hostname) {
+            let in_terminal_app =
+                std::env::var_os("TERM_PROGRAM").is_some_and(|name| name == "Apple_Terminal");
+            match kumo::tui::run(&env, KdfParams::default(), &hostname, in_terminal_app) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("kumo: {e}");

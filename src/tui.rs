@@ -68,9 +68,9 @@ impl std::fmt::Debug for Event {
 }
 
 /// Runs kumo in the terminal until the user quits. `kdf` is used only to create a new data key, and
-/// `hostname` is offered as the name of this machine. Fails before touching anything when stdin or
-/// stdout is not a terminal.
-pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
+/// `hostname` is offered as the name of this machine. `in_terminal_app` is whether the terminal is
+/// Terminal.app. Fails before touching anything when stdin or stdout is not a terminal.
+pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("stdin and stdout must be a terminal"));
     }
@@ -121,12 +121,12 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
         }
         let shown = view::draw_live(&mut terminal, &app, env.now(), theme)?;
         let mut clear = || {
-            view::follow_resize(&mut terminal, &shown, rows)?;
+            view::follow_resize(&mut terminal, &shown, rows, in_terminal_app)?;
             clear_live_area(&mut terminal)
         };
         match next_event(&events, &panic_reports, &sigterm) {
             Ok(Some(event)) => {
-                view::follow_resize(&mut terminal, &shown, rows)?;
+                view::follow_resize(&mut terminal, &shown, rows, in_terminal_app)?;
                 effect = app.update(event);
             }
             Ok(None) => return Err(restore::end_by_sigterm(clear)),
