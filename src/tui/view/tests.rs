@@ -1078,6 +1078,20 @@ fn switching_heights_clears_what_was_drawn() {
 }
 
 #[test]
+fn clearing_the_live_rows_keeps_the_notes_and_leaves_the_cursor_on_the_top_row() {
+    let mut terminal = inline_terminal(WIDTH, 6);
+    print_notes(&mut terminal, &[Note::Info("n0".to_owned())], THEME).unwrap();
+    terminal
+        .draw(|frame| draw(frame, &on_menu(None), now(), THEME))
+        .unwrap();
+    clear_live_rows(&mut terminal).unwrap();
+    let lines = text(terminal.backend().buffer());
+    assert_eq!(lines[0], "  n0");
+    assert!(lines[1..].iter().all(String::is_empty), "{lines:#?}");
+    terminal.backend_mut().assert_cursor_position((0, 1));
+}
+
+#[test]
 fn the_list_takes_a_terminal_shorter_than_its_rows() {
     let options = TerminalOptions {
         viewport: Viewport::Inline(LIVE_ROWS),

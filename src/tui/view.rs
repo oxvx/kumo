@@ -92,16 +92,22 @@ pub(crate) fn set_live_rows<B: Backend>(
     rows: u16,
     reopen: impl FnOnce(&B) -> B,
 ) -> Result<(), B::Error> {
-    let top = terminal.get_frame().area().as_position();
-    terminal.set_cursor_position(top)?;
-    terminal
-        .backend_mut()
-        .clear_region(ClearType::AfterCursor)?;
+    clear_live_rows(terminal)?;
     let options = TerminalOptions {
         viewport: Viewport::Inline(rows),
     };
     *terminal = Terminal::with_options(reopen(terminal.backend()), options)?;
     Ok(())
+}
+
+/// Clears from the top row of the live area down and leaves the cursor on that row. Unlike
+/// [`Terminal::clear`], does not ask the terminal where the cursor is, which waits for an answer
+/// and takes what is typed meanwhile. The next draw on the same terminal does not repaint what was
+/// cleared, so make a new one to draw again.
+pub(crate) fn clear_live_rows<B: Backend>(terminal: &mut Terminal<B>) -> Result<(), B::Error> {
+    let top = terminal.get_frame().area().as_position();
+    terminal.set_cursor_position(top)?;
+    terminal.backend_mut().clear_region(ClearType::AfterCursor)
 }
 
 /// Draws `app` in the live area in `theme`. `now` is the time the status line counts from.

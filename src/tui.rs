@@ -131,7 +131,7 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
 fn clear_live_area(terminal: &mut DefaultTerminal) -> io::Result<()> {
     let mut below = terminal.get_frame().area().as_position();
     below.y = below.y.saturating_add(1);
-    terminal.clear()?;
+    view::clear_live_rows(terminal)?;
     terminal.set_cursor_position(below)
 }
 
