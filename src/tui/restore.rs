@@ -1,11 +1,17 @@
-//! Restoring the terminal when kumo quits, fails or panics.
+//! Restoring the terminal when kumo quits, fails, panics or gets SIGTERM.
 
-use std::io;
+use std::io::{self, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
+use ratatui::crossterm::cursor::Show;
 use ratatui::crossterm::event::DisableBracketedPaste;
 use ratatui::crossterm::{execute, terminal};
+use signal_hook::consts::{SIGTERM, SIGTTIN, SIGTTOU};
+use signal_hook::flag;
+use signal_hook::low_level::emulate_default_handler;
 
 use crate::error::printable;
 
@@ -13,7 +19,7 @@ pub(super) struct RestoreTerminal;
 
 impl Drop for RestoreTerminal {
     fn drop(&mut self) {
-        restore();
+        restore(&mut io::stdout());
     }
 }
 
@@ -26,7 +32,7 @@ pub(super) fn set_panic_hook() -> Receiver<String> {
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if thread::current().id() == drawing {
-            restore();
+            restore(&mut io::stdout());
             previous_hook(info);
         } else {
             let _ = reports.send(printable(&info.to_string()));
@@ -45,15 +51,57 @@ pub(super) fn check_panics(reports: &Receiver<String>) -> io::Result<()> {
     }
 }
 
-/// Turns raw mode and bracketed paste off, whether or not they were on.
-fn restore() {
-    let _ = execute!(io::stdout(), DisableBracketedPaste);
+/// Whether SIGTERM has arrived. The first one only sets this; the next one ends kumo at once.
+pub(super) struct Sigterm(pub(super) Arc<AtomicBool>);
+
+impl Sigterm {
+    pub(super) fn listen() -> io::Result<Self> {
+        let arrived = Arc::new(AtomicBool::new(false));
+        // Runs before the flag is set by the same signal, so only a second signal ends kumo here.
+        flag::register_conditional_default(SIGTERM, Arc::clone(&arrived))?;
+        flag::register(SIGTERM, Arc::clone(&arrived))?;
+        // Reading a key in the background raises SIGTTIN, which stops kumo before it looks at the
+        // flag. After SIGTERM it ends kumo instead; the default action must be registered last.
+        flag::register_conditional_shutdown(SIGTTIN, 128 + SIGTERM, Arc::clone(&arrived))?;
+        flag::register_conditional_default(SIGTTIN, Arc::new(AtomicBool::new(true)))?;
+        Ok(Self(arrived))
+    }
+
+    pub(super) fn arrived(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Restores the terminal, erasing the live area with `clear`, and ends kumo by SIGTERM. Returns
+/// only when that fails. In the background, where the terminal belongs to the shell, leaving raw
+/// mode raises SIGTTOU, which ends kumo before it writes anything.
+pub(super) fn end_by_sigterm(clear: impl FnOnce() -> io::Result<()>) -> io::Error {
+    let always = Arc::new(AtomicBool::new(true));
+    let _ = flag::register_conditional_shutdown(SIGTTOU, 128 + SIGTERM, always);
     let _ = terminal::disable_raw_mode();
+    let _ = clear();
+    restore(&mut io::stdout());
+    let _ = emulate_default_handler(SIGTERM);
+    io::Error::other("ended by SIGTERM")
+}
+
+/// Turns raw mode off, and writes to `out` what turns bracketed paste off and shows the cursor,
+/// whether or not they were changed.
+fn restore(out: &mut impl Write) {
+    let _ = terminal::disable_raw_mode();
+    let _ = execute!(out, DisableBracketedPaste, Show);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restoring_turns_bracketed_paste_off_and_shows_the_cursor() {
+        let mut out = Vec::new();
+        restore(&mut out);
+        assert_eq!(String::from_utf8(out).unwrap(), "\x1b[?2004l\x1b[?25h");
+    }
 
     #[test]
     fn a_reported_panic_is_an_error_with_the_report() {

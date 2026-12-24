@@ -28,7 +28,7 @@ use crate::crypto::kdf::KdfParams;
 use crate::env::Env;
 use crate::ops::settings;
 use crate::tui::app::{App, Effect, SettingsInfo};
-use crate::tui::restore::RestoreTerminal;
+use crate::tui::restore::{RestoreTerminal, Sigterm};
 use crate::tui::worker::FromWorker;
 
 /// How long to wait for a key before checking the worker's channel again.
@@ -72,6 +72,7 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
         return Err(io::Error::other("stdin and stdout must be a terminal"));
     }
     let panic_reports = restore::set_panic_hook();
+    let sigterm = Sigterm::listen()?;
     terminal::enable_raw_mode()?;
     let _restore = RestoreTerminal;
     execute!(io::stdout(), EnableBracketedPaste)?;
@@ -114,8 +115,9 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str) -> io::Result<()> {
             None => {}
         }
         terminal.draw(|frame| view::draw(frame, &app, env.now(), theme))?;
-        match next_event(&events, &panic_reports) {
-            Ok(event) => effect = app.update(event),
+        match next_event(&events, &panic_reports, &sigterm) {
+            Ok(Some(event)) => effect = app.update(event),
+            Ok(None) => return Err(restore::end_by_sigterm(|| clear_live_area(&mut terminal))),
             Err(e) => {
                 let _ = clear_live_area(&mut terminal);
                 return Err(e);
@@ -136,15 +138,20 @@ fn clear_live_area(terminal: &mut DefaultTerminal) -> io::Result<()> {
     terminal.set_cursor_position(below)
 }
 
-/// The next message from the worker, key press, paste or resize. Fails when the worker has ended,
-/// which it does here only by panicking. Keys are read on the drawing thread.
+/// The next message from the worker, key press, paste or resize; `None` when SIGTERM has arrived.
+/// Fails when the worker has ended, which it does here only by panicking. Keys are read on the
+/// drawing thread.
 fn next_event(
     worker_events: &Receiver<Event>,
     panic_reports: &Receiver<String>,
-) -> io::Result<Event> {
+    sigterm: &Sigterm,
+) -> io::Result<Option<Event>> {
     loop {
+        if sigterm.arrived() {
+            return Ok(None);
+        }
         match worker_events.try_recv() {
-            Ok(event) => return Ok(event),
+            Ok(event) => return Ok(Some(event)),
             Err(TryRecvError::Disconnected) => {
                 restore::check_panics(panic_reports)?;
                 return Err(io::Error::other("stopped after an internal error"));
@@ -154,10 +161,12 @@ fn next_event(
         if event::poll(KEY_WAIT)? {
             match event::read()? {
                 TerminalEvent::Key(key) if key.kind == KeyEventKind::Press => {
-                    return Ok(Event::Key(key));
+                    return Ok(Some(Event::Key(key)));
                 }
-                TerminalEvent::Paste(text) => return Ok(Event::Paste(Zeroizing::new(text))),
-                TerminalEvent::Resize(..) => return Ok(Event::Resize),
+                TerminalEvent::Paste(text) => {
+                    return Ok(Some(Event::Paste(Zeroizing::new(text))));
+                }
+                TerminalEvent::Resize(..) => return Ok(Some(Event::Resize)),
                 _ => {}
             }
         }
@@ -166,7 +175,29 @@ fn next_event(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
     use super::*;
+
+    fn sigterm(arrived: bool) -> Sigterm {
+        Sigterm(Arc::new(AtomicBool::new(arrived)))
+    }
+
+    #[test]
+    fn sigterm_comes_before_the_events_of_the_worker() {
+        let (events_tx, events) = mpsc::channel();
+        let (_reports_tx, reports) = mpsc::channel();
+        events_tx.send(Event::Resize).unwrap();
+        assert!(matches!(
+            next_event(&events, &reports, &sigterm(true)),
+            Ok(None)
+        ));
+        assert!(matches!(
+            next_event(&events, &reports, &sigterm(false)),
+            Ok(Some(Event::Resize))
+        ));
+    }
 
     #[test]
     fn the_end_of_the_worker_is_an_error_with_its_panic() {
@@ -175,7 +206,9 @@ mod tests {
         drop(events_tx);
         reports_tx.send("panicked at a.rs:1:2".to_owned()).unwrap();
         assert_eq!(
-            next_event(&events, &reports).unwrap_err().to_string(),
+            next_event(&events, &reports, &sigterm(false))
+                .unwrap_err()
+                .to_string(),
             "stopped after an internal error: panicked at a.rs:1:2"
         );
     }
