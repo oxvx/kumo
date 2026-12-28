@@ -147,7 +147,7 @@ fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme) -> Option<
         )
     };
     let page = match app.screen() {
-        Screen::Busy(label) => busy::page(label),
+        Screen::Busy(label) => busy::page(label, app.offers_forced_quit()),
         Screen::Ask(ask) => ask::page(ask, theme),
         Screen::FirstRunTheme(cursor) => settings::first_run_theme_page(*cursor, theme),
         Screen::FirstRun(form) => setup::page(form, theme),

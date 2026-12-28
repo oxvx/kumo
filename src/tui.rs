@@ -47,6 +47,8 @@ pub(crate) enum Event {
     Paste(Zeroizing<String>),
     Resize,
     Worker(Box<FromWorker>),
+    /// The worker started (`true`) or finished (`false`) running a network git command.
+    Network(bool),
 }
 
 impl From<FromWorker> for Event {
@@ -63,6 +65,7 @@ impl std::fmt::Debug for Event {
             Self::Paste(text) => write!(f, "Paste({} chars)", text.chars().count()),
             Self::Resize => f.write_str("Resize"),
             Self::Worker(event) => f.debug_tuple("Worker").field(event).finish(),
+            Self::Network(active) => f.debug_tuple("Network").field(active).finish(),
         }
     }
 }
@@ -129,7 +132,11 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> 
             view::follow_resize(&mut terminal, &shown, rows, in_terminal_app)?;
             clear_live_area(&mut terminal, &output)
         };
-        match next_event(&events, &panic_reports, &sigterm) {
+        let network_changed = || {
+            let active = worker.uses_network();
+            (active != app.network()).then_some(active)
+        };
+        match next_event(&events, &panic_reports, &sigterm, network_changed) {
             Ok(Some(event)) => {
                 view::follow_resize(&mut terminal, &shown, rows, in_terminal_app)?;
                 effect = app.update(event);
@@ -160,13 +167,15 @@ fn clear_live_area<B: Backend<Error = io::Error>>(
     output.send()
 }
 
-/// The next message from the worker, key press, paste or resize; `None` when SIGTERM has arrived.
-/// Fails when the worker has ended, which it does here only by panicking. Keys are read on the
-/// drawing thread.
+/// A message from the worker if there is one, else [`Event::Network`] when `network_changed`
+/// returns a value, else a key press, paste or resize, waiting until there is any; `None` when
+/// SIGTERM has arrived. Fails when the worker has ended, which it does here only by panicking. Keys
+/// are read on the drawing thread.
 fn next_event(
     worker_events: &Receiver<Event>,
     panic_reports: &Receiver<String>,
     sigterm: &Sigterm,
+    network_changed: impl Fn() -> Option<bool>,
 ) -> io::Result<Option<Event>> {
     loop {
         if sigterm.arrived() {
@@ -179,6 +188,9 @@ fn next_event(
                 return Err(io::Error::other("stopped after an internal error"));
             }
             Err(TryRecvError::Empty) => {}
+        }
+        if let Some(active) = network_changed() {
+            return Ok(Some(Event::Network(active)));
         }
         if event::poll(KEY_WAIT)? {
             match event::read()? {
@@ -230,13 +242,23 @@ mod tests {
         let (_reports_tx, reports) = mpsc::channel();
         events_tx.send(Event::Resize).unwrap();
         assert!(matches!(
-            next_event(&events, &reports, &sigterm(true)),
+            next_event(&events, &reports, &sigterm(true), || None),
             Ok(None)
         ));
         assert!(matches!(
-            next_event(&events, &reports, &sigterm(false)),
+            next_event(&events, &reports, &sigterm(false), || None),
             Ok(Some(Event::Resize))
         ));
+    }
+
+    #[test]
+    fn a_change_in_network_use_comes_after_the_events_of_the_worker() {
+        let (events_tx, events) = mpsc::channel();
+        let (_reports_tx, reports) = mpsc::channel();
+        events_tx.send(Event::Resize).unwrap();
+        let next = || next_event(&events, &reports, &sigterm(false), || Some(true));
+        assert!(matches!(next(), Ok(Some(Event::Resize))));
+        assert!(matches!(next(), Ok(Some(Event::Network(true)))));
     }
 
     #[test]
@@ -246,7 +268,7 @@ mod tests {
         drop(events_tx);
         reports_tx.send("panicked at a.rs:1:2".to_owned()).unwrap();
         assert_eq!(
-            next_event(&events, &reports, &sigterm(false))
+            next_event(&events, &reports, &sigterm(false), || None)
                 .unwrap_err()
                 .to_string(),
             "stopped after an internal error: panicked at a.rs:1:2"

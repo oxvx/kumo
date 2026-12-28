@@ -312,6 +312,10 @@ pub(crate) struct SettingsInfo {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is true or false whatever the others are"
+)]
 pub(crate) struct App {
     screen: Screen,
     task: Option<Task>,
@@ -322,6 +326,8 @@ pub(crate) struct App {
     info: SettingsInfo,
     /// Ctrl-C was pressed while the worker was busy.
     quitting: bool,
+    /// The worker is running a network git command.
+    network: bool,
     machine_suggestion: String,
     notes: Vec<Note>,
     /// The "Files" heading is noted since Files was last chosen in the menu.
@@ -344,6 +350,7 @@ impl App {
             appearance,
             info,
             quitting: false,
+            network: false,
             machine_suggestion,
             notes: vec![Note::Banner],
             files_heading_noted: false,
@@ -389,6 +396,17 @@ impl App {
         self.task.as_ref().map(Task::label)
     }
 
+    /// Whether the worker is running a network git command, as [`Event::Network`] last told.
+    pub(crate) fn network(&self) -> bool {
+        self.network
+    }
+
+    /// Whether to show that pressing Ctrl-C twice quits: while a network git command runs, until
+    /// Ctrl-C is pressed.
+    pub(crate) fn offers_forced_quit(&self) -> bool {
+        self.network && !self.quitting
+    }
+
     /// The notes added since the last call, oldest first.
     pub(crate) fn take_notes(&mut self) -> Vec<Note> {
         std::mem::take(&mut self.notes)
@@ -411,6 +429,10 @@ impl App {
                 FromWorker::Done(done) => self.on_done(done),
             },
             Event::Resize => None,
+            Event::Network(active) => {
+                self.network = active;
+                None
+            }
         }
     }
 

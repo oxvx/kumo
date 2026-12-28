@@ -135,6 +135,11 @@ impl WorkerHandle {
         let _ = self.answers.send(answer);
     }
 
+    /// Whether the worker is running a network git command.
+    pub(crate) fn uses_network(&self) -> bool {
+        self.running.is_active()
+    }
+
     /// Closes the channels, which cancels a question being asked and ends the worker after its
     /// job, then waits for it.
     pub(crate) fn shut_down(self) {

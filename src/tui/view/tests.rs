@@ -289,6 +289,21 @@ fn busy_shows_its_label_and_stopped_shows_its_keys() {
 }
 
 #[test]
+fn a_forced_quit_is_offered_while_the_network_is_used_until_ctrl_c() {
+    let mut app = on_menu(None);
+    press(&mut app, KeyCode::Char('s'));
+    let keys = |app: &App| rendered(app).swap_remove(5);
+    assert_eq!(keys(&app), "");
+    app.update(Event::Network(true));
+    assert_eq!(keys(&app), "Ctrl-C twice to quit now");
+    app.update(Event::Network(false));
+    assert_eq!(keys(&app), "");
+    app.update(Event::Network(true));
+    app.update(testing::ctrl('c'));
+    assert_eq!(keys(&app), "");
+}
+
+#[test]
 fn the_banner_is_cut_instead_of_wrapped() {
     let beside = notes::CLOUD_ART[0].chars().count() + 4;
     let mut terminal = inline_terminal(cells(beside + 6), 4);

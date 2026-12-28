@@ -271,6 +271,11 @@ impl Running {
         watched.pipes.clear();
     }
 
+    /// Whether a network command is running that has not been stopped.
+    pub fn is_active(&self) -> bool {
+        !self.lock().pipes.is_empty()
+    }
+
     fn is_stopped(&self) -> bool {
         self.lock().stopped
     }
@@ -1068,10 +1073,6 @@ mod tests {
         cmd
     }
 
-    fn watched(running: &Running) -> usize {
-        running.lock().pipes.len()
-    }
-
     /// Whether process `pid` exists.
     fn alive(pid: &str) -> bool {
         Command::new("/bin/kill")
@@ -1083,17 +1084,17 @@ mod tests {
     }
 
     #[test]
-    fn a_network_command_returns_its_output_and_is_no_longer_watched() {
+    fn a_network_command_returns_its_output_and_is_no_longer_active() {
         let running = Running::default();
         let out = network_output(&mut sh("printf out; printf err >&2; exit 3"), &running).unwrap();
         assert_eq!(out.status.code(), Some(3));
         assert_eq!(out.stdout, b"out");
         assert_eq!(out.stderr, b"err");
-        assert_eq!(watched(&running), 0);
+        assert!(!running.is_active());
 
         let out = network_output(&mut sh("exit 0"), &running).unwrap();
         assert!(out.status.success());
-        assert_eq!(watched(&running), 0);
+        assert!(!running.is_active());
     }
 
     /// Waits up to 10 seconds for `done`, checking every 10 ms.
@@ -1117,13 +1118,13 @@ mod tests {
                 let _ = result_tx.send(network_output(&mut cmd, &running));
             })
         };
-        wait_for("the command to start", || watched(&running) == 1 && ready());
+        wait_for("the command to start", || running.is_active() && ready());
         running.stop();
         let out = result
             .recv_timeout(Duration::from_secs(10))
             .expect("the stopped command ended");
         command.join().unwrap();
-        assert_eq!(watched(&running), 0);
+        assert!(!running.is_active());
         out
     }
 
