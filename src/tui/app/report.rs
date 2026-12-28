@@ -1219,6 +1219,12 @@ mod tests {
             "fetch-pack: unexpected disconnect while reading sideband packet\n\
              fatal: index-pack failed",
             "fatal: write error: No space left on device\nfatal: index-pack failed",
+            "fatal: unable to access 'https://host/x.git/': Recv failure: Operation timed out",
+            "error: RPC failed; curl 56 Recv failure: Operation timed out\nfatal: early EOF\n\
+             fatal: index-pack failed",
+            "Connection timed out during banner exchange\nConnection to host port 22 timed out\n\
+             fatal: Could not read from remote repository.",
+            "Timeout, server host not responding.\nfatal: early EOF\nfatal: index-pack failed",
         ];
         for stderr in stopped {
             assert_eq!(

@@ -4,7 +4,7 @@
 //! pathspecs match, turns off terminal prompts, runs ssh in batch mode so that a key passphrase or
 //! host key question fails instead of waiting, then applies `Env::git_env`. It also turns off
 //! commit signing, rerere, hooks, the filesystem monitor, `core.autocrlf` and the global attributes
-//! file, and checks symlinks out as plain files.
+//! file, checks symlinks out as plain files, and ends connections whose other end is gone.
 //!
 //! The network commands (clone, fetch and push) run in their own process group with a watchdog,
 //! so that [`Running::stop`], or kumo exiting for any reason, ends them and every process they
@@ -53,8 +53,12 @@ const PATHSPEC_ENV_VARS: [&str; 4] = [
 ];
 
 /// The ssh that git runs. It fails instead of asking on the terminal for a key passphrase or a
-/// host key confirmation.
-const SSH_COMMAND: &str = "ssh -o BatchMode=yes";
+/// host key confirmation. `ConnectTimeout` limits the wait for the server's first line, including
+/// the time a `ProxyCommand` or a jump host waits for the user to log in or approve. After that
+/// line, the `ServerAlive*` options end a connection whose server has not answered for 60 to 75
+/// seconds.
+const SSH_COMMAND: &str = "ssh -o BatchMode=yes -o ConnectTimeout=300 -o ServerAliveInterval=15 \
+                           -o ServerAliveCountMax=4";
 
 /// `-c` options on every command: no commit signing, rerere, hooks, filesystem monitor, global
 /// attributes file or line-ending conversion, symlinks checked out as plain files, and objects
@@ -62,7 +66,10 @@ const SSH_COMMAND: &str = "ssh -o BatchMode=yes";
 /// names, unsorted items or items whose mode does not match their object.
 /// `core.fsmonitor` is empty rather than `false`: git before 2.36 reads the value as a hook path.
 /// `fetch.fsckObjects` is set as well as `transfer.fsckObjects`, which it overrides.
-const FIXED_CONFIG: [&str; 18] = [
+/// An HTTP connection that has been idle for 30 seconds is probed every 5 seconds, and fails when
+/// the other machine answers none of the probes; a server that is only slow to reply still answers
+/// them. git before 2.50 ignores both settings.
+const FIXED_CONFIG: [&str; 22] = [
     "-c",
     "commit.gpgsign=false",
     "-c",
@@ -81,6 +88,10 @@ const FIXED_CONFIG: [&str; 18] = [
     "transfer.fsckObjects=true",
     "-c",
     "fetch.fsckObjects=true",
+    "-c",
+    "http.keepAliveIdle=30",
+    "-c",
+    "http.keepAliveInterval=5",
 ];
 
 /// The watchdog of a network command: the leader of the command's process group. It ignores
@@ -1022,6 +1033,10 @@ mod tests {
                 "transfer.fsckObjects=true",
                 "-c",
                 "fetch.fsckObjects=true",
+                "-c",
+                "http.keepAliveIdle=30",
+                "-c",
+                "http.keepAliveInterval=5",
             ]
         );
         assert_eq!(cmd.get_current_dir(), None);
@@ -1033,7 +1048,11 @@ mod tests {
         for set in [
             ("GIT_CONFIG_COUNT", "2"),
             ("GIT_TERMINAL_PROMPT", "0"),
-            ("GIT_SSH_COMMAND", "ssh -o BatchMode=yes"),
+            (
+                "GIT_SSH_COMMAND",
+                "ssh -o BatchMode=yes -o ConnectTimeout=300 -o ServerAliveInterval=15 \
+                 -o ServerAliveCountMax=4",
+            ),
             ("LC_ALL", "C"),
         ] {
             assert!(
