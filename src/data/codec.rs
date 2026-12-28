@@ -441,6 +441,7 @@ mod tests {
             b"not an assignment\n",
             b"A=\"open\n",
             b"export A='open\n",
+            "\u{feff}A=1\n".as_bytes(),
         ] {
             let checked = check_encodable(&values, plaintext).unwrap_err();
             let encoded = encode(id(), &values, &keys, plaintext).unwrap_err();
@@ -572,7 +573,13 @@ mod tests {
         fn messy_text_is_rejected_or_round_trips(text in messy_text()) {
             let keys = keys();
             let values = values_entry(&["A"]);
-            if let Ok(stored) = encode(id(), &values, &keys, text.as_bytes()) {
+            let encoded = encode(id(), &values, &keys, text.as_bytes());
+            let checked = check_encodable(&values, text.as_bytes());
+            prop_assert_eq!(
+                format!("{:?}", checked.err()),
+                format!("{:?}", encoded.as_ref().err())
+            );
+            if let Ok(stored) = encoded {
                 let decoded = decode(id(), &values, &keys, &stored).unwrap();
                 prop_assert_eq!(decoded, text.as_bytes());
             }
