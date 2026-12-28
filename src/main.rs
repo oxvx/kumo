@@ -1,12 +1,13 @@
 use std::ffi::OsString;
 use std::fmt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use kumo::crypto::kdf::KdfParams;
 use kumo::env::{Clock, Env};
-
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+use kumo::tui::Exit;
+use kumo::update::VERSION;
 
 const USAGE: &str = "Usage: kumo [--version | --help]
 
@@ -82,7 +83,14 @@ fn main() -> ExitCode {
             let in_terminal_app =
                 std::env::var_os("TERM_PROGRAM").is_some_and(|name| name == "Apple_Terminal");
             match kumo::tui::run(&env, KdfParams::default(), &hostname, in_terminal_app) {
-                Ok(()) => ExitCode::SUCCESS,
+                Ok(Exit::Quit) => ExitCode::SUCCESS,
+                Ok(Exit::Restart(program)) => {
+                    let e = Command::new(program).exec();
+                    eprintln!(
+                        "kumo: updated, but the new kumo did not start: {e}. Start kumo again."
+                    );
+                    ExitCode::FAILURE
+                }
                 Err(e) => {
                     eprintln!("kumo: {e}");
                     ExitCode::FAILURE

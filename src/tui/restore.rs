@@ -24,9 +24,12 @@ impl Drop for RestoreTerminal {
     }
 }
 
+/// The name of the thread that checks for a new version of kumo.
+pub(super) const UPDATE_CHECK_THREAD: &str = "update-check";
+
 /// Sets a panic hook that restores the terminal before a panic on this thread, the drawing thread,
-/// is reported. The report of a panic on another thread is sent to the returned receiver, and the
-/// terminal is left as it is.
+/// is reported. A panic on [`UPDATE_CHECK_THREAD`] is ignored. The report of a panic on another
+/// thread is sent to the returned receiver, and the terminal is left as it is.
 pub(super) fn set_panic_hook() -> Receiver<String> {
     let drawing = thread::current().id();
     let (reports, worker_reports) = mpsc::channel();
@@ -35,7 +38,7 @@ pub(super) fn set_panic_hook() -> Receiver<String> {
         if thread::current().id() == drawing {
             restore(&mut io::stdout());
             previous_hook(info);
-        } else {
+        } else if thread::current().name() != Some(UPDATE_CHECK_THREAD) {
             let _ = reports.send(printable(&info.to_string()));
         }
     }));

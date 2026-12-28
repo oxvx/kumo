@@ -8,12 +8,13 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
-use crate::tui::app::{DiffKind, DiffLine, Note, VERSION};
+use crate::tui::app::{DiffKind, DiffLine, Note};
 use crate::tui::theme::Theme;
 use crate::tui::view::{
     FIELD_SEPARATOR, cells, clear_from, clear_live_rows, fit, start_live_rows, symbol_cells,
     text_cells,
 };
+use crate::update::VERSION;
 
 /// A cloud with two eyes, rows of equal width. `█` is a cell filled with the cloud style.
 pub(super) const CLOUD_ART: [&str; 3] = [

@@ -35,8 +35,8 @@ use crate::tui::wording::{
     text_paste_cut, theme_label,
 };
 use crate::tui::worker::{Answer, Done, FromWorker, Job, Outcome, Question, StatusRead};
-
-pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+use crate::update::install::Updated;
+use crate::update::{Newer, VERSION, Version};
 
 /// What the event loop does after an event.
 #[derive(Debug)]
@@ -46,6 +46,10 @@ pub(crate) enum Effect {
     Quit,
     /// Quits without waiting for the worker's step to end.
     ForceQuit,
+    /// Quits and starts this program, the updated kumo.
+    Restart(PathBuf),
+    /// Records that the user skips this version of kumo.
+    SkipVersion(Version),
 }
 
 /// A finished part of the conversation, printed above the live area and kept in the terminal.
@@ -111,6 +115,11 @@ enum Task {
     SetTheme {
         previous: Appearance,
     },
+    /// Updates kumo. `from_stopped` when it was chosen on [`Screen::Stopped`], which comes back
+    /// unless kumo restarts.
+    Update {
+        from_stopped: bool,
+    },
 }
 
 /// Why the files are listed again under the Files list.
@@ -136,6 +145,7 @@ impl Task {
             Self::ApplyFiles(_) => "Applying the changes…",
             Self::Inspect { .. } => "Reading the file…",
             Self::Convert(_) => "Changing the encryption…",
+            Self::Update { .. } => "Updating kumo…",
         }
     }
 }
@@ -145,17 +155,25 @@ pub(crate) enum MenuItem {
     Sync,
     Files,
     Settings,
+    Update,
     Quit,
 }
 
 impl MenuItem {
-    pub(crate) const ALL: [Self; 4] = [Self::Sync, Self::Files, Self::Settings, Self::Quit];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Sync,
+        Self::Files,
+        Self::Settings,
+        Self::Update,
+        Self::Quit,
+    ];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Sync => "Sync",
             Self::Files => "Files",
             Self::Settings => "Settings",
+            Self::Update => "Update",
             Self::Quit => "Quit",
         }
     }
@@ -165,6 +183,7 @@ impl MenuItem {
             Self::Sync => "Send and receive files with your other Macs",
             Self::Files => "Choose the files kumo syncs",
             Self::Settings => "Rename this Mac, change colors and see where kumo keeps its files",
+            Self::Update => "Install the latest version of kumo",
             Self::Quit => "Leave kumo",
         }
     }
@@ -298,8 +317,14 @@ pub(crate) enum Screen {
     /// The theme picker of Settings, with the cursor on this theme.
     SettingsTheme(Appearance),
     /// Opening the data repository or saving the machine name failed. `r` opens it again; `q` or
-    /// Esc quits.
-    Stopped,
+    /// Esc quits. `u` updates kumo when `update`, which is set when the data repository is in a
+    /// format this build does not support.
+    Stopped {
+        update: bool,
+    },
+    /// Asks whether to update to this version, before the menu is first shown. Enter and the keys
+    /// that start a job on the menu are ignored, except `u`.
+    UpdateOffer(Version),
 }
 
 /// Where this machine keeps kumo's files, shown in Settings.
@@ -326,7 +351,7 @@ pub(crate) struct App {
     info: SettingsInfo,
     /// Ctrl-C was pressed while the worker was busy.
     quitting: bool,
-    /// The worker is running a network git command.
+    /// The worker is running a network git command or a command of an update.
     network: bool,
     machine_suggestion: String,
     notes: Vec<Note>,
@@ -334,6 +359,8 @@ pub(crate) struct App {
     files_heading_noted: bool,
     /// The "Settings" heading is noted since Settings was last chosen in the menu.
     settings_heading_noted: bool,
+    /// A version above this build's. `ask` until the question about it has been shown.
+    newer: Option<Newer>,
 }
 
 impl App {
@@ -355,7 +382,20 @@ impl App {
             notes: vec![Note::Banner],
             files_heading_noted: false,
             settings_heading_noted: false,
+            newer: None,
         }
+    }
+
+    /// The same app, with the newer version the last check found.
+    #[must_use]
+    pub(crate) fn with_newer(mut self, newer: Option<Newer>) -> Self {
+        self.newer = newer;
+        self
+    }
+
+    /// Whether a version above this build's is known.
+    pub(crate) fn update_available(&self) -> bool {
+        self.newer.is_some()
     }
 
     pub(crate) fn screen(&self) -> &Screen {
@@ -396,13 +436,14 @@ impl App {
         self.task.as_ref().map(Task::label)
     }
 
-    /// Whether the worker is running a network git command, as [`Event::Network`] last told.
+    /// Whether the worker is running a command that a forced quit stops, as [`Event::Network`] last
+    /// told.
     pub(crate) fn network(&self) -> bool {
         self.network
     }
 
-    /// Whether to show that pressing Ctrl-C twice quits: while a network git command runs, until
-    /// Ctrl-C is pressed.
+    /// Whether to show that pressing Ctrl-C twice quits: while such a command runs, until Ctrl-C
+    /// is pressed.
     pub(crate) fn offers_forced_quit(&self) -> bool {
         self.network && !self.quitting
     }
@@ -518,6 +559,7 @@ impl App {
             | Task::ApplyFiles(_)
             | Task::Inspect { .. }
             | Task::Convert(_) => self.on_files_done(task, done.outcome),
+            Task::Update { from_stopped } => self.on_update_done(from_stopped, done.outcome),
             task => (self.on_repo_done(task, done.outcome), None),
         };
         self.screen = screen;
@@ -545,7 +587,13 @@ impl App {
                         "An unfinished merge from an earlier sync was undone.".to_owned(),
                     ));
                 }
-                Screen::Menu(MenuItem::Sync)
+                match &mut self.newer {
+                    Some(newer) if newer.ask => {
+                        newer.ask = false;
+                        Screen::UpdateOffer(newer.version)
+                    }
+                    _ => Screen::Menu(MenuItem::Sync),
+                }
             }
             (Task::Open, Outcome::Failed(Error::MachineNotSet)) => {
                 self.note(Note::Heading("This Mac has no name yet"));
@@ -556,10 +604,15 @@ impl App {
                     self.note(Note::Heading("Open ~/.kumo"));
                 }
                 self.note_report(Report::from_open_error(&e));
-                Screen::Stopped
+                Screen::Stopped {
+                    update: matches!(e, Error::UnsupportedFormat { .. }),
+                }
             }
             (Task::FirstRun(mut form), Outcome::Failed(e)) => {
                 self.note_report(Report::from_first_run_error(&e));
+                if matches!(e, Error::UnsupportedFormat { .. }) {
+                    self.note(Note::Detail(report::INSTALL_COMMAND.to_owned()));
+                }
                 if matches!(e, Error::CredentialsInUrl) {
                     form.url = TextInput::default();
                     form.focus = FirstRunField::Url;
@@ -603,6 +656,43 @@ impl App {
                 Screen::Settings(SettingsItem::Theme)
             }
             (task, outcome) => unreachable!("{task:?} cannot end with {outcome:?}"),
+        }
+    }
+
+    /// Starts an update, chosen on [`Screen::Stopped`] when `from_stopped`.
+    fn begin_update(&mut self, from_stopped: bool) -> (Screen, Option<Effect>) {
+        self.note(Note::Heading("Update"));
+        self.begin(Task::Update { from_stopped }, Job::Update)
+    }
+
+    /// The screen after an update, and the restart when kumo was replaced. A failure is followed by
+    /// the command that installs kumo, unless there is nothing to install.
+    fn on_update_done(&mut self, from_stopped: bool, outcome: Outcome) -> (Screen, Option<Effect>) {
+        let screen = if from_stopped {
+            Screen::Stopped { update: true }
+        } else {
+            Screen::Menu(MenuItem::Sync)
+        };
+        match outcome {
+            Outcome::Updated(Updated::Installed { version, program }) => {
+                let next = if self.quitting { "" } else { " Restarting…" };
+                self.note(Note::Done(format!("Updated kumo to {version}.{next}")));
+                (screen, Some(Effect::Restart(program)))
+            }
+            Outcome::Updated(Updated::UpToDate) => {
+                self.newer = None;
+                self.note(Note::Done(format!("kumo {VERSION} is the latest version.")));
+                (screen, None)
+            }
+            Outcome::Failed(e) => {
+                self.note_report(Report::from_error(&e));
+                if !matches!(e, Error::ReleaseNotFound) {
+                    self.note(Note::Hint("To install the latest kumo by hand, run:"));
+                    self.note(Note::Detail(report::INSTALL_COMMAND.to_owned()));
+                }
+                (screen, None)
+            }
+            outcome => unreachable!("an update cannot end with {outcome:?}"),
         }
     }
 
@@ -714,10 +804,27 @@ impl App {
             Screen::Settings(item) => self.on_settings_key(item, key),
             Screen::Rename(input) => self.on_rename_key(input, key),
             Screen::SettingsTheme(cursor) => self.on_settings_theme_key(cursor, key),
-            Screen::Stopped => match key.code {
+            Screen::Stopped { update } => match key.code {
                 KeyCode::Char('r') => self.begin(Task::Open, Job::Open),
-                KeyCode::Char('q') | KeyCode::Esc => (Screen::Stopped, Some(Effect::Quit)),
-                _ => (Screen::Stopped, None),
+                KeyCode::Char('u') if update => self.begin_update(true),
+                KeyCode::Char('q') | KeyCode::Esc => {
+                    (Screen::Stopped { update }, Some(Effect::Quit))
+                }
+                _ => (Screen::Stopped { update }, None),
+            },
+            Screen::UpdateOffer(version) => match key.code {
+                KeyCode::Char('u') => self.begin_update(false),
+                KeyCode::Char('l') | KeyCode::Esc => (Screen::Menu(MenuItem::Sync), None),
+                KeyCode::Char('x') => {
+                    self.note(Note::Info(format!(
+                        "Skipped kumo {version}. Update in the menu still installs it."
+                    )));
+                    (
+                        Screen::Menu(MenuItem::Sync),
+                        Some(Effect::SkipVersion(version)),
+                    )
+                }
+                _ => (Screen::UpdateOffer(version), None),
             },
         };
         self.screen = screen;
@@ -772,6 +879,7 @@ impl App {
             KeyCode::Char('s') => MenuItem::Sync,
             KeyCode::Char('f') => MenuItem::Files,
             KeyCode::Char('o') => MenuItem::Settings,
+            KeyCode::Char('u') => MenuItem::Update,
             KeyCode::Char('q') => MenuItem::Quit,
             _ => return (Screen::Menu(item), None),
         };
@@ -788,6 +896,7 @@ impl App {
                 self.settings_heading_noted = false;
                 (Screen::Settings(SettingsItem::MachineName), None)
             }
+            MenuItem::Update => self.begin_update(false),
             MenuItem::Quit => (Screen::Menu(chosen), Some(Effect::Quit)),
         }
     }

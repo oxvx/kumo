@@ -14,7 +14,9 @@ mod wording;
 mod worker;
 
 use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
 use std::time::Duration;
 
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -28,16 +30,18 @@ use zeroize::Zeroizing;
 use crate::crypto::kdf::KdfParams;
 use crate::env::Env;
 use crate::ops::settings;
+use crate::proc::Running;
 use crate::tui::app::{App, Effect, SettingsInfo};
 use crate::tui::output::Output;
-use crate::tui::restore::{RestoreTerminal, Sigterm};
+use crate::tui::restore::{RestoreTerminal, Sigterm, UPDATE_CHECK_THREAD};
 use crate::tui::view::HeldSize;
 use crate::tui::worker::FromWorker;
+use crate::update;
 
 /// How long to wait for a key before checking the worker's channel again.
 const KEY_WAIT: Duration = Duration::from_millis(50);
 
-/// How long a forced quit waits for the worker to end after stopping its network git command.
+/// How long a forced quit waits for the worker to end after stopping its command.
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
 /// Everything the drawing thread waits for.
@@ -47,7 +51,8 @@ pub(crate) enum Event {
     Paste(Zeroizing<String>),
     Resize,
     Worker(Box<FromWorker>),
-    /// The worker started (`true`) or finished (`false`) running a network git command.
+    /// The worker started (`true`) or finished (`false`) running a network git command or a
+    /// command of an update.
     Network(bool),
 }
 
@@ -70,10 +75,21 @@ impl std::fmt::Debug for Event {
     }
 }
 
-/// Runs kumo in the terminal until the user quits. `kdf` is used only to create a new data key, and
-/// `hostname` is offered as the name of this machine. `in_terminal_app` is whether the terminal is
-/// Terminal.app. Fails before touching anything when stdin or stdout is not a terminal.
-pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> io::Result<()> {
+/// Why [`run`] returned.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Exit {
+    /// The user quit.
+    Quit,
+    /// kumo was updated: this program, the new kumo, is to be started in its place.
+    Restart(PathBuf),
+}
+
+/// Runs kumo in the terminal until the user quits or updates it. `kdf` is used only to create a new
+/// data key, and `hostname` is offered as the name of this machine. `in_terminal_app` is whether the
+/// terminal is Terminal.app. Fails before touching anything when stdin or stdout is not a terminal.
+/// Checks for a new version on another thread, which runs until its check or the process ends; the
+/// next run uses what it found.
+pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> io::Result<Exit> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("stdin and stdout must be a terminal"));
     }
@@ -99,14 +115,19 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> 
     };
     let (events_tx, events) = mpsc::channel();
     let worker = worker::spawn(env.clone(), kdf, events_tx);
-    let mut app = App::new(app::suggested_machine_name(hostname), appearance, info);
+    let mut app = App::new(app::suggested_machine_name(hostname), appearance, info)
+        .with_newer(update::newer(env));
+    check_for_update(env.clone());
     let mut effect = Some(app.start());
     let mut rows = view::LIVE_ROWS;
     let mut last_shown = None;
-    loop {
+    let exit = loop {
         let theme = theme::of(app.appearance());
         let wanted = view::live_rows(app.screen());
-        let quitting = matches!(effect, Some(Effect::Quit | Effect::ForceQuit));
+        let quitting = matches!(
+            effect,
+            Some(Effect::Quit | Effect::ForceQuit | Effect::Restart(_))
+        );
         if wanted != rows && !quitting {
             view::set_live_rows(&mut terminal, wanted)?;
             rows = wanted;
@@ -118,11 +139,16 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> 
         match effect.take() {
             Some(Effect::Run(job)) => worker.send(job),
             Some(Effect::Answer(answer)) => worker.answer(answer),
-            Some(Effect::Quit) => break,
+            // A version that could not be recorded as skipped is asked about again.
+            Some(Effect::SkipVersion(version)) => drop(update::skip(env, version)),
+            Some(Effect::Quit) => break Exit::Quit,
+            Some(Effect::Restart(program)) => break Exit::Restart(program),
             Some(Effect::ForceQuit) => {
                 let cleared = clear_live_area(&mut terminal, &output);
                 worker.stop(&events, STOP_WAIT);
-                return cleared.and_then(|()| restore::check_panics(&panic_reports));
+                cleared?;
+                restore::check_panics(&panic_reports)?;
+                return Ok(Exit::Quit);
             }
             None => {}
         }
@@ -148,10 +174,23 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> 
             }
         }
         last_shown = Some(shown);
-    }
+    };
     clear_live_area(&mut terminal, &output)?;
     worker.shut_down();
-    restore::check_panics(&panic_reports)
+    restore::check_panics(&panic_reports)?;
+    if exit != Exit::Quit && sigterm.arrived() {
+        return Err(restore::end_by_sigterm(|| Ok(())));
+    }
+    Ok(exit)
+}
+
+/// Starts the check for a new version. It reports nothing: when it cannot be made, a later run
+/// makes it.
+fn check_for_update(env: Env) {
+    let check = move || update::check_if_due(&env, &Running::default());
+    let _ = thread::Builder::new()
+        .name(UPDATE_CHECK_THREAD.to_owned())
+        .spawn(check);
 }
 
 /// Erases the live area of a `terminal` that writes to `output`, leaves the cursor on its second

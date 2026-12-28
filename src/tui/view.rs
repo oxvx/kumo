@@ -23,11 +23,12 @@ use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 pub(crate) use notes::print_notes;
 pub(crate) use resize::{HeldSize, draw_live, follow_resize};
 
-use crate::tui::app::{App, FileList, LIST_LINES, Screen, VERSION};
+use crate::tui::app::{App, FileList, LIST_LINES, Screen};
 use crate::tui::input::TextInput;
 use crate::tui::theme::Theme;
 use crate::tui::wording::{THEMES, count};
 use crate::tui::worker::StatusRead;
+use crate::update::VERSION;
 
 /// Rows a [`Page`] can show besides its rule: its rows and its description together.
 const PAGE_ROWS: u16 = 2;
@@ -162,7 +163,8 @@ fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme) -> Option<
         Screen::SettingsTheme(cursor) => {
             settings::settings_theme_page(*cursor, app.appearance(), theme)
         }
-        Screen::Stopped => busy::stopped_page(),
+        Screen::Stopped { update } => busy::stopped_page(*update),
+        Screen::UpdateOffer(version) => menu::update_page(*version, theme),
     };
     debug_assert!(
         page.rows.len() + usize::from(page.description.is_some()) <= page_rows(app.screen()),
@@ -175,7 +177,8 @@ fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme) -> Option<
     };
     frame.render_widget(Paragraph::new(keys_text), keys);
     let cursor = page.render(frame, content, theme);
-    let status_text = status_line(app.status_read(), now, theme);
+    let status_text = status_line(app.status_read(), app.update_available(), now, theme);
+    let status_text = cut(status_text, usize::from(status.width));
     frame.render_widget(Paragraph::new(status_text), status);
     cursor
 }
@@ -396,9 +399,13 @@ fn offset(base: u16, by: usize) -> u16 {
 }
 
 /// `kumo <version> · <machine> · <n> files · last sync <when> · <n> commits not pushed`, or
-/// `status unavailable` when it could not be read, or `not set up`.
-fn status_line(status: &StatusRead, now: SystemTime, theme: &Theme) -> Line<'static> {
+/// `status unavailable` when it could not be read, or `not set up`. With `update`, `update
+/// available` follows the version.
+fn status_line(status: &StatusRead, update: bool, now: SystemTime, theme: &Theme) -> Line<'static> {
     let mut parts = vec![Span::styled(format!("kumo {VERSION}"), theme.text)];
+    if update {
+        parts.push(Span::styled("update available", theme.pending));
+    }
     match status {
         StatusRead::Unread { .. } => parts.push(Span::styled("status unavailable", theme.text)),
         StatusRead::NotOpen => parts.push(Span::styled("not set up", theme.text)),

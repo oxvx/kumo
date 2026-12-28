@@ -341,10 +341,10 @@ mod tests {
             let previous = Some(&Shown { live, cursor });
             draw_live(&mut terminal, previous, &menu, UNIX_EPOCH, &theme::DARK).unwrap();
             drop(terminal);
-            // The menu row is 36 columns wide.
+            // The menu row is 46 columns wide.
             String::from_utf8(out)
                 .unwrap()
-                .contains("\u{1b}[3;37H\u{1b}[K")
+                .contains("\u{1b}[3;47H\u{1b}[K")
         };
         assert!(erased_with(&"x".repeat(80)));
         assert!(!erased_with("x"));

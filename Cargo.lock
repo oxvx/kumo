@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "kumo"
-version = "0.1.0"
+version = "0.1.2612280"
 dependencies = [
  "aes-gcm-siv",
  "base64",

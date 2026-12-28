@@ -11,9 +11,13 @@ pub(super) fn page(label: &'static str, offers_forced_quit: bool) -> Page {
     page
 }
 
-pub(super) fn stopped_page() -> Page {
+pub(super) fn stopped_page(update: bool) -> Page {
     Page {
-        keys: &[("r", "try again"), ("q", "quit")],
+        keys: if update {
+            &[("r", "try again"), ("u", "update"), ("q", "quit")]
+        } else {
+            &[("r", "try again"), ("q", "quit")]
+        },
         ..Page::default()
     }
 }

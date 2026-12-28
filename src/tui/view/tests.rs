@@ -17,6 +17,7 @@ use crate::tui::testing::{self, addable, done, file_row, file_rows, listing, on_
 use crate::tui::theme;
 use crate::tui::wording::{THEMES, theme_label};
 use crate::tui::worker::{FromWorker, Outcome, Question};
+use crate::update::Newer;
 
 /// The theme every test draws in.
 const THEME: &Theme = &theme::DARK;
@@ -112,18 +113,18 @@ fn the_menu_shows_the_selected_description_and_the_status_line() {
     assert_eq!(lines.len(), usize::from(LIVE_ROWS));
     assert_eq!(lines[0], "");
     assert!(lines[1].starts_with('─'), "{lines:#?}");
-    assert_eq!(lines[2], "›  Sync    Files    Settings    Quit");
+    assert_eq!(lines[2], "›  Sync    Files    Settings    Update    Quit");
     assert!(lines[3].starts_with('─'), "{lines:#?}");
     assert_eq!(lines[4], MenuItem::Sync.description());
     assert_eq!(
         lines[5],
-        "←/→ move · Enter choose · s Sync · f Files · o Settings · q Quit"
-    );
-    assert_eq!(
-        lines[6],
-        format!("kumo {VERSION} · Work Mac · 3 files · last sync 5 min ago · 2 commits not pushed")
+        "←/→ move · Enter choose · s Sync · f Files · o Settings · u Update · q Quit"
     );
     assert_eq!(lines[7], "");
+    assert_eq!(
+        text(drawn_at(&app, 100, LIVE_ROWS).backend().buffer())[6],
+        format!("kumo {VERSION} · Work Mac · 3 files · last sync 5 min ago · 2 commits not pushed")
+    );
 
     press(&mut app, KeyCode::Right);
     assert_eq!(rendered(&app)[4], MenuItem::Files.description());
@@ -286,6 +287,68 @@ fn busy_shows_its_label_and_stopped_shows_its_keys() {
     assert_eq!(lines[2], "");
     assert!(lines[3].starts_with('─'), "{lines:#?}");
     assert_eq!(lines[4..6], ["", "r try again · q quit"]);
+
+    press(&mut app, KeyCode::Char('r'));
+    let unsupported = Error::UnsupportedFormat { found: 9 };
+    app.update(done(Outcome::Failed(unsupported), None));
+    assert_eq!(rendered(&app)[5], "r try again · u update · q quit");
+}
+
+/// An app that has opened its data repository after the last check found version 9.1.2701010.
+fn with_newer(ask: bool) -> App {
+    let version = "9.1.2701010".parse().unwrap();
+    let mut app = testing::app("Mac").with_newer(Some(Newer { version, ask }));
+    app.start();
+    let opened = Outcome::Opened {
+        merge_undone: false,
+    };
+    app.update(done(opened, Some(status_of_work_mac())));
+    app
+}
+
+#[test]
+fn the_question_about_a_newer_version_fits_the_live_area() {
+    let lines = rendered(&with_newer(true));
+    assert_eq!(lines[2], "kumo 9.1.2701010 is available. Update now?");
+    assert_eq!(
+        lines[4..6],
+        [
+            "x skips it until the next major or minor version.",
+            "u update · l later · x skip this version"
+        ]
+    );
+}
+
+#[test]
+fn the_status_line_tells_of_an_update_and_is_cut_with_an_ellipsis() {
+    let terminal = drawn_at(&with_newer(false), 120, LIVE_ROWS);
+    let buffer = terminal.backend().buffer();
+    let line = text(buffer).swap_remove(6);
+    assert!(
+        line.starts_with(&format!(
+            "kumo {VERSION} · update available · Work Mac · 3 files"
+        )),
+        "{line}"
+    );
+    assert!(line.ends_with("2 commits not pushed"), "{line}");
+    let at = cell_x(&line, "update available");
+    assert_eq!(buffer[(at, 6)].style().fg, THEME.pending.fg);
+
+    let line = rendered(&with_newer(false)).swap_remove(6);
+    assert!(line.ends_with('…'), "{line}");
+    assert_eq!(super::text_cells(&line), usize::from(WIDTH));
+}
+
+#[test]
+fn the_install_command_stays_on_one_row_of_eighty_cells() {
+    let mut app = on_menu(None);
+    press(&mut app, KeyCode::Char('u'));
+    app.take_notes();
+    app.update(done(Outcome::Failed(Error::RateLimited), None));
+    let command = app.take_notes().pop().unwrap();
+    let lines = notes::lines(&command, THEME);
+    assert_eq!(lines.len(), 1);
+    assert!(super::line_cells(&lines[0]) <= usize::from(WIDTH));
 }
 
 #[test]
@@ -996,7 +1059,7 @@ fn nothing_panics_on_a_short_terminal() {
     }
     assert_eq!(
         text(drawn_rows(&menu, 6).backend().buffer())[2],
-        "›  Sync    Files    Settings    Quit"
+        "›  Sync    Files    Settings    Update    Quit"
     );
 }
 

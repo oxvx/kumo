@@ -23,6 +23,7 @@ use crate::sync::{
     run_sync, status,
 };
 use crate::tui::Event;
+use crate::update::install::{Updated, install_latest};
 
 /// Work for the engine.
 #[derive(Debug)]
@@ -48,6 +49,8 @@ pub(crate) enum Job {
     Inspect(EntryId),
     /// Changes the encryption of a tracked file and commits it.
     Convert(EntryId, Encryption),
+    /// Installs the latest release of kumo when it is newer.
+    Update,
 }
 
 /// A question the engine asks during a job.
@@ -110,6 +113,7 @@ pub(crate) enum Outcome {
     Converted(Converted),
     /// A setting of this machine is saved.
     Saved,
+    Updated(Updated),
     /// The user cancelled a question of a job that asks before it reads or changes the files.
     Cancelled,
     Failed(Error),
@@ -135,7 +139,7 @@ impl WorkerHandle {
         let _ = self.answers.send(answer);
     }
 
-    /// Whether the worker is running a network git command.
+    /// Whether the worker is running a network git command or a command of an update.
     pub(crate) fn uses_network(&self) -> bool {
         self.running.is_active()
     }
@@ -148,8 +152,9 @@ impl WorkerHandle {
         let _ = self.thread.join();
     }
 
-    /// Stops the worker's network git command and lets it start no other, closes the channels,
-    /// then waits up to `limit` for the worker to end, discarding what it sends to `events`.
+    /// Stops the command [`WorkerHandle::uses_network`] tells of and lets the worker start no
+    /// other, closes the channels, then waits up to `limit` for the worker to end, discarding what
+    /// it sends to `events`.
     /// Local git commands are not stopped; the worker ends when its current job does.
     pub(crate) fn stop(self, events: &Receiver<Event>, limit: Duration) {
         self.running.stop();
@@ -198,7 +203,7 @@ pub(crate) fn spawn(env: Env, kdf: KdfParams, events: Sender<Event>) -> WorkerHa
 struct Worker {
     env: Env,
     kdf: KdfParams,
-    /// Stops the network git commands of the jobs.
+    /// Stops the network git commands and the commands of an update.
     running: Running,
     /// The open data repository, which holds its lock.
     ctx: Option<Ctx>,
@@ -288,6 +293,10 @@ impl Worker {
                 let result = convert::convert(ctx, &mut self.session, &mut self.prompts, id, &to);
                 answered(result, Outcome::Converted)
             }
+            Job::Update => match install_latest(&self.env, &self.running) {
+                Ok(updated) => Outcome::Updated(updated),
+                Err(e) => Outcome::Failed(e),
+            },
         }
     }
 

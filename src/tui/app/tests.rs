@@ -378,7 +378,7 @@ fn a_missing_machine_name_is_asked_again() {
         other => panic!("{other:?}"),
     }
     app.update(done(Outcome::Failed(Error::OperationInProgress("merge"))));
-    assert!(matches!(app.screen(), Screen::Stopped));
+    assert!(matches!(app.screen(), Screen::Stopped { update: false }));
 }
 
 #[test]
@@ -413,12 +413,13 @@ fn a_failed_open_stops_until_r() {
         path: "/h/.kumo/.git/kumo/lock".into(),
     };
     app.update(done(Outcome::Failed(locked)));
-    assert!(matches!(app.screen(), Screen::Stopped));
+    assert!(matches!(app.screen(), Screen::Stopped { update: false }));
     let notes = app.take_notes();
     assert_eq!(notes[0], Note::Heading("Open ~/.kumo"));
     assert!(matches!(notes[1], Note::Failed(_)), "{notes:?}");
     assert!(matches!(notes.last(), Some(Note::Hint(_))), "{notes:?}");
     assert!(app.update(ch('x')).is_none());
+    assert!(app.update(ch('u')).is_none());
     assert!(matches!(app.update(ch('r')), Some(Effect::Run(Job::Open))));
 }
 
@@ -439,7 +440,7 @@ fn a_corrupt_manifest_gets_another_hint_on_opening_than_in_a_sync() {
     app.update(done(Outcome::Failed(Error::MachineNotSet)));
     app.update(key(KeyCode::Enter));
     app.update(done(Outcome::Failed(error())));
-    assert!(matches!(app.screen(), Screen::Stopped));
+    assert!(matches!(app.screen(), Screen::Stopped { update: false }));
     assert_eq!(app.take_notes().last(), Some(&Note::Hint(on_opening)));
 
     let mut app = opened();
@@ -454,7 +455,10 @@ fn the_menu_moves_and_chooses() {
     app.update(key(KeyCode::Left));
     assert!(matches!(app.screen(), Screen::Menu(MenuItem::Quit)));
     app.update(key(KeyCode::Left));
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Update)));
+    app.update(key(KeyCode::Left));
     assert!(matches!(app.screen(), Screen::Menu(MenuItem::Settings)));
+    app.update(key(KeyCode::Right));
     app.update(key(KeyCode::Right));
     app.update(key(KeyCode::Right));
     app.update(key(KeyCode::Right));
@@ -1932,7 +1936,243 @@ fn a_paste_is_ignored_where_nothing_is_typed() {
     app.start();
     app.update(done(Outcome::Failed(Error::NotADataRepo)));
     assert!(app.update(paste("r")).is_none());
-    assert!(matches!(app.screen(), Screen::Stopped));
+    assert!(matches!(app.screen(), Screen::Stopped { .. }));
+}
+
+/// An app started after the last check found version 9.1.2701010, asked about when `ask`.
+fn with_newer(ask: bool) -> App {
+    let version = "9.1.2701010".parse().unwrap();
+    let mut app = testing::app("Mac").with_newer(Some(Newer { version, ask }));
+    app.start();
+    app.take_notes();
+    app
+}
+
+fn open_done() -> Event {
+    done(Outcome::Opened {
+        merge_undone: false,
+    })
+}
+
+fn installed() -> Event {
+    done(Outcome::Updated(Updated::Installed {
+        version: "9.1.2701010".parse().unwrap(),
+        program: "/bin/kumo".into(),
+    }))
+}
+
+/// The hint and the command after a failed update.
+fn by_hand() -> [Note; 2] {
+    [
+        Note::Hint("To install the latest kumo by hand, run:"),
+        Note::Detail(
+            "curl -fsSL https://raw.githubusercontent.com/oxvx/kumo/main/install.sh | sh"
+                .to_owned(),
+        ),
+    ]
+}
+
+#[test]
+fn a_newer_version_is_asked_about_before_the_menu_once() {
+    let mut app = with_newer(true);
+    app.update(open_done());
+    assert!(matches!(app.screen(), Screen::UpdateOffer(_)));
+    for ignored in [
+        key(KeyCode::Enter),
+        ch('s'),
+        ch('f'),
+        ch('o'),
+        ch('q'),
+        ch(' '),
+        paste("u"),
+    ] {
+        assert!(app.update(ignored).is_none());
+        assert!(matches!(app.screen(), Screen::UpdateOffer(_)));
+    }
+    assert!(app.update(ch('l')).is_none());
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+    assert!(app.update_available());
+    assert_eq!(app.take_notes(), []);
+
+    let mut app = with_newer(true);
+    app.update(open_done());
+    assert!(app.update(key(KeyCode::Esc)).is_none());
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+
+    let mut app = with_newer(false);
+    app.update(open_done());
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+    assert!(app.update_available());
+}
+
+#[test]
+fn a_newer_version_is_not_asked_about_after_the_first_run() {
+    let mut app = with_newer(true);
+    picked_theme(&mut app);
+    typed(&mut app, "/tmp/remote.git");
+    app.update(key(KeyCode::Enter));
+    app.update(key(KeyCode::Enter));
+    app.update(open_done());
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+}
+
+#[test]
+fn skipping_a_version_is_recorded() {
+    let mut app = with_newer(true);
+    app.update(open_done());
+    match app.update(ch('x')) {
+        Some(Effect::SkipVersion(version)) => assert_eq!(version.to_string(), "9.1.2701010"),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+    assert_eq!(
+        app.take_notes(),
+        [Note::Info(
+            "Skipped kumo 9.1.2701010. Update in the menu still installs it.".to_owned()
+        )]
+    );
+    assert!(app.update_available());
+}
+
+#[test]
+fn an_update_restarts_kumo() {
+    let mut app = with_newer(true);
+    app.update(open_done());
+    assert!(matches!(
+        app.update(ch('u')),
+        Some(Effect::Run(Job::Update))
+    ));
+    assert_eq!(app.running_label(), Some("Updating kumo…"));
+    assert!(matches!(
+        app.update(installed()),
+        Some(Effect::Restart(program)) if program == std::path::Path::new("/bin/kumo")
+    ));
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Heading("Update"),
+            Note::Done("Updated kumo to 9.1.2701010. Restarting…".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn ctrl_c_during_an_update_quits_without_restarting() {
+    let mut app = opened();
+    app.update(ch('u'));
+    assert!(app.update(ctrl('c')).is_none());
+    app.take_notes();
+    assert!(matches!(app.update(installed()), Some(Effect::Quit)));
+    assert_eq!(
+        app.take_notes(),
+        [Note::Done("Updated kumo to 9.1.2701010.".to_owned())]
+    );
+}
+
+#[test]
+fn an_update_from_the_menu_that_finds_nothing_newer_goes_back() {
+    let mut app = with_newer(false);
+    app.update(open_done());
+    for _ in 0..3 {
+        app.update(key(KeyCode::Right));
+    }
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Update)));
+    assert!(matches!(
+        app.update(key(KeyCode::Enter)),
+        Some(Effect::Run(Job::Update))
+    ));
+    assert!(
+        app.update(done(Outcome::Updated(Updated::UpToDate)))
+            .is_none()
+    );
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+    assert!(!app.update_available());
+    assert_eq!(
+        app.take_notes().last(),
+        Some(&Note::Done(format!(
+            "kumo {VERSION} is the latest version."
+        )))
+    );
+}
+
+#[test]
+fn a_failed_update_shows_how_to_install_by_hand() {
+    let mut app = opened();
+    let mut failed = |error| {
+        app.update(ch('u'));
+        app.take_notes();
+        assert!(app.update(done(Outcome::Failed(error))).is_none());
+        assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+        app.take_notes()
+    };
+    let notes = failed(Error::BadRelease("its file does not match its SHA-256"));
+    assert_eq!(
+        notes[0],
+        Note::Failed(
+            "the latest release of kumo cannot be installed: its file does not match its SHA-256"
+                .to_owned()
+        )
+    );
+    assert_eq!(notes[1..], by_hand());
+    let notes = failed(Error::RateLimited);
+    assert_eq!(notes[1], Note::Hint("Try again in an hour."));
+    assert_eq!(notes[2..], by_hand());
+    let notes = failed(Error::DownloadFailed {
+        reason: "HTTP status 500".to_owned(),
+    });
+    assert_eq!(
+        notes[1],
+        Note::Hint("Check your network, or try again later.")
+    );
+    assert_eq!(notes[2..], by_hand());
+    let notes = failed(Error::ReleaseNotFound);
+    assert_eq!(
+        notes,
+        [Note::Failed("GitHub has no release of kumo".to_owned())]
+    );
+}
+
+#[test]
+fn a_data_format_that_is_not_supported_offers_the_update() {
+    let unsupported = || Error::UnsupportedFormat { found: 9 };
+    let mut app = testing::app("Mac");
+    app.start();
+    app.update(done(Outcome::Failed(unsupported())));
+    assert!(matches!(app.screen(), Screen::Stopped { update: true }));
+    assert_eq!(
+        app.take_notes().last(),
+        Some(&Note::Hint("Press u to update kumo."))
+    );
+    assert!(matches!(
+        app.update(ch('u')),
+        Some(Effect::Run(Job::Update))
+    ));
+    app.update(done(Outcome::Updated(Updated::UpToDate)));
+    assert!(matches!(app.screen(), Screen::Stopped { update: true }));
+    app.update(ch('u'));
+    assert!(matches!(app.update(installed()), Some(Effect::Restart(_))));
+
+    let mut app = opened();
+    app.update(ch('s'));
+    app.update(done(Outcome::Failed(unsupported())));
+    assert_eq!(
+        app.take_notes().last(),
+        Some(&Note::Hint("Choose Update in the menu, then try again."))
+    );
+
+    let mut app = submitted_first_run("/tmp/remote.git");
+    app.update(done(Outcome::Failed(unsupported())));
+    assert!(matches!(app.screen(), Screen::FirstRun(_)));
+    let notes = app.take_notes();
+    assert_eq!(
+        notes[notes.len() - 2..],
+        [
+            Note::Hint(
+                "Quit kumo and start it again after installing the latest one with this command:"
+            ),
+            by_hand()[1].clone()
+        ]
+    );
 }
 
 #[test]

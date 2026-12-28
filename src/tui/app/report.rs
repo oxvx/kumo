@@ -153,8 +153,18 @@ const OPEN_CORRUPT_HINT: &str = "Run git -C ~/.kumo checkout HEAD -- kumo.toml t
                                  every later commit from this Mac with \
                                  git -C ~/.kumo reset --keep <commit>~1, then try again.";
 
-const UNSUPPORTED_FORMAT_HINT: &str =
-    "Install the latest kumo the way you installed this one, then start it again.";
+const UNSUPPORTED_FORMAT_HINT: &str = "Choose Update in the menu, then try again.";
+
+/// [`UNSUPPORTED_FORMAT_HINT`] when the data repository cannot be opened.
+const OPEN_UNSUPPORTED_FORMAT_HINT: &str = "Press u to update kumo.";
+
+/// [`UNSUPPORTED_FORMAT_HINT`] on the first run, followed by [`INSTALL_COMMAND`].
+const FIRST_RUN_UNSUPPORTED_FORMAT_HINT: &str =
+    "Quit kumo and start it again after installing the latest one with this command:";
+
+/// The command that installs the latest kumo without the running one.
+pub(super) const INSTALL_COMMAND: &str =
+    "curl -fsSL https://raw.githubusercontent.com/oxvx/kumo/main/install.sh | sh";
 
 /// The hint for a change that would take the data repository past its limits.
 const LIMIT_HINT: &str = "Nothing was changed. Track fewer files, then try again.";
@@ -229,6 +239,7 @@ impl Report {
         let mut report = Self::from_error(error);
         report.hint = report.hint.map(|hint| match hint {
             CORRUPT_HINT => OPEN_CORRUPT_HINT,
+            UNSUPPORTED_FORMAT_HINT => OPEN_UNSUPPORTED_FORMAT_HINT,
             hint => hint,
         });
         report
@@ -245,6 +256,7 @@ impl Report {
             PUSH_REFUSED_HINT => FIRST_RUN_PUSH_REFUSED_HINT,
             NETWORK_HINT => FIRST_RUN_NETWORK_HINT,
             NOT_FOUND_HINT => FIRST_RUN_NOT_FOUND_HINT,
+            UNSUPPORTED_FORMAT_HINT => FIRST_RUN_UNSUPPORTED_FORMAT_HINT,
             hint => hint,
         });
         report
@@ -880,6 +892,8 @@ fn hint(error: &Error) -> Option<&'static str> {
              add the files above again.",
         ),
         Error::UnsupportedFormat { .. } => Some(UNSUPPORTED_FORMAT_HINT),
+        Error::RateLimited => Some("Try again in an hour."),
+        Error::DownloadFailed { .. } => Some("Check your network, or try again later."),
         Error::Parse { file, .. } if in_data_repo(file) => Some(CORRUPT_HINT),
         Error::CorruptStore
         | Error::CorruptToken { .. }
@@ -1249,7 +1263,6 @@ mod tests {
         let settings = Config::from_toml(b"not toml").unwrap_err();
         assert_eq!(hint(&settings), None);
         for error in [
-            Error::UnsupportedFormat { found: 9 },
             Error::LocalNotADataRepo,
             Error::OperationInProgress("merge"),
         ] {
