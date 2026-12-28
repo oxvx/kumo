@@ -2,9 +2,11 @@
 //! a conflict.
 
 use std::error::Error as _;
+use std::path::Path;
 
 use super::files::{Item, unencrypted_secrets};
 use super::{Note, diff};
+use crate::data::KUMO_PATHS;
 use crate::data::entry::Encryption;
 use crate::error::printable;
 use crate::fs::home::HomePath;
@@ -857,11 +859,14 @@ fn hint(error: &Error) -> Option<&'static str> {
              add the files above again.",
         ),
         Error::UnsupportedFormat { .. } => Some(UNSUPPORTED_FORMAT_HINT),
+        Error::Parse { file, .. } if in_data_repo(file) => Some(CORRUPT_HINT),
         Error::CorruptStore
         | Error::CorruptToken { .. }
+        | Error::EncryptionMismatch
         | Error::InvalidEntry(_)
         | Error::InvalidEntryId(_)
         | Error::InvalidEntryFileName(_)
+        | Error::InvalidKdfParams { .. }
         | Error::InvalidManifest(_) => Some(CORRUPT_HINT),
         Error::OperationInProgress(operation) => Some(abort_hint(operation)),
         Error::RemoteHasDataKey => Some("Choose Sync in the menu, then add the file again."),
@@ -878,6 +883,14 @@ fn hint(error: &Error) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+/// Whether `file`, the file of an [`Error::Parse`], is one of the data repository, not a setting of
+/// this Mac.
+fn in_data_repo(file: &str) -> bool {
+    KUMO_PATHS
+        .iter()
+        .any(|top| Path::new(file).starts_with(top))
 }
 
 /// Whether git's `stderr` names a lock file on this Mac that already exists. Lines that start with
@@ -951,6 +964,9 @@ fn source_hint(from: Source, remote: &'static str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
+    use crate::data::entry::Entry;
+    use crate::data::manifest::Manifest;
     use crate::ops::files::AddedFile;
     use crate::tui::testing::{self, path, resolving_plan, values};
 
@@ -1138,9 +1154,15 @@ mod tests {
                 identifier: "TOKEN".to_owned(),
                 line: 1,
             },
+            Error::EncryptionMismatch,
             Error::InvalidEntry("bad"),
             Error::InvalidEntryId("x".to_owned()),
             Error::InvalidEntryFileName("x".to_owned()),
+            Error::InvalidKdfParams {
+                log_n: 21,
+                r: 8,
+                p: 1,
+            },
             Error::InvalidManifest("bad"),
         ] {
             assert_eq!(hint(error), Some(CORRUPT_HINT));
@@ -1164,6 +1186,29 @@ mod tests {
                 remote.ends_with("clone the remote elsewhere, git revert the commit and push.")
             );
         }
+    }
+
+    #[test]
+    fn only_files_of_the_data_repository_that_do_not_parse_get_how_to_undo_their_commit() {
+        let id = "0123456789ab".parse().unwrap();
+        let entry = |text: &str| Entry::from_toml(id, text.as_bytes()).unwrap_err();
+        let manifest = |text: &str| Manifest::from_toml(text.as_bytes()).unwrap_err();
+        for error in [
+            entry("not toml"),
+            entry("path = \"~/.a\"\npermissions = \"0600\"\nencryption = \"whole\"\n"),
+            manifest("not toml"),
+            manifest("format = 1\nextra = 1\n"),
+        ] {
+            assert!(matches!(error, Error::Parse { .. }), "{error:?}");
+            assert_eq!(
+                Report::from_error(&error).hint,
+                Some(CORRUPT_HINT),
+                "{error}"
+            );
+        }
+        let settings = Config::from_toml(b"machine = \"a\"\nextra = 1\n").unwrap_err();
+        assert!(matches!(settings, Error::Parse { .. }), "{settings:?}");
+        assert_eq!(Report::from_error(&settings).hint, None);
     }
 
     #[test]
