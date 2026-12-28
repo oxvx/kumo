@@ -143,6 +143,16 @@ const LOCAL_LAYOUT_HINT: &str =
 const CORRUPT_HINT: &str = "Find the commit that changed it with git log, in ~/.kumo or in a \
                             clone of the remote, then git revert it and push.";
 
+/// The hint for the `kumo.toml` in the work tree of `~/.kumo` when it does not read back, whether
+/// the change to it is committed or not. Its commands must not bring commits of the remote into
+/// `HEAD`.
+const OPEN_CORRUPT_HINT: &str = "Run git -C ~/.kumo checkout HEAD -- kumo.toml to undo \
+                                 uncommitted changes, then try again. If it still fails after \
+                                 that, find the newest commit listed by \
+                                 git -C ~/.kumo log --first-parent -- kumo.toml, remove it and \
+                                 every later commit from this Mac with \
+                                 git -C ~/.kumo reset --keep <commit>~1, then try again.";
+
 const UNSUPPORTED_FORMAT_HINT: &str =
     "Install the latest kumo the way you installed this one, then start it again.";
 
@@ -211,6 +221,17 @@ impl Report {
             hint: hint(error),
             failed: true,
         }
+    }
+
+    /// [`Report::from_error`] for a data repository that cannot be opened. Of its files, opening
+    /// reads only the `kumo.toml` in the work tree.
+    pub(crate) fn from_open_error(error: &Error) -> Self {
+        let mut report = Self::from_error(error);
+        report.hint = report.hint.map(|hint| match hint {
+            CORRUPT_HINT => OPEN_CORRUPT_HINT,
+            hint => hint,
+        });
+        report
     }
 
     /// [`Report::from_error`] for a failed first run.
@@ -1209,6 +1230,31 @@ mod tests {
         let settings = Config::from_toml(b"machine = \"a\"\nextra = 1\n").unwrap_err();
         assert!(matches!(settings, Error::Parse { .. }), "{settings:?}");
         assert_eq!(Report::from_error(&settings).hint, None);
+    }
+
+    #[test]
+    fn opening_a_kumo_toml_that_does_not_read_back_gets_how_to_restore_it() {
+        let hint = |error: &Error| Report::from_open_error(error).hint;
+        for error in [
+            Manifest::from_toml(b"not toml").unwrap_err(),
+            Manifest::from_toml(b"").unwrap_err(),
+            Error::InvalidKdfParams {
+                log_n: 21,
+                r: 8,
+                p: 1,
+            },
+        ] {
+            assert_eq!(hint(&error), Some(OPEN_CORRUPT_HINT), "{error}");
+        }
+        let settings = Config::from_toml(b"not toml").unwrap_err();
+        assert_eq!(hint(&settings), None);
+        for error in [
+            Error::UnsupportedFormat { found: 9 },
+            Error::LocalNotADataRepo,
+            Error::OperationInProgress("merge"),
+        ] {
+            assert_eq!(Report::from_open_error(&error), Report::from_error(&error));
+        }
     }
 
     #[test]

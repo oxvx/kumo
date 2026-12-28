@@ -555,7 +555,7 @@ impl App {
                 if matches!(task, Task::Open) {
                     self.note(Note::Heading("Open ~/.kumo"));
                 }
-                self.note_report(Report::from_error(&e));
+                self.note_report(Report::from_open_error(&e));
                 Screen::Stopped
             }
             (Task::FirstRun(mut form), Outcome::Failed(e)) => {

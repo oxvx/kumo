@@ -423,6 +423,32 @@ fn a_failed_open_stops_until_r() {
 }
 
 #[test]
+fn a_corrupt_manifest_gets_another_hint_on_opening_than_in_a_sync() {
+    let error = || Error::InvalidManifest("format is missing");
+    let on_opening = Report::from_open_error(&error()).hint.unwrap();
+    let in_a_sync = Report::from_error(&error()).hint.unwrap();
+    assert_ne!(on_opening, in_a_sync);
+
+    let mut app = testing::app("Mac");
+    app.start();
+    app.update(done(Outcome::Failed(error())));
+    assert_eq!(app.take_notes().last(), Some(&Note::Hint(on_opening)));
+
+    let mut app = testing::app("Mac");
+    app.start();
+    app.update(done(Outcome::Failed(Error::MachineNotSet)));
+    app.update(key(KeyCode::Enter));
+    app.update(done(Outcome::Failed(error())));
+    assert!(matches!(app.screen(), Screen::Stopped));
+    assert_eq!(app.take_notes().last(), Some(&Note::Hint(on_opening)));
+
+    let mut app = opened();
+    app.update(ch('s'));
+    app.update(done(Outcome::Failed(error())));
+    assert_eq!(app.take_notes().last(), Some(&Note::Hint(in_a_sync)));
+}
+
+#[test]
 fn the_menu_moves_and_chooses() {
     let mut app = opened();
     app.update(key(KeyCode::Left));
