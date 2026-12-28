@@ -124,6 +124,8 @@ impl fmt::Display for MachineName {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
     use crate::fs::file_mode;
 
@@ -175,6 +177,7 @@ mod tests {
     fn error_message_escapes_control_characters() {
         let err = "a\nb".parse::<MachineName>().unwrap_err();
         assert!(err.to_string().contains("a\\nb"), "{err}");
+        assert!(err.to_string().contains("control character"), "{err}");
     }
 
     #[test]
@@ -256,5 +259,67 @@ mod tests {
             Config::load(&path),
             Err(Error::Parse { file, .. }) if file == "config.toml"
         ));
+    }
+
+    /// Mostly whitespace, control, invisible, quoting and escape characters.
+    fn odd_char() -> impl Strategy<Value = char> {
+        let listed = prop::sample::select(vec![
+            ' ', '\t', '\0', '\u{7f}', '\u{85}', '\u{9f}', '\u{a0}', '\u{1680}', '\u{2000}',
+            '\u{200a}', '\u{2028}', '\u{2029}', '\u{202f}', '\u{205f}', '\u{3000}', '\u{200b}',
+            '\u{200f}', '\u{feff}', '\'', '’', '"', '\\',
+        ]);
+        prop_oneof![8 => listed, 1 => any::<char>()]
+    }
+
+    /// One repeated character, up to two of them replaced by an odd one, often at an end. The
+    /// length is near one of the limits.
+    fn name_chars() -> impl Strategy<Value = Vec<char>> {
+        let position = prop_oneof![Just(0), Just(usize::MAX), 0..MAX_MACHINE_NAME_CHARS];
+        let near_longest = MAX_MACHINE_NAME_CHARS - 2..=MAX_MACHINE_NAME_CHARS + 2;
+        (
+            prop::sample::select(vec!['a', '가', '😀']),
+            prop_oneof![0..4_usize, near_longest],
+            prop::collection::vec((position, odd_char()), 0..3),
+        )
+            .prop_map(|(repeated, len, replaced)| {
+                let mut chars = vec![repeated; len];
+                if let Some(last) = len.checked_sub(1) {
+                    for (at, odd) in replaced {
+                        chars[at.min(last)] = odd;
+                    }
+                }
+                chars
+            })
+    }
+
+    /// The rules of [`MachineName`], with the characters they name written out.
+    fn follows_the_rules(name: &[char]) -> bool {
+        let is_control = |c: &char| matches!(c, '\0'..='\u{1f}' | '\u{7f}'..='\u{9f}');
+        // Without the whitespace that is also a control character.
+        let is_space = |c: &char| {
+            " \u{a0}\u{1680}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}".contains(*c)
+                || ('\u{2000}'..='\u{200a}').contains(c)
+        };
+        (1..=MAX_MACHINE_NAME_CHARS).contains(&name.len())
+            && !name.iter().any(is_control)
+            && !name.first().is_some_and(is_space)
+            && !name.last().is_some_and(is_space)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn a_machine_name_is_accepted_exactly_when_it_follows_the_rules(chars in name_chars()) {
+            let name: String = chars.iter().collect();
+            let parsed = name.parse::<MachineName>();
+            prop_assert_eq!(parsed.is_ok(), follows_the_rules(&chars), "{:?}", name);
+            if let Ok(machine) = parsed {
+                prop_assert_eq!(machine.as_str(), name);
+                let config = Config { machine, theme: None };
+                let text = config.to_toml().unwrap();
+                prop_assert_eq!(Config::from_toml(text.as_bytes()).unwrap(), config);
+            }
+        }
     }
 }
