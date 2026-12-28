@@ -1,7 +1,7 @@
 //! The sync: fetch, check the remote, judge every entry and merge or ask about conflicts, then
 //! commit, merge, write and push.
 
-mod auto_merge;
+mod automerge;
 mod exposure;
 
 use std::borrow::Cow;
@@ -155,7 +155,7 @@ pub fn run_sync(
     })
 }
 
-/// Merges each conflict that [`auto_merge`] can merge, and asks which version to keep of every
+/// Merges each conflict that [`automerge`] can merge, and asks which version to keep of every
 /// other, in the order of their paths, recording each result in `actions`; false when a question
 /// is cancelled. Every entry of `parts` must be decoded, with `keys`.
 fn resolve_conflicts<'a>(
@@ -175,9 +175,9 @@ fn resolve_conflicts<'a>(
     for (id, kind) in conflicts(sides, parts, actions) {
         let merged = keys.and_then(|keys| match kind {
             ConflictKind::Repository => {
-                auto_merge::repository(git, keys, id, sides, at_head, at_upstream, state)
+                automerge::repository(git, keys, id, sides, at_head, at_upstream, state)
             }
-            ConflictKind::Home => auto_merge::home(git, keys, id, sides, predicted, state),
+            ConflictKind::Home => automerge::home(git, keys, id, sides, predicted, state),
         });
         if let Some(merged) = merged {
             actions.keep_merged(id, kind, merged, sides, parts);
@@ -592,7 +592,7 @@ impl<'a> Actions<'a> {
         Ok(())
     }
 
-    /// Keeps `merged`, the merge [`auto_merge`] gave of a conflict of `kind`. [`auto_merge`] has
+    /// Keeps `merged`, the merge [`automerge`] gave of a conflict of `kind`. [`automerge`] has
     /// checked that the entry can encode `merged`.
     fn keep_merged(
         &mut self,
