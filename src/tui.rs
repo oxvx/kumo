@@ -4,6 +4,7 @@
 
 mod app;
 mod input;
+mod output;
 mod restore;
 #[cfg(test)]
 mod testing;
@@ -12,11 +13,11 @@ mod view;
 mod wording;
 mod worker;
 
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::crossterm::event::{
     self, EnableBracketedPaste, Event as TerminalEvent, KeyEvent, KeyEventKind,
 };
@@ -28,6 +29,7 @@ use crate::crypto::kdf::KdfParams;
 use crate::env::Env;
 use crate::ops::settings;
 use crate::tui::app::{App, Effect, SettingsInfo};
+use crate::tui::output::Output;
 use crate::tui::restore::{RestoreTerminal, Sigterm};
 use crate::tui::view::HeldSize;
 use crate::tui::worker::FromWorker;
@@ -37,8 +39,6 @@ const KEY_WAIT: Duration = Duration::from_millis(50);
 
 /// How long a forced quit waits for the worker to end after stopping its network git command.
 const STOP_WAIT: Duration = Duration::from_secs(2);
-
-type LiveTerminal<'a> = Terminal<HeldSize<CrosstermBackend<&'a io::Stdout>>>;
 
 /// Everything the drawing thread waits for.
 pub(crate) enum Event {
@@ -82,10 +82,10 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> 
     let options = TerminalOptions {
         viewport: Viewport::Inline(view::LIVE_ROWS),
     };
-    let stdout = io::stdout();
+    let output = Output::stdout()?;
     // Starts listening for resizes before the size is read.
     event::poll(Duration::ZERO)?;
-    let backend = HeldSize::new(CrosstermBackend::new(&stdout))?;
+    let backend = HeldSize::new(CrosstermBackend::new(&output))?;
     let mut terminal = Terminal::with_options(backend, options)?;
     let appearance = settings::stored_theme(env).unwrap_or(theme::DEFAULT);
     let paths = env.paths();
@@ -117,16 +117,17 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> 
             Some(Effect::Answer(answer)) => worker.answer(answer),
             Some(Effect::Quit) => break,
             Some(Effect::ForceQuit) => {
-                let cleared = clear_live_area(&mut terminal);
+                let cleared = clear_live_area(&mut terminal, &output);
                 worker.stop(&events, STOP_WAIT);
                 return cleared.and_then(|()| restore::check_panics(&panic_reports));
             }
             None => {}
         }
         let shown = view::draw_live(&mut terminal, last_shown.as_ref(), &app, env.now(), theme)?;
+        output.send()?;
         let mut clear = || {
             view::follow_resize(&mut terminal, &shown, rows, in_terminal_app)?;
-            clear_live_area(&mut terminal)
+            clear_live_area(&mut terminal, &output)
         };
         match next_event(&events, &panic_reports, &sigterm) {
             Ok(Some(event)) => {
@@ -141,18 +142,22 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> 
         }
         last_shown = Some(shown);
     }
-    clear_live_area(&mut terminal)?;
+    clear_live_area(&mut terminal, &output)?;
     worker.shut_down();
     restore::check_panics(&panic_reports)
 }
 
-/// Erases the live area and leaves the cursor on its second row, one blank row below the last
-/// note.
-fn clear_live_area(terminal: &mut LiveTerminal) -> io::Result<()> {
+/// Erases the live area of a `terminal` that writes to `output`, leaves the cursor on its second
+/// row, one blank row below the last note, and sends the output.
+fn clear_live_area<B: Backend<Error = io::Error>>(
+    terminal: &mut Terminal<B>,
+    output: &Output<impl Write>,
+) -> io::Result<()> {
     let mut below = terminal.get_frame().area().as_position();
     below.y = below.y.saturating_add(1);
     view::clear_live_rows(terminal)?;
-    terminal.set_cursor_position(below)
+    terminal.set_cursor_position(below)?;
+    output.send()
 }
 
 /// The next message from the worker, key press, paste or resize; `None` when SIGTERM has arrived.
@@ -195,10 +200,28 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
+    use ratatui::layout::Rect;
+
     use super::*;
 
     fn sigterm(arrived: bool) -> Sigterm {
         Sigterm(Arc::new(AtomicBool::new(arrived)))
+    }
+
+    #[test]
+    fn clearing_the_live_area_is_sent() {
+        let output = Output::new(Vec::new());
+        let options = TerminalOptions {
+            viewport: Viewport::Fixed(Rect::new(0, 4, 20, 3)),
+        };
+        let backend = CrosstermBackend::new(&output);
+        let mut terminal = Terminal::with_options(backend, options).unwrap();
+        clear_live_area(&mut terminal, &output).unwrap();
+        drop(terminal);
+        assert_eq!(
+            String::from_utf8(output.into_inner()).unwrap(),
+            "\x1b[?2026h\x1b[5;1H\x1b[J\x1b[6;1H\x1b[?2026l"
+        );
     }
 
     #[test]

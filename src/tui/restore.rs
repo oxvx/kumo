@@ -8,6 +8,7 @@ use std::thread;
 
 use ratatui::crossterm::cursor::Show;
 use ratatui::crossterm::event::DisableBracketedPaste;
+use ratatui::crossterm::terminal::EndSynchronizedUpdate;
 use ratatui::crossterm::{execute, terminal};
 use signal_hook::consts::{SIGTERM, SIGTTIN, SIGTTOU};
 use signal_hook::flag;
@@ -85,11 +86,11 @@ pub(super) fn end_by_sigterm(clear: impl FnOnce() -> io::Result<()>) -> io::Erro
     io::Error::other("ended by SIGTERM")
 }
 
-/// Turns raw mode off, and writes to `out` what turns bracketed paste off and shows the cursor,
-/// whether or not they were changed.
+/// Turns raw mode off, and writes to `out` what ends a synchronized update, turns bracketed paste
+/// off and shows the cursor, whether or not they were changed.
 fn restore(out: &mut impl Write) {
     let _ = terminal::disable_raw_mode();
-    let _ = execute!(out, DisableBracketedPaste, Show);
+    let _ = execute!(out, EndSynchronizedUpdate, DisableBracketedPaste, Show);
 }
 
 #[cfg(test)]
@@ -97,10 +98,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn restoring_turns_bracketed_paste_off_and_shows_the_cursor() {
+    fn restoring_ends_an_update_turns_bracketed_paste_off_and_shows_the_cursor() {
         let mut out = Vec::new();
         restore(&mut out);
-        assert_eq!(String::from_utf8(out).unwrap(), "\x1b[?2004l\x1b[?25h");
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "\x1b[?2026l\x1b[?2004l\x1b[?25h"
+        );
     }
 
     #[test]

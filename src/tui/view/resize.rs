@@ -22,20 +22,28 @@ const SETTLED_CHECKS: u32 = 20;
 /// A backend whose `size` is the one the live area was last laid out for. [`Terminal`] clears the
 /// whole screen when that size gets narrower, so a running one is never told that the size has
 /// changed.
+///
+/// `get_cursor_position` returns the position set last, and asks the terminal only while none has
+/// been set. The cursor moves on when something is written, so set it again before reading it.
 #[derive(Clone)]
 pub(crate) struct HeldSize<B> {
     inner: B,
     size: Size,
+    cursor: Option<Position>,
 }
 
 impl<B: Backend> HeldSize<B> {
     pub(crate) fn new(inner: B) -> Result<Self, B::Error> {
         let size = inner.size()?;
-        Ok(Self { inner, size })
+        Ok(Self {
+            inner,
+            size,
+            cursor: None,
+        })
     }
 }
 
-/// Passes everything but `size` on to the inner backend.
+/// Passes everything but `size` and reading a cursor that was set on to the inner backend.
 impl<B: Backend> Backend for HeldSize<B> {
     type Error = B::Error;
 
@@ -63,10 +71,15 @@ impl<B: Backend> Backend for HeldSize<B> {
     }
 
     fn get_cursor_position(&mut self) -> Result<Position, B::Error> {
-        self.inner.get_cursor_position()
+        match self.cursor {
+            Some(position) => Ok(position),
+            None => self.inner.get_cursor_position(),
+        }
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> Result<(), B::Error> {
+        let position = position.into();
+        self.cursor = Some(position);
         self.inner.set_cursor_position(position)
     }
 
@@ -169,7 +182,8 @@ pub(crate) fn draw_live<B: Backend>(
 
 /// When the terminal has another size than the live area was laid out for, waits until the size
 /// stays the same, clears from the top row of the live area down and starts a live area `rows` high
-/// there. `shown` is what the last draw left; nothing else may have been drawn since.
+/// there. `shown` is what the last draw left; the terminal must have received it, and nothing else
+/// may have been drawn since.
 ///
 /// Terminals keep the cursor on its text when they wrap rows at a new width, so the cursor tells
 /// where the live area went. `in_terminal_app` is whether this is Terminal.app, which moves the
@@ -188,7 +202,7 @@ pub(crate) fn follow_resize<B: Backend + Clone>(
     }
     let (size, cursor) = loop {
         let size = settled(|| terminal.backend().inner.size())?;
-        let cursor = terminal.get_cursor_position()?;
+        let cursor = terminal.backend_mut().inner.get_cursor_position()?;
         // Otherwise the cursor may be where it was at another size.
         if terminal.backend().inner.size()? == size {
             break (size, cursor);
@@ -236,7 +250,7 @@ mod tests {
     use crate::tui::testing::on_menu;
     use crate::tui::theme;
     use crate::tui::view::tests::text;
-    use crate::tui::view::{LIVE_ROWS, print_notes};
+    use crate::tui::view::{LIVE_ROWS, print_notes, set_live_rows};
 
     type TestTerminal = Terminal<HeldSize<TestBackend>>;
 
@@ -291,6 +305,23 @@ mod tests {
         terminal.autoresize().unwrap();
         assert_eq!(terminal.backend().inner.buffer(), &before);
         assert_eq!(terminal.get_frame().area().width, 80);
+    }
+
+    #[test]
+    fn a_running_terminal_is_not_asked_for_the_cursor() {
+        let mut terminal = terminal();
+        draw_menu(&mut terminal);
+        // Any position read from the inner backend is this wrong one.
+        let ask = |terminal: &mut TestTerminal| {
+            let mut backend = terminal.backend().clone();
+            backend.inner.set_cursor_position((0, 15)).unwrap();
+            backend.get_cursor_position().unwrap()
+        };
+        set_live_rows(&mut terminal, LIVE_ROWS).unwrap();
+        assert_eq!(ask(&mut terminal), Position::new(0, 1));
+        let note = Note::Info("n1".to_owned());
+        print_notes(&mut terminal, &[note], &theme::DARK, LIVE_ROWS).unwrap();
+        assert_eq!(ask(&mut terminal), Position::new(0, 2));
     }
 
     #[test]
