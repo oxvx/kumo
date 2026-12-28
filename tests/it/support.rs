@@ -16,9 +16,10 @@ use kumo::data::entry::{Encryption, EntryId};
 use kumo::data::syntax::{Secrets, Syntax};
 use kumo::env::{Clock, Env};
 use kumo::fs::home::HomePath;
-use kumo::git::{CommitId, Divergence, Git, Running};
+use kumo::git::{CommitId, Divergence, Git};
 use kumo::ops::files::{Changes, NewFile, apply};
 use kumo::ops::init::{first_run, name_machine};
+use kumo::proc::Running;
 use kumo::state::State;
 use kumo::sync::{
     BackupReport, Choice, Conflict, Ctx, Prompts, Session, SyncFailure, SyncOutcome, SyncPlan,

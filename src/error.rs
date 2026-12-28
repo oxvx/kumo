@@ -168,8 +168,8 @@ pub enum Error {
     #[error("git needs the Command Line Tools, which are not installed")]
     DeveloperToolsMissing,
 
-    /// A network git command was not started, or was ended, because kumo is quitting.
-    #[error("kumo is quitting; git was stopped")]
+    /// An external command was not started, or was ended, because kumo is quitting.
+    #[error("kumo is quitting; the command was stopped")]
     Quitting,
 
     /// `stderr` has already been through `git::parse::sanitize_stderr`.

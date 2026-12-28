@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use kumo::config::{Appearance, Config};
 use kumo::data::ATTRIBUTES_CONTENTS;
-use kumo::git::Running;
 use kumo::ops::init::name_machine;
+use kumo::proc::Running;
 use kumo::state::State;
 use kumo::sync::Ctx;
 use kumo::{Error, Source};

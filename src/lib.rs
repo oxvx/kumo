@@ -12,6 +12,7 @@ mod error;
 pub mod fs;
 pub mod git;
 pub mod ops;
+pub mod proc;
 pub mod state;
 pub mod sync;
 pub mod tui;

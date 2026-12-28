@@ -38,7 +38,8 @@ use crate::env::{Env, Paths};
 use crate::fs::Permissions;
 use crate::fs::home::HomePath;
 use crate::fs::lock::Lock;
-use crate::git::{Divergence, Git, Running};
+use crate::git::{Divergence, Git};
+use crate::proc::Running;
 use crate::{Error, Result};
 
 /// Times the passphrase is asked for before giving up.

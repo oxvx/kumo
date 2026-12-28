@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 use kumo::Error;
 use kumo::data::KUMO_PATHS;
 use kumo::git::{
-    CommitId, Divergence, Git, ItemKind, ItemMode, MAX_BLOB_BYTES, MergeOutcome, ObjectId, Running,
+    CommitId, Divergence, Git, ItemKind, ItemMode, MAX_BLOB_BYTES, MergeOutcome, ObjectId,
 };
+use kumo::proc::Running;
 
 use crate::support::{Machine, Remote, run_git};
 

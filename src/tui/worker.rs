@@ -13,11 +13,11 @@ use crate::data::entry::{Encryption, EntryId};
 use crate::env::Env;
 use crate::fs;
 use crate::fs::home::HomePath;
-use crate::git::Running;
 use crate::ops::convert::{self, Converted, Inspection};
 use crate::ops::files::{Applied, Changes, FileRow, apply, list_files};
 use crate::ops::init::{first_run, name_machine};
 use crate::ops::settings;
+use crate::proc::Running;
 use crate::sync::{
     Choice, Conflict, Ctx, Prompts, RepoStatus, Session, SyncFailure, SyncOutcome, SyncPlan,
     run_sync, status,
