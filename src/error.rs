@@ -71,7 +71,7 @@ pub enum Error {
     #[error("'{}' is listed twice in secrets", shown(.0))]
     DuplicateIdentifier(String),
 
-    #[error("invalid scrypt parameters (log_n {log_n}, r {r}, p {p})")]
+    #[error("invalid scrypt parameters in kumo.toml (log_n {log_n}, r {r}, p {p})")]
     InvalidKdfParams { log_n: u8, r: u32, p: u32 },
 
     #[error("wrong passphrase")]
