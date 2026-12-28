@@ -14,6 +14,7 @@ mod files;
 mod fixtures;
 mod git;
 mod init;
+mod install;
 mod local;
 mod recovery;
 mod session;
