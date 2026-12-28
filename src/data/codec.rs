@@ -239,6 +239,7 @@ mod tests {
         let keys = keys();
         for (entry, input) in [
             (entry(Encryption::None), &b"\0plain\xff"[..]),
+            (entry(Encryption::None), b""),
             (entry(Encryption::File), b"\0binary\xff"),
             (values_entry(&["A"]), b"A=secret\r\nB=open\n"),
         ] {
@@ -347,13 +348,23 @@ mod tests {
             ));
         }
 
-        for entry in [entry(Encryption::None), entry(Encryption::File)] {
-            let mut stored = encode(id(), &entry, &keys, b"content").unwrap();
-            *stored.last_mut().unwrap() ^= 1;
-            assert!(matches!(
-                decode(id(), &entry, &keys, &stored),
-                Err(Error::CorruptStore)
-            ));
+        for entry in [entry(Encryption::None), entry(Encryption::File), values] {
+            let stored = encode(id(), &entry, &keys, b"A=1\n").unwrap();
+            // Every byte changed in turn, then one byte added at the end.
+            let mut copies = vec![stored.clone(); stored.len()];
+            for (at, changed) in copies.iter_mut().enumerate() {
+                changed[at] ^= 1;
+            }
+            copies.push([&stored[..], b"\n"].concat());
+            for (at, changed) in copies.iter().enumerate() {
+                assert!(
+                    matches!(
+                        decode(id(), &entry, &keys, changed),
+                        Err(Error::CorruptStore)
+                    ),
+                    "{entry:?} byte {at}"
+                );
+            }
             let header = header(&entry.encryption);
             for short in [&b""[..], b"KUMO1", header, &stored[..header.len() + 15]] {
                 assert!(

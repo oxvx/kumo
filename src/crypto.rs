@@ -287,6 +287,11 @@ mod tests {
         );
         assert_eq!(siv_decrypt(&key, &FIXED_NONCE, b"other", &ciphertext), None);
         assert_eq!(
+            siv_decrypt(&key, &FIXED_NONCE, b"aad", &[0; TAG_LEN]),
+            None,
+            "a wrong tag of empty content"
+        );
+        assert_eq!(
             siv_decrypt(&[2; 32], &FIXED_NONCE, b"aad", &ciphertext),
             None
         );
