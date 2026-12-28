@@ -39,6 +39,10 @@ const SSH_HINT: &str = "kumo cannot ask for an SSH key passphrase or confirm a h
                         key to ssh-agent (ssh-add --apple-use-keychain), or connect to the host \
                         once in a terminal, then try again.";
 
+/// The hint for a lock file in the data repository that stops git. git's message names the file.
+const LOCK_HINT: &str = "Check that no other git command is running in ~/.kumo, delete the .lock \
+                         file named above, then try again.";
+
 /// The hint for a clone, fetch or push that failed for another reason.
 const NETWORK_HINT: &str = "Check your network and the remote, then sync again. To change the \
                             URL: git -C ~/.kumo remote set-url origin <url>";
@@ -827,6 +831,7 @@ fn backed_up(backups: &BackupReport) -> String {
 
 fn hint(error: &Error) -> Option<&'static str> {
     match error {
+        Error::Git { stderr, .. } if names_a_lock_file(stderr) => Some(LOCK_HINT),
         Error::Git {
             command: command @ ("clone" | "fetch" | "push"),
             stderr,
@@ -873,6 +878,14 @@ fn hint(error: &Error) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+/// Whether git's `stderr` names a lock file on this Mac that already exists. Lines that start with
+/// `remote:` are about files of the remote and do not count.
+fn names_a_lock_file(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .any(|line| !line.starts_with("remote:") && line.contains(".lock': File exists"))
 }
 
 /// The hint, as in a sync, for a clone, fetch or push `command` that failed with `stderr`.
@@ -1084,6 +1097,36 @@ mod tests {
             Report::from_error(&git("push", "fsck error in packed object")).hint,
             Some(NETWORK_HINT)
         );
+    }
+
+    #[test]
+    fn a_lock_file_on_this_mac_gets_how_to_clear_it() {
+        let index = "fatal: Unable to create '/h/.kumo/.git/index.lock': File exists.\n\nAnother \
+                     git process seems to be running in this repository";
+        let head = "error: update_ref failed for ref 'HEAD': cannot lock ref 'HEAD': Unable to \
+                    create '/h/.kumo/.git/HEAD.lock': File exists.";
+        let tracking = "remote: Enumerating objects: 3, done.\nerror: cannot lock ref \
+                        'refs/remotes/origin/main': Unable to create \
+                        '/h/.kumo/.git/refs/remotes/origin/main.lock': File exists.";
+        let on_the_remote = "remote: error: cannot lock ref 'refs/heads/main': Unable to create \
+                             '/srv/r.git/refs/heads/main.lock': File exists.";
+        let name_taken = "error: cannot lock ref 'refs/remotes/origin/main/x': \
+                          'refs/remotes/origin/main' exists; cannot create \
+                          'refs/remotes/origin/main/x'";
+        let refused = "fatal: Unable to create '/h/.kumo/.git/index.lock': Permission denied";
+        let not_a_lock = "fatal: cannot create directory at 'store': File exists";
+        for (command, stderr, expected) in [
+            ("merge --abort", index, Some(LOCK_HINT)),
+            ("reset", head, Some(LOCK_HINT)),
+            ("fetch", tracking, Some(LOCK_HINT)),
+            ("push", on_the_remote, Some(NETWORK_HINT)),
+            ("fetch", name_taken, Some(NETWORK_HINT)),
+            ("reset", refused, None),
+            ("reset", not_a_lock, None),
+        ] {
+            let report = Report::from_error(&git(command, stderr));
+            assert_eq!(report.hint, expected, "{command}: {stderr}");
+        }
     }
 
     #[test]

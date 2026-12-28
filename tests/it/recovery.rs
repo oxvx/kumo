@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
 use std::rc::Rc;
 
 use kumo::Error;
@@ -316,6 +317,74 @@ fn a_merge_kumo_left_unfinished_is_undone_when_opening() {
     assert_eq!(b.git().head().unwrap(), head);
     assert_no_merge(&b);
     b.assert_clean();
+}
+
+/// Whether `error` is git's own `command` failing because the lock file at `lock` exists.
+fn names_the_lock(error: &Error, command: &str, lock: &Path) -> bool {
+    let named = format!("Unable to create '{}': File exists", lock.display());
+    matches!(error, Error::Git { command: failed, stderr, .. }
+        if *failed == command && stderr.contains(&named))
+}
+
+#[test]
+fn an_unfinished_merge_is_undone_once_the_lock_file_git_left_is_deleted() {
+    // git undoes the merge before it fails on `HEAD.lock`.
+    for (lock, merge_stays) in [("index.lock", true), ("HEAD.lock", false)] {
+        let w = World::new();
+        unfinished_merge(&w, Some("MERGE_HEAD"));
+        let World { b, b_ctx, .. } = w;
+        let head = b.git().head().unwrap();
+        let marker = b_ctx.paths().merge_marker.clone();
+        drop(b_ctx);
+        let lock = b.repo().join(".git").join(lock);
+        std::fs::write(&lock, "").unwrap();
+
+        let error = b.reopen().unwrap_err();
+        assert!(names_the_lock(&error, "merge --abort", &lock), "{error}");
+        assert!(lock.exists() && marker.exists());
+        assert_eq!(b.repo().join(".git/MERGE_HEAD").exists(), merge_stays);
+
+        std::fs::remove_file(&lock).unwrap();
+        assert_eq!(b.reopen().unwrap().merge_undone(), merge_stays);
+        assert_eq!(b.git().head().unwrap(), head);
+        assert_no_merge(&b);
+        b.assert_clean();
+    }
+}
+
+#[test]
+fn a_sync_goes_ahead_once_the_lock_file_git_left_is_deleted() {
+    for (lock, command) in [
+        ("index.lock", "reset"),
+        ("HEAD.lock", "reset"),
+        ("refs/remotes/origin/main.lock", "fetch"),
+    ] {
+        let w = World::new();
+        if command == "fetch" {
+            w.a.write_home(".zshrc", b"zsh 2\n", 0o600);
+            sync_confirming(&w.a_ctx);
+        }
+        let lock = w.b.repo().join(".git").join(lock);
+        std::fs::write(&lock, "").unwrap();
+        let check = expect_unchanged(&w.b, &w.remote);
+
+        let error = try_sync(&w.b_ctx, []).unwrap_err();
+        if command == "fetch" {
+            // git 2.52 and 2.53 do not name the lock file of a fetch.
+            assert!(error.to_string().starts_with("git fetch failed"), "{error}");
+        } else {
+            assert!(names_the_lock(&error, command, &lock), "{error}");
+        }
+        assert!(lock.exists());
+        check();
+
+        std::fs::remove_file(&lock).unwrap();
+        if command == "fetch" {
+            assert_eq!(sync_confirming(&w.b_ctx).receive, [home_path(".zshrc")]);
+        } else {
+            assert_eq!(try_sync(&w.b_ctx, []).unwrap(), SyncOutcome::UpToDate);
+        }
+    }
 }
 
 #[test]
