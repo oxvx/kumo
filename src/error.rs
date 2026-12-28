@@ -276,6 +276,31 @@ pub enum Error {
 
     #[error("the new {0} cannot be read back")]
     SelfCheckFailed(&'static str),
+
+    #[error("invalid version '{}'", shown(.0))]
+    InvalidVersion(String),
+
+    /// A program an update needs could not be started.
+    #[error("cannot run {program}")]
+    ToolSpawn {
+        program: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// `reason` has already been through `git::parse::sanitize_stderr`.
+    #[error("the download from GitHub failed: {reason}")]
+    DownloadFailed { reason: String },
+
+    #[error("GitHub refuses more requests from this network for now")]
+    RateLimited,
+
+    #[error("GitHub has no release of kumo")]
+    ReleaseNotFound,
+
+    /// The latest release was not installed; the text says what is wrong with it.
+    #[error("the latest release of kumo cannot be installed: {0}")]
+    BadRelease(&'static str),
 }
 
 /// The commit in which a check of the data repository's layout or limits failed.

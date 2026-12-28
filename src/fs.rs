@@ -229,7 +229,7 @@ fn parent(path: &Path) -> &Path {
 }
 
 /// Makes the entries of `dir` durable.
-fn sync_dir(dir: &Path) -> Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
     File::open(dir)
         .and_then(|dir| dir.sync_all())
         .map_err(Error::io("sync", dir))

@@ -3,10 +3,15 @@
 //! Each command runs in its own process group with a watchdog, so that [`Running::stop`], or kumo
 //! exiting for any reason, ends it and every process it started.
 
-use std::io::{self, Read as _};
+use std::io::{self, Read};
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Most bytes of the standard error of a command run within [`Limits`] that are kept.
+const MAX_STDERR_BYTES: u64 = 64 * 1024;
 
 /// The watchdog of a command: the leader of the command's process group. It ignores SIGTERM and
 /// the terminal's stop signals, then writes a line, after which the command may start. Once its
@@ -54,7 +59,35 @@ impl Running {
         Ok((out.status.success() || !self.is_stopped()).then_some(out))
     }
 
-    fn is_stopped(&self) -> bool {
+    /// [`Running::output`] of a command that may take at most `limits`. Past one of them, `cmd` is
+    /// killed and the processes it started get SIGTERM. Only the first [`MAX_STDERR_BYTES`] of its
+    /// standard error are kept.
+    pub(crate) fn output_within(&self, cmd: &mut Command, limits: Limits) -> io::Result<Limited> {
+        let deadline = Instant::now() + limits.time;
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let Some((mut child, watchdog)) = self.start(cmd)? else {
+            return Ok(Limited::Stopped);
+        };
+        let stdout = read_in_background(child.stdout.take(), limits.stdout_bytes);
+        let stderr = read_in_background(child.stderr.take(), MAX_STDERR_BYTES);
+        let result = collect(&mut child, &stdout, &stderr, deadline);
+        if matches!(result, Ok(Limited::Ended(_))) {
+            watchdog.finish();
+        } else {
+            let _ = child.kill();
+            let _ = child.wait();
+            watchdog.end_group();
+        }
+        match result? {
+            Limited::Ended(out) if !out.status.success() && self.is_stopped() => {
+                Ok(Limited::Stopped)
+            }
+            limited => Ok(limited),
+        }
+    }
+
+    /// Whether [`Running::stop`] has been called.
+    pub(crate) fn is_stopped(&self) -> bool {
         self.lock().stopped
     }
 
@@ -128,12 +161,93 @@ impl Watchdog {
         let _ = self.process.wait();
         drop(pipe);
     }
+
+    /// Has the watchdog send SIGTERM to the processes left in its group, then waits for it to end.
+    fn end_group(mut self) {
+        drop(self.running.take_pipe(self.id));
+        let _ = self.process.wait();
+    }
+}
+
+/// What a command may take.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    pub(crate) time: Duration,
+    /// The most bytes it may write to its standard output.
+    pub(crate) stdout_bytes: u64,
+}
+
+/// How a command run within [`Limits`] ended.
+#[derive(Debug)]
+pub(crate) enum Limited {
+    Ended(Output),
+    /// As `None` from [`Running::output`].
+    Stopped,
+    TimedOut,
+    TooMuchOutput,
+}
+
+/// How often to look whether a command that has closed its output has ended.
+const EXIT_POLL: Duration = Duration::from_millis(5);
+
+/// What was read of a stream: its first bytes, and whether there were more.
+type Kept = io::Result<(Vec<u8>, bool)>;
+
+/// Reads `stream` to its end on another thread, which sends the first `limit` bytes and whether
+/// more followed as soon as either is known.
+fn read_in_background(
+    stream: Option<impl Read + Send + 'static>,
+    limit: u64,
+) -> mpsc::Receiver<Kept> {
+    let mut stream = stream.expect("the output is piped");
+    let (kept_tx, kept) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = (&mut stream).take(limit).read_to_end(&mut bytes);
+        let more = read.and_then(|_| stream.read(&mut [0]));
+        let _ = kept_tx.send(more.map(|more| (bytes, more > 0)));
+        let _ = io::copy(&mut stream, &mut io::sink());
+    });
+    kept
+}
+
+/// Waits until `deadline` for the output of `child` and for its end.
+fn collect(
+    child: &mut Child,
+    stdout: &mpsc::Receiver<Kept>,
+    stderr: &mpsc::Receiver<Kept>,
+    deadline: Instant,
+) -> io::Result<Limited> {
+    let wait_for = |kept: &mpsc::Receiver<Kept>| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        kept.recv_timeout(left).ok().transpose()
+    };
+    let Some((stdout, more)) = wait_for(stdout)? else {
+        return Ok(Limited::TimedOut);
+    };
+    if more {
+        return Ok(Limited::TooMuchOutput);
+    }
+    let Some((stderr, _)) = wait_for(stderr)? else {
+        return Ok(Limited::TimedOut);
+    };
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Limited::Ended(Output {
+                status,
+                stdout,
+                stderr,
+            }));
+        }
+        if Instant::now() >= deadline {
+            return Ok(Limited::TimedOut);
+        }
+        thread::sleep(EXIT_POLL);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use super::*;
 
     fn sh(script: &str) -> Command {
@@ -265,5 +379,113 @@ mod tests {
         let left = alive(pid);
         let _ = Command::new("/bin/kill").arg(pid).status();
         assert!(left);
+    }
+
+    const LIMITS: Limits = Limits {
+        time: Duration::from_secs(10),
+        stdout_bytes: 8,
+    };
+
+    #[test]
+    fn a_command_within_its_limits_returns_its_output() {
+        let running = Running::default();
+        let script = "printf 12345678; printf err >&2; exit 3";
+        match running.output_within(&mut sh(script), LIMITS).unwrap() {
+            Limited::Ended(out) => {
+                assert_eq!(out.status.code(), Some(3));
+                assert_eq!(out.stdout, b"12345678");
+                assert_eq!(out.stderr, b"err");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!running.is_active());
+    }
+
+    #[test]
+    fn a_long_error_output_is_read_to_its_end_and_cut() {
+        let script = "head -c 1000000 /dev/zero >&2; printf done";
+        match Running::default()
+            .output_within(&mut sh(script), LIMITS)
+            .unwrap()
+        {
+            Limited::Ended(out) => {
+                assert!(out.status.success());
+                assert_eq!(out.stdout, b"done");
+                assert_eq!(out.stderr.len() as u64, MAX_STDERR_BYTES);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Runs `script`, which writes the id of a process it leaves running to `pid_file`, with at
+    /// most `time`, and checks that the process has ended soon after.
+    fn limited(script: &str, pid_file: &std::path::Path, time: Duration) -> Limited {
+        let _ = std::fs::remove_file(pid_file);
+        let running = Running::default();
+        let limits = Limits { time, ..LIMITS };
+        let started = Instant::now();
+        let limited = running.output_within(&mut sh(script), limits).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert!(!running.is_active());
+        let pid = std::fs::read_to_string(pid_file).unwrap();
+        assert_ne!(pid.trim(), "");
+        wait_for("the process it started to end", || !alive(pid.trim()));
+        limited
+    }
+
+    #[test]
+    fn a_command_past_a_limit_is_killed_with_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("pid");
+        let short = Duration::from_secs(2);
+        let sleeping = format!("sleep 30 & echo $! > '{}'", pid.display());
+
+        assert!(matches!(
+            limited(&format!("{sleeping}; wait"), &pid, short),
+            Limited::TimedOut
+        ));
+        let closes_output = format!("{sleeping}; exec >/dev/null 2>&1; wait");
+        let closes_output = closes_output.replace("sleep 30", "sleep 30 >/dev/null 2>&1");
+        assert!(matches!(
+            limited(&closes_output, &pid, short),
+            Limited::TimedOut
+        ));
+        let endless = format!("{sleeping}; while :; do echo more; done");
+        assert!(matches!(
+            limited(&endless, &pid, Duration::from_secs(10)),
+            Limited::TooMuchOutput
+        ));
+    }
+
+    #[test]
+    fn a_command_that_ignores_sigterm_is_killed_at_the_time_limit() {
+        let script = "trap '' TERM; while :; do :; done";
+        let limits = Limits {
+            time: Duration::from_millis(300),
+            ..LIMITS
+        };
+        let started = Instant::now();
+        let limited = Running::default()
+            .output_within(&mut sh(script), limits)
+            .unwrap();
+        assert!(matches!(limited, Limited::TimedOut), "{limited:?}");
+        assert!(started.elapsed() < Duration::from_secs(8));
+    }
+
+    #[test]
+    fn a_stopped_command_within_limits_is_stopped() {
+        let running = Running::default();
+        let stopping = {
+            let running = running.clone();
+            thread::spawn(move || {
+                wait_for("the command to start", || running.is_active());
+                running.stop();
+            })
+        };
+        let limited = running.output_within(&mut sh("sleep 30"), LIMITS).unwrap();
+        stopping.join().unwrap();
+        assert!(matches!(limited, Limited::Stopped), "{limited:?}");
+        let limited = running.output_within(&mut sh("exit 0"), LIMITS).unwrap();
+        assert!(matches!(limited, Limited::Stopped), "{limited:?}");
     }
 }

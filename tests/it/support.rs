@@ -988,6 +988,7 @@ impl Machine {
             home: home.path().to_path_buf(),
             clock: Clock::Fixed(SystemTime::UNIX_EPOCH + Duration::from_secs(START)),
             git_env: git_env(home.path(), email.map(|email| (name, email))),
+            curl_env: Vec::new(),
             current_exe: None,
         };
         Self {

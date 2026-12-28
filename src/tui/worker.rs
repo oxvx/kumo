@@ -541,6 +541,7 @@ mod tests {
             home: home.to_path_buf(),
             clock: Clock::Fixed(UNIX_EPOCH),
             git_env: isolated.map(|(k, v)| (k.into(), v.into())).to_vec(),
+            curl_env: Vec::new(),
             current_exe: None,
         }
     }

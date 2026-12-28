@@ -16,5 +16,6 @@ pub mod proc;
 pub mod state;
 pub mod sync;
 pub mod tui;
+pub mod update;
 
 pub use error::{Error, Result, Source};

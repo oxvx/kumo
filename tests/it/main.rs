@@ -20,6 +20,7 @@ mod session;
 mod settings;
 mod support;
 mod sync;
+mod update;
 
 /// Tests use scrypt `log_n` values below the production minimum, which needs `insecure-test-kdf`.
 #[test]

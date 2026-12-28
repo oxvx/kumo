@@ -58,6 +58,7 @@ fn env_from(home: Option<OsString>, current_exe: Option<PathBuf>) -> Option<Env>
         home,
         clock: Clock::System,
         git_env: Vec::new(),
+        curl_env: Vec::new(),
         current_exe,
     })
 }

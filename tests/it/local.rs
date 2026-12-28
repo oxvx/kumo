@@ -14,6 +14,7 @@ fn machine_files_round_trip_under_the_lock() {
         home: home.path().to_path_buf(),
         clock: Clock::Fixed(now),
         git_env: Vec::new(),
+        curl_env: Vec::new(),
         current_exe: None,
     };
     let paths = env.paths();
