@@ -5,12 +5,12 @@ mod apply;
 mod backup;
 pub mod commit;
 mod detect;
+mod diff3;
 mod layout;
 mod merge;
 mod run;
 pub mod safety;
 mod status;
-mod three_way;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -18,6 +18,7 @@ use std::path::Path;
 
 use secrecy::ExposeSecret;
 
+pub(crate) use diff3::MAX_COMPARED_BYTES;
 pub(crate) use layout::{
     byte_size, check_encoded, check_entry_count, check_entry_file, check_store_total, read_upstream,
 };
@@ -25,7 +26,6 @@ pub use run::run_sync;
 use safety::SecretWarning;
 pub use status::{RepoStatus, status, tracked_entries};
 pub(crate) use status::{Tracked, TrackedEntry, tracked_at, tracked_entry_at};
-pub(crate) use three_way::MAX_COMPARED_BYTES;
 
 use crate::config::{Config, MachineName};
 use crate::crypto::kdf::KdfParams;

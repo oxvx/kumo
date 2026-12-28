@@ -6,8 +6,8 @@ use crate::data::entry::{Entry, EntryId};
 use crate::git::Git;
 use crate::state::State;
 use crate::sync::detect;
+use crate::sync::diff3;
 use crate::sync::layout::{self, EntryTree};
-use crate::sync::three_way;
 
 use super::{Part, Sides};
 
@@ -39,9 +39,9 @@ pub(super) fn repository(
         return None;
     }
     let (_, base) = decoded(git, keys, &sides.merge_base_tree, id)?;
-    let committed_merged = three_way::merge(&base, committed, at_upstream.content(id))?;
+    let committed_merged = diff3::merge(&base, committed, at_upstream.content(id))?;
     let merged = match local {
-        Some(local) if local != committed => three_way::merge(committed, local, &committed_merged)?,
+        Some(local) if local != committed => diff3::merge(committed, local, &committed_merged)?,
         _ => committed_merged,
     };
     codec::check_encodable(entry, &merged).ok()?;
@@ -77,7 +77,7 @@ pub(super) fn home(
         .filter_map(|tree| decoded(git, keys, tree, id))
         .find(|(base_entry, content)| ContentHash::of(content) == recorded && base_entry == entry)
         .map(|(_, content)| content)?;
-    let merged = three_way::merge(&base, local, theirs)?;
+    let merged = diff3::merge(&base, local, theirs)?;
     if merged != theirs
         && decoded(git, keys, &sides.head_tree, id).is_some_and(|(_, head)| head == merged)
     {
