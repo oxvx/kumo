@@ -292,7 +292,7 @@ fn busy_shows_its_label_and_stopped_shows_its_keys() {
 fn the_banner_is_cut_instead_of_wrapped() {
     let beside = notes::CLOUD_ART[0].chars().count() + 4;
     let mut terminal = inline_terminal(cells(beside + 6), 4);
-    print_notes(&mut terminal, &[Note::Banner], THEME).unwrap();
+    print_notes(&mut terminal, &[Note::Banner], THEME, LIVE_ROWS).unwrap();
     let lines = text(terminal.backend().buffer());
     assert_eq!(lines[2], format!("{}A soft", " ".repeat(beside)));
     assert_eq!(lines[3], format!("{}~/.kum", " ".repeat(beside)));
@@ -301,7 +301,7 @@ fn the_banner_is_cut_instead_of_wrapped() {
 #[test]
 fn the_banner_shows_the_cloud_beside_the_name() {
     let mut terminal = inline_terminal(WIDTH, 4);
-    print_notes(&mut terminal, &[Note::Banner], THEME).unwrap();
+    print_notes(&mut terminal, &[Note::Banner], THEME, LIVE_ROWS).unwrap();
     let buffer = terminal.backend().buffer();
     let lines = text(buffer);
     let text_column = notes::CLOUD_ART[0].chars().count() + 4;
@@ -342,7 +342,7 @@ fn a_diff_note_numbers_and_colors_whole_rows() {
         line(DiffKind::Added, Some(10), &"x".repeat(40)),
         line(DiffKind::Gap, None, ""),
     ]);
-    print_notes(&mut terminal, &[diff], THEME).unwrap();
+    print_notes(&mut terminal, &[diff], THEME, LIVE_ROWS).unwrap();
     let buffer = terminal.backend().buffer();
     let lines = text(buffer);
     assert_eq!(
@@ -425,7 +425,7 @@ fn notes_print_above_the_live_area() {
         Note::Done("Synced.".to_owned()),
         Note::Failed("first\nsecond".to_owned()),
     ];
-    print_notes(&mut terminal, &notes, THEME).unwrap();
+    print_notes(&mut terminal, &notes, THEME, LIVE_ROWS).unwrap();
     let lines = text(terminal.backend().buffer());
     assert_eq!(
         lines[..6],
@@ -455,7 +455,7 @@ fn a_long_note_wraps_instead_of_being_cut() {
         Note::Detail("가나다라마바사아자차".to_owned()),
         Note::Hint("first\nsecond"),
     ];
-    print_notes(&mut terminal, &notes, THEME).unwrap();
+    print_notes(&mut terminal, &notes, THEME, LIVE_ROWS).unwrap();
     let lines = text(terminal.backend().buffer());
     assert_eq!(
         lines[..8],
@@ -510,7 +510,7 @@ fn notes_with_a_mark_hang_four_cells_and_others_two() {
         Note::Warning("aaaa bbbb cccc".to_owned()),
         Note::Hint("aaaa bbbb cccc dddd"),
     ];
-    print_notes(&mut terminal, &notes, THEME).unwrap();
+    print_notes(&mut terminal, &notes, THEME, LIVE_ROWS).unwrap();
     let lines = text(terminal.backend().buffer());
     assert_eq!(
         lines[..8],
@@ -1068,7 +1068,7 @@ fn files_that_cannot_be_marked_are_dimmed_with_why() {
 fn switching_heights_clears_what_was_drawn() {
     let mut terminal = inline_terminal(WIDTH, 20);
     let notes: Vec<Note> = (0..20).map(|n| Note::Info(format!("n{n:02}"))).collect();
-    print_notes(&mut terminal, &notes, THEME).unwrap();
+    print_notes(&mut terminal, &notes, THEME, LIVE_ROWS).unwrap();
     draw_app(&mut terminal, &on_menu(None));
     set_live_rows(&mut terminal, FILES_LIVE_ROWS).unwrap();
     let lines = text(terminal.backend().buffer());
@@ -1083,7 +1083,8 @@ fn switching_heights_clears_what_was_drawn() {
 #[test]
 fn clearing_the_live_rows_keeps_the_notes_and_leaves_the_cursor_on_the_top_row() {
     let mut terminal = inline_terminal(WIDTH, 6);
-    print_notes(&mut terminal, &[Note::Info("n0".to_owned())], THEME).unwrap();
+    let note = Note::Info("n0".to_owned());
+    print_notes(&mut terminal, &[note], THEME, LIVE_ROWS).unwrap();
     draw_app(&mut terminal, &on_menu(None));
     clear_live_rows(&mut terminal).unwrap();
     let lines = text(terminal.backend().buffer());
@@ -1201,7 +1202,7 @@ fn the_question_before_changing_the_encryption_fits_the_live_area() {
 fn a_taller_live_area_scrolls_the_notes_up_and_a_shorter_one_keeps_its_top() {
     let mut terminal = inline_terminal(WIDTH, 20);
     let notes: Vec<Note> = (0..20).map(|n| Note::Info(format!("n{n:02}"))).collect();
-    print_notes(&mut terminal, &notes, THEME).unwrap();
+    print_notes(&mut terminal, &notes, THEME, LIVE_ROWS).unwrap();
     assert_eq!(terminal.get_frame().area().y, 20);
 
     set_live_rows(&mut terminal, FILES_LIVE_ROWS).unwrap();
@@ -1221,10 +1222,37 @@ fn a_taller_live_area_scrolls_the_notes_up_and_a_shorter_one_keeps_its_top() {
 
     set_live_rows(&mut terminal, LIVE_ROWS).unwrap();
     assert_eq!(terminal.get_frame().area().y, 10);
-    print_notes(&mut terminal, &[Note::Info("n20".to_owned())], THEME).unwrap();
+    let note = Note::Info("n20".to_owned());
+    print_notes(&mut terminal, &[note], THEME, LIVE_ROWS).unwrap();
     let lines = text(terminal.backend().buffer());
     assert_eq!(lines[9..11], ["  n19", "  n20"]);
     assert_eq!(terminal.get_frame().area().y, 11);
+}
+
+#[test]
+fn printing_no_notes_leaves_the_live_area() {
+    let mut terminal = inline_terminal(WIDTH, 2);
+    draw_app(&mut terminal, &on_menu(None));
+    let before = terminal.backend().buffer().clone();
+    print_notes(&mut terminal, &[], THEME, LIVE_ROWS).unwrap();
+    assert_eq!(terminal.backend().buffer(), &before);
+}
+
+#[test]
+fn more_notes_than_rows_scroll_off_in_order() {
+    let mut terminal = inline_terminal(WIDTH, 2);
+    draw_app(&mut terminal, &on_menu(None));
+    let names: Vec<String> = (0..30).map(|n| format!("  n{n:02}")).collect();
+    let notes: Vec<Note> = names
+        .iter()
+        .map(|n| Note::Info(n[2..].to_owned()))
+        .collect();
+    print_notes(&mut terminal, &notes, THEME, LIVE_ROWS).unwrap();
+    assert_eq!(terminal.get_frame().area().y, 2);
+    let mut lines = text(terminal.backend().scrollback());
+    lines.extend(text(terminal.backend().buffer()));
+    assert_eq!(lines[..30], names);
+    assert!(lines[30..].iter().all(String::is_empty), "{lines:#?}");
 }
 
 /// An app on the theme picker of the first run, its cursor on the default theme.
@@ -1325,7 +1353,8 @@ fn the_theme_picker_keeps_the_pointer_and_labels_on_a_narrow_terminal() {
 #[test]
 fn a_warning_is_marked_in_the_warning_color() {
     let mut terminal = inline_terminal(WIDTH, 2);
-    print_notes(&mut terminal, &[Note::Warning("careful".to_owned())], THEME).unwrap();
+    let note = Note::Warning("careful".to_owned());
+    print_notes(&mut terminal, &[note], THEME, LIVE_ROWS).unwrap();
     let buffer = terminal.backend().buffer();
     let lines = text(buffer);
     assert_eq!(lines[0], "  ! careful");

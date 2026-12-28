@@ -108,7 +108,10 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> 
             view::set_live_rows(&mut terminal, wanted)?;
             rows = wanted;
         }
-        view::print_notes(&mut terminal, &app.take_notes(), theme)?;
+        // Without a cell to print in, the notes wait until the terminal is resized.
+        if terminal.size()?.area() > 0 {
+            view::print_notes(&mut terminal, &app.take_notes(), theme, rows)?;
+        }
         match effect.take() {
             Some(Effect::Run(job)) => worker.send(job),
             Some(Effect::Answer(answer)) => worker.answer(answer),

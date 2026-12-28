@@ -2,16 +2,18 @@
 
 use ratatui::Terminal;
 use ratatui::backend::Backend;
-use ratatui::style::Style;
+use ratatui::buffer::{Buffer, Cell};
+use ratatui::layout::{Position, Rect, Size};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
 use crate::tui::app::{DiffKind, DiffLine, Note, VERSION};
 use crate::tui::theme::Theme;
-use crate::tui::view::{FIELD_SEPARATOR, fit, symbol_cells, text_cells};
-
-/// Rows printed with one [`Terminal::insert_before`].
-const ROWS_AT_ONCE: usize = 1_000;
+use crate::tui::view::{
+    FIELD_SEPARATOR, cells, clear_from, clear_live_rows, fit, start_live_rows, symbol_cells,
+    text_cells,
+};
 
 /// A cloud with two eyes, rows of equal width. `█` is a cell filled with the cloud style.
 pub(super) const CLOUD_ART: [&str; 3] = [
@@ -133,15 +135,18 @@ pub(super) fn lines(note: &Note, theme: &Theme) -> Vec<Line<'static>> {
     }
 }
 
-/// Prints `notes` in `theme` above the live area of an inline `terminal`. Lines wider than the
-/// terminal are wrapped, except the banner's, which are cut at the right edge, and a diff's, which
-/// are cut with `…` and fill the row.
-pub(crate) fn print_notes<B: Backend>(
+/// Prints `notes` in `theme` above the live area of an inline `terminal`, and starts a blank live
+/// area `live_rows` high below them; without notes, does nothing. Lines wider than the terminal are
+/// wrapped, except the banner's, which are cut at the right edge, and a diff's, which are cut with
+/// `…` and fill the row.
+pub(crate) fn print_notes<B: Backend + Clone>(
     terminal: &mut Terminal<B>,
     notes: &[Note],
     theme: &Theme,
+    live_rows: u16,
 ) -> Result<(), B::Error> {
-    let width = usize::from(terminal.size()?.width.max(1));
+    let size = terminal.size()?;
+    let width = usize::from(size.width.max(1));
     let rows: Vec<Line<'static>> = notes
         .iter()
         .flat_map(|note| match note {
@@ -156,13 +161,48 @@ pub(crate) fn print_notes<B: Backend>(
                 .collect(),
         })
         .collect();
-    for chunk in rows.chunks(ROWS_AT_ONCE) {
-        let height = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
-        terminal.insert_before(height, |buffer| {
-            Paragraph::new(chunk.to_vec()).render(buffer.area, buffer);
-        })?;
+    if rows.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    clear_live_rows(terminal)?;
+    let top = terminal.get_frame().area().y;
+    let below = write_rows(terminal.backend_mut(), rows, top, size)?;
+    // Already blank, but the end-to-end tests take the row last cleared from as the top of the live
+    // area.
+    clear_from(terminal, Position::new(0, below))?;
+    start_live_rows(terminal, live_rows)
+}
+
+/// Writes `rows` on a screen of `size` from its row `y` down, scrolling it at its last row, and
+/// returns the row below them. The cursor must be on row `y` and the screen blank from there down.
+/// Terminals wrap written spaces as they wrap text, so the cells after the last visible one of a
+/// row are not written.
+fn write_rows<B: Backend>(
+    backend: &mut B,
+    rows: Vec<Line<'static>>,
+    mut y: u16,
+    size: Size,
+) -> Result<u16, B::Error> {
+    let area = Rect::new(0, 0, size.width, 1);
+    let blank = Buffer::empty(area);
+    for row in rows {
+        let mut buffer = Buffer::empty(area);
+        Paragraph::new(row).render(area, &mut buffer);
+        let end = visible_end(&buffer);
+        let written = blank.diff_iter(&buffer).filter(|&(x, ..)| x < end);
+        backend.draw(written.map(|(x, _, cell)| (x, y, cell)))?;
+        backend.append_lines(1)?;
+        y = (y + 1).min(size.height.saturating_sub(1));
+    }
+    Ok(y)
+}
+
+/// The column after the last visible cell of the one-row `buffer`: one with a symbol other than a
+/// space, or with a background.
+fn visible_end(buffer: &Buffer) -> u16 {
+    let visible = |cell: &Cell| cell.symbol() != " " || cell.bg != Color::Reset;
+    let last = buffer.content.iter().rposition(visible);
+    cells(last.map_or(0, |x| x + 1))
 }
 
 /// `line` split into rows of at most `width` cells, except a row of one grapheme wider than that,
@@ -279,6 +319,7 @@ impl Rows {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
+    use ratatui::backend::CrosstermBackend;
 
     use super::*;
     use crate::tui::theme;
@@ -320,6 +361,42 @@ mod tests {
             diff_text(),
         )
             .prop_map(|(kind, number, text)| DiffLine { kind, number, text })
+    }
+
+    /// The characters `note` writes on a terminal 12 columns wide, a line for each row. Cells the
+    /// cursor only moves over, such as the indent of an unstyled note, are not in it.
+    fn written(note: &Note) -> Vec<String> {
+        let mut out = Vec::new();
+        let size = Size::new(12, 9);
+        let rows = lines(note, &theme::DARK)
+            .into_iter()
+            .map(|line| fit(line, 12))
+            .collect();
+        write_rows(&mut CrosstermBackend::new(&mut out), rows, 0, size).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        // Each piece starts with the rest of a sequence, which ends with a letter.
+        let pieces = out.split("\x1b[").skip(1);
+        let text: String = pieces
+            .map(|piece| piece.trim_start_matches(|c: char| !c.is_ascii_alphabetic()))
+            .map(|piece| &piece[1..])
+            .collect();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn rows_are_written_up_to_their_last_visible_cell() {
+        assert_eq!(written(&Note::Info("가나".to_owned())), ["가나"]);
+        let line = |kind| DiffLine {
+            kind,
+            number: None,
+            text: "가나".to_owned(),
+        };
+        let diff = [DiffKind::Gap, DiffKind::Remark, DiffKind::Removed].map(line);
+        // The background of a removed line fills its row: 6 columns before the text, 4 of text.
+        assert_eq!(
+            written(&Note::Diff(diff.to_vec())),
+            ["  ⋮", "  가나", "    - 가나  "]
+        );
     }
 
     proptest! {

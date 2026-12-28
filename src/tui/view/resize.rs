@@ -248,7 +248,7 @@ mod tests {
         let backend = HeldSize::new(TestBackend::new(80, 20)).unwrap();
         let mut terminal = Terminal::with_options(backend, options).unwrap();
         let note = Note::Info("n0".to_owned());
-        print_notes(&mut terminal, &[note], &theme::DARK).unwrap();
+        print_notes(&mut terminal, &[note], &theme::DARK, LIVE_ROWS).unwrap();
         terminal
     }
 
