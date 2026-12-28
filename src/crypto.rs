@@ -273,6 +273,8 @@ mod tests {
         assert_eq!(b64_decode("AA"), None, "missing padding");
         assert_eq!(b64_decode("AB=="), None, "non-zero trailing bits");
         assert_eq!(b64_decode("AA ="), None, "whitespace");
+        assert_eq!(b64_decode("AAEC\n"), None, "trailing line break");
+        assert_eq!(b64_decode("AAEC\nAAEC"), None, "wrapped lines");
         assert_eq!(b64_decode("-_8="), None, "URL alphabet");
     }
 
