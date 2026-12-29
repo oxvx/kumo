@@ -276,6 +276,74 @@ fn this_mac_s_side_of_a_repository_conflict_is_exposed_against_head() {
     );
 }
 
+/// A [`World`] where `~/.env` without encryption is synced, then B committed an edit of it without
+/// pushing, and A changed it to file encryption and synced: a repository conflict on `~/.env`.
+fn an_edit_on_b_against_file_encryption_on_a() -> World {
+    let (w, id) = env_on_both(Encryption::None);
+    w.commit_unpushed_on_b(".env", b"API_TOKEN=s3cr3t\nAPI_KEY=k3y\n", 0o600);
+    convert_to(&w.a_ctx, id, &Encryption::File);
+    sync_confirming(&w.a_ctx);
+    w
+}
+
+#[test]
+fn this_mac_s_side_of_a_repository_conflict_is_weakened_against_the_remote() {
+    let w = an_edit_on_b_against_file_encryption_on_a();
+    let plan = sync_plan(&w.b_ctx, resolving(".env", Choice::Mine));
+    assert_eq!(
+        plan.weakened,
+        [weakened(".env", Encryption::File, Encryption::None)]
+    );
+    assert!(plan.exposed.is_empty(), "committed at HEAD: {plan:?}");
+}
+
+#[test]
+fn the_remote_s_stronger_side_of_a_repository_conflict_is_not_weakened() {
+    let w = an_edit_on_b_against_file_encryption_on_a();
+    let plan = sync_plan(&w.b_ctx, resolving(".env", Choice::Theirs));
+    assert!(plan.weakened.is_empty(), "{plan:?}");
+}
+
+#[test]
+fn each_side_of_a_repository_conflict_is_weakened_by_the_values_only_the_other_encrypts() {
+    let on_b = dotenv_values(&["API_TOKEN"]);
+    let on_a = dotenv_values(&["DB_PASSWORD"]);
+    for (choice, before, after) in [(Choice::Mine, &on_a, &on_b), (Choice::Theirs, &on_b, &on_a)] {
+        let (w, id) = env_on_both(Encryption::None);
+        convert_to(&w.b_ctx, id, &on_b);
+        convert_to(&w.a_ctx, id, &on_a);
+        sync_confirming(&w.a_ctx);
+        let plan = sync_plan(&w.b_ctx, resolving(".env", choice));
+        assert_eq!(
+            plan.weakened,
+            [weakened(".env", before.clone(), after.clone())],
+            "{choice:?}"
+        );
+    }
+}
+
+#[test]
+fn an_entry_tracked_again_is_weakened_against_the_remote_s_version_it_replaces() {
+    let (w, id) = env_on_both(Encryption::None);
+    untrack(&w.b_ctx, id);
+    track(&w.b, &w.b_ctx, &[(".env", ENV, Encryption::None)], pass());
+    convert_to(&w.a_ctx, id, &Encryption::File);
+    sync_confirming(&w.a_ctx);
+    let plan = sync_plan(&w.b_ctx, resolving(".env", Choice::Mine));
+    assert_eq!(
+        plan.weakened,
+        [weakened(".env", Encryption::File, Encryption::None)]
+    );
+}
+
+#[test]
+fn encryption_this_mac_weakened_itself_is_not_weakened_without_a_conflict() {
+    let (w, id) = env_on_both(Encryption::File);
+    convert_to(&w.b_ctx, id, &Encryption::None);
+    let plan = sync_confirming(&w.b_ctx);
+    assert!(plan.weakened.is_empty(), "{plan:?}");
+}
+
 #[test]
 fn a_file_new_to_head_is_exposed_against_the_remote_s_version() {
     let w = World::new();

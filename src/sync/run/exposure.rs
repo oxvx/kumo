@@ -1,8 +1,10 @@
-//! What a sync leaves readable on the remote that this machine's `HEAD` did not: entries whose
-//! encryption the merge weakens, and home files to send that leave secrets readable.
+//! What a sync newly leaves readable on the remote: entries whose encryption the merge weakens, and
+//! home files to send that leave secrets readable.
 //!
 //! The baselines of an entry are the entry with its id at `HEAD`, else every entry at `HEAD` with
 //! its path ignoring ASCII case; without either, the version the merge takes from the upstream.
+//! Weakening is also judged against the upstream's versions of the repository conflicts, matched in
+//! the same way.
 
 use std::collections::BTreeMap;
 
@@ -17,9 +19,11 @@ use crate::sync::safety::{self, SecretWarning};
 use crate::sync::{Exposed, Weakened};
 
 /// The entries of `kept` whose encryption is weaker than one of their baselines among
-/// `head_entries`, the entries at `HEAD`, in the order of their paths.
+/// `head_entries`, the entries at `HEAD`, or among `conflicting_entries`, the upstream's versions of
+/// the repository conflicts, in the order of their paths.
 pub(super) fn weakened(
     head_entries: &BTreeMap<EntryId, Entry>,
+    conflicting_entries: &BTreeMap<EntryId, Entry>,
     kept: &BTreeMap<EntryId, &Part>,
 ) -> Vec<Weakened> {
     let mut weakened: Vec<Weakened> = kept
@@ -28,6 +32,7 @@ pub(super) fn weakened(
             let entry = &part.entries[id];
             let (_, baseline) = baselines(head_entries, *id, entry)
                 .into_iter()
+                .chain(baselines(conflicting_entries, *id, entry))
                 .find(|(_, baseline)| baseline.encryption.encrypts_beyond(&entry.encryption))?;
             Some(Weakened {
                 path: entry.path.clone(),
@@ -91,18 +96,18 @@ pub(super) fn exposed(
     Ok(exposed)
 }
 
-/// The baselines among `head_entries` of the entry `id`: the entry with that id, else the entries
-/// with its path ignoring ASCII case.
-fn baselines<'h>(
-    head_entries: &'h BTreeMap<EntryId, Entry>,
+/// The baselines among `entries` of the entry `id`: the entry with that id, else the entries with
+/// its path ignoring ASCII case.
+fn baselines<'e>(
+    entries: &'e BTreeMap<EntryId, Entry>,
     id: EntryId,
     entry: &Entry,
-) -> Vec<(EntryId, &'h Entry)> {
-    if let Some(baseline) = head_entries.get(&id) {
+) -> Vec<(EntryId, &'e Entry)> {
+    if let Some(baseline) = entries.get(&id) {
         return vec![(id, baseline)];
     }
     let path = entry.path.folded();
-    head_entries
+    entries
         .iter()
         .filter(|(_, baseline)| baseline.path.folded() == path)
         .map(|(id, baseline)| (*id, baseline))

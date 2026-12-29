@@ -166,8 +166,9 @@ pub struct Merged {
     pub kind: ConflictKind,
 }
 
-/// An entry the merge leaves with weaker encryption than this machine's `HEAD` had: `before`
-/// encrypts content that `after` does not.
+/// An entry the merge leaves with weaker encryption than this machine's `HEAD` had or, for a
+/// repository conflict, than the upstream's version has: `before` encrypts content that `after`
+/// does not.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Weakened {
     pub path: HomePath,
@@ -222,8 +223,7 @@ pub struct SyncPlan {
     /// files and the merge commit, and the commits it takes from the remote branch (`behind`).
     /// `None` when the remote branch has no commits.
     pub divergence: Option<Divergence>,
-    /// The entries of the merge whose encryption is weaker than at this machine's `HEAD`, in the
-    /// order of their paths.
+    /// The entries of the merge whose encryption it weakens, in the order of their paths.
     pub weakened: Vec<Weakened>,
     /// The home files to send that leave readable on the remote a secret one of their baselines
     /// did not, in the order of their paths.

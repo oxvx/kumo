@@ -114,7 +114,7 @@ pub fn run_sync(
         actions.plan.divergence = Some(planned_divergence(git.divergence(upstream)?, sends));
     }
     let head_entries = detect::read_entries(git, &sides.head_tree)?;
-    actions.plan.weakened = exposure::weakened(&head_entries, &kept);
+    actions.plan.weakened = exposure::weakened(&head_entries, &parts.at_upstream.entries, &kept);
     actions.plan.exposed = match keys {
         Some(keys) => exposure::exposed(
             git,
