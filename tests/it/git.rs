@@ -498,7 +498,7 @@ fn restore_to_head_works_before_the_first_commit() {
     a.write("store/junk", b"x");
     git.stage(&["kumo.toml"]).unwrap();
 
-    git.restore_to_head(&KUMO_PATHS, &[]).unwrap();
+    git.restore_to_head(&KUMO_PATHS).unwrap();
     a.assert_clean();
     assert!(!a.repo().join("kumo.toml").exists());
     assert!(!a.repo().join("store").exists());
@@ -521,18 +521,16 @@ fn restore_to_head_restores_kumo_paths_and_unstages_the_rest() {
     std::os::unix::fs::symlink("/nonexistent", a.repo().join("entries/b.toml")).unwrap();
     a.write("entries/new.toml", b"new\n");
     a.write("store/junk", b"x");
-    a.write(".kumo-0123456789abcdef.tmp", b"x");
     a.write("README", b"mine\n");
     git.stage(&["README", "entries/new.toml"]).unwrap();
 
-    git.restore_to_head(&KUMO_PATHS, &[":(glob).kumo-*.tmp"])
-        .unwrap();
+    git.restore_to_head(&KUMO_PATHS).unwrap();
     assert_eq!(read(&a, "kumo.toml"), b"1\n");
     assert_eq!(read(&a, "entries/a.toml"), b"a\n");
     let b = a.repo().join("entries/b.toml");
     assert!(std::fs::symlink_metadata(&b).unwrap().is_file());
     assert_eq!(read(&a, "entries/b.toml"), b"b\n");
-    for gone in ["entries/new.toml", "store", ".kumo-0123456789abcdef.tmp"] {
+    for gone in ["entries/new.toml", "store"] {
         assert!(!a.repo().join(gone).exists(), "{gone}");
     }
     assert_eq!(read(&a, "README"), b"mine\n");
@@ -546,7 +544,7 @@ fn restore_to_head_with_no_paths_deletes_nothing() {
     let git = a.clone_remote(&remote);
     a.write("untracked", b"x");
     git.stage(&["untracked"]).unwrap();
-    git.restore_to_head(&[], &[]).unwrap();
+    git.restore_to_head(&[]).unwrap();
     assert_eq!(read(&a, "untracked"), b"x");
     assert_eq!(a.status(), ["?? untracked"]);
 }

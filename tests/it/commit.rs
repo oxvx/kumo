@@ -81,7 +81,6 @@ fn an_empty_commit_is_an_error_and_saves_no_state() {
 fn begin_clears_what_a_killed_run_left() {
     let (_remote, a, ctx) = started();
     a.write("store/junk", b"x");
-    a.write(".kumo-0123456789abcdef.tmp", b"x");
     a.write("kumo.toml", b"format = 1\n# changed\n");
     drop(begin(&ctx).unwrap());
     a.assert_clean();

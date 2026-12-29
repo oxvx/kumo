@@ -1,16 +1,23 @@
 //! Atomic file replacement.
+//!
+//! The new file is written in a folder for temporary files, `tmp`, and renamed into place. Only
+//! when the file to replace is on another disk is it written next to that file instead. `tmp` is
+//! created with mode 0700 when only that last directory is missing, and must not be a symlink.
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::fs::{Permissions, create_private_dir, create_private_dir_all, parent, sync_dir};
+use crate::fs::{
+    Permissions, create_private_dir, create_private_dir_all, create_private_dir_no_follow, parent,
+    sync_dir,
+};
 use crate::{Error, Result};
 
 /// Temporary files are named `<TEMP_PREFIX><16 hex><TEMP_SUFFIX>`.
-pub(crate) const TEMP_PREFIX: &str = ".kumo-";
-pub(crate) const TEMP_SUFFIX: &str = ".tmp";
+pub(super) const TEMP_PREFIX: &str = ".kumo-";
+pub(super) const TEMP_SUFFIX: &str = ".tmp";
 
 /// Most symlinks followed from `path` before giving up.
 const MAX_SYMLINK_HOPS: usize = 32;
@@ -22,21 +29,20 @@ const MAX_SYMLINK_HOPS: usize = 32;
 /// links are kept. Missing directories above that file are created with mode 0700. The new file is
 /// a new inode, so hard links to the old file keep the old bytes. When syncing the directory fails
 /// after the replacement, the error is returned but the new bytes are already in place.
-pub fn write(path: &Path, bytes: &[u8], permissions: Permissions) -> Result<()> {
+pub fn write(path: &Path, bytes: &[u8], permissions: Permissions, tmp: &Path) -> Result<()> {
     let target = resolve_target(path)?;
-    let dir = parent(&target);
-    create_private_dir_all(dir)?;
-    TempFile::create(dir)?.write_and_replace(bytes, permissions, &target)
+    create_private_dir_all(parent(&target))?;
+    replace(&target, bytes, permissions, tmp)
 }
 
 /// [`write()`] with mode 0600, following symlinks, except that a missing directory above `path` is
 /// an [`Error::Io`] instead of being created.
-pub fn write_private_following_links(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_private_following_links(path: &Path, bytes: &[u8], tmp: &Path) -> Result<()> {
     let dir = parent(path);
     if !dir.is_dir() {
         return Err(Error::io("find directory", dir)(ErrorKind::NotFound.into()));
     }
-    write(path, bytes, Permissions::PRIVATE)
+    write(path, bytes, Permissions::PRIVATE, tmp)
 }
 
 /// Replaces the file at `path` with `bytes` and mode 0600 without following symlinks.
@@ -44,7 +50,7 @@ pub fn write_private_following_links(path: &Path, bytes: &[u8]) -> Result<()> {
 /// A symlink at `path` is itself replaced, and the directory above `path` must be a real
 /// directory. When that directory is missing it is created with mode 0700, but its own parent must
 /// exist.
-pub fn write_private_replacing_links(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_private_replacing_links(path: &Path, bytes: &[u8], tmp: &Path) -> Result<()> {
     let dir = parent(path);
     match std::fs::symlink_metadata(dir) {
         Ok(metadata) if metadata.is_dir() => {}
@@ -56,7 +62,37 @@ pub fn write_private_replacing_links(path: &Path, bytes: &[u8]) -> Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => create_private_dir(dir)?,
         Err(e) => return Err(Error::io("inspect", dir)(e)),
     }
-    TempFile::create(dir)?.write_and_replace(bytes, Permissions::PRIVATE, path)
+    replace(path, bytes, Permissions::PRIVATE, tmp)
+}
+
+/// Replaces whatever is at `target`, whose directory must exist.
+fn replace(target: &Path, bytes: &[u8], permissions: Permissions, tmp: &Path) -> Result<()> {
+    replace_with(target, bytes, permissions, tmp, |from, to| {
+        std::fs::rename(from, to)
+    })
+}
+
+/// [`replace`] with `rename` as the function that renames.
+fn replace_with(
+    target: &Path,
+    bytes: &[u8],
+    permissions: Permissions,
+    tmp: &Path,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    create_private_dir_no_follow(tmp)?;
+    let dir = parent(target);
+    let mut new = TempFile::create(tmp)?;
+    new.write(bytes, permissions)?;
+    let mut renamed = rename(&new.path, target);
+    if matches!(&renamed, Err(e) if e.kind() == ErrorKind::CrossesDevices) {
+        new = TempFile::create(dir)?;
+        new.write(bytes, permissions)?;
+        renamed = rename(&new.path, target);
+    }
+    renamed.map_err(Error::io("replace", target))?;
+    new.replaced = true;
+    sync_dir(dir)
 }
 
 /// Follows symlinks from `path` to the file to write. The result may not exist yet.
@@ -107,25 +143,15 @@ impl TempFile {
         })
     }
 
-    /// Writes `bytes`, sets the final mode and renames the file to `target`.
-    fn write_and_replace(
-        mut self,
-        bytes: &[u8],
-        permissions: Permissions,
-        target: &Path,
-    ) -> Result<()> {
+    /// Writes `bytes`, sets the final mode and makes both durable.
+    fn write(&mut self, bytes: &[u8], permissions: Permissions) -> Result<()> {
         self.file
             .write_all(bytes)
             .map_err(Error::io("write", &self.path))?;
         self.file
             .set_permissions(permissions.to_std())
             .map_err(Error::io("set permissions on", &self.path))?;
-        self.file
-            .sync_all()
-            .map_err(Error::io("sync", &self.path))?;
-        std::fs::rename(&self.path, target).map_err(Error::io("replace", target))?;
-        self.replaced = true;
-        sync_dir(parent(target))
+        self.file.sync_all().map_err(Error::io("sync", &self.path))
     }
 }
 
@@ -157,6 +183,26 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink()
+    }
+
+    /// `write` with an empty folder of temporary files, which must be empty again afterwards.
+    fn with_tmp(write: impl Fn(&Path) -> Result<()>) -> Result<()> {
+        let tmp = tempfile::tempdir().unwrap();
+        let result = write(tmp.path());
+        assert_eq!(names(tmp.path()), Vec::<String>::new());
+        result
+    }
+
+    fn write(path: &Path, bytes: &[u8], permissions: Permissions) -> Result<()> {
+        with_tmp(|tmp| super::write(path, bytes, permissions, tmp))
+    }
+
+    fn write_private_following_links(path: &Path, bytes: &[u8]) -> Result<()> {
+        with_tmp(|tmp| super::write_private_following_links(path, bytes, tmp))
+    }
+
+    fn write_private_replacing_links(path: &Path, bytes: &[u8]) -> Result<()> {
+        with_tmp(|tmp| super::write_private_replacing_links(path, bytes, tmp))
     }
 
     #[test]
@@ -206,15 +252,86 @@ mod tests {
         let busy = dir.path().join("busy");
         std::fs::create_dir(&busy).unwrap();
         std::fs::write(busy.join("inside"), b"").unwrap();
-        let temp = TempFile::create(dir.path()).unwrap();
         assert!(matches!(
-            temp.write_and_replace(b"x", perms(0o600), &busy),
+            with_tmp(|tmp| replace(&busy, b"x", perms(0o600), tmp)),
             Err(Error::Io {
                 action: "replace",
                 ..
             })
         ));
         assert_eq!(names(dir.path()), ["busy"]);
+    }
+
+    /// A rename between two folders fails as it does between two disks.
+    fn rename_on_one_disk(from: &Path, to: &Path) -> std::io::Result<()> {
+        if from.parent() == to.parent() {
+            std::fs::rename(from, to)
+        } else {
+            Err(ErrorKind::CrossesDevices.into())
+        }
+    }
+
+    #[test]
+    fn a_target_on_another_disk_is_replaced_from_next_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"old").unwrap();
+        with_tmp(|tmp| replace_with(&file, b"new", perms(0o640), tmp, rename_on_one_disk)).unwrap();
+        assert_eq!(read(&file), b"new");
+        assert_eq!(file_mode(&file), 0o640);
+        assert_eq!(names(dir.path()), ["file"]);
+    }
+
+    #[test]
+    fn only_another_disk_makes_a_temp_file_next_to_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"old").unwrap();
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::CrossesDevices] {
+            let renames = std::cell::Cell::new(0);
+            let fail = |_: &Path, _: &Path| {
+                renames.set(renames.get() + 1);
+                Err(kind.into())
+            };
+            let result = with_tmp(|tmp| replace_with(&file, b"new", perms(0o600), tmp, fail));
+            assert!(
+                matches!(result, Err(Error::Io { action: "replace", ref source, .. })
+                    if source.kind() == kind)
+            );
+            let expected = if kind == ErrorKind::CrossesDevices {
+                2
+            } else {
+                1
+            };
+            assert_eq!(renames.get(), expected, "{kind:?}");
+            assert_eq!(read(&file), b"old");
+            assert_eq!(names(dir.path()), ["file"]);
+        }
+    }
+
+    #[test]
+    fn the_folder_of_temp_files_is_created_private_and_is_never_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        super::write(&root.join("file"), b"x", perms(0o600), &root.join("tmp")).unwrap();
+        assert_eq!(file_mode(&root.join("tmp")), 0o700);
+
+        symlink("tmp", root.join("link")).unwrap();
+        for tmp in ["link", "missing/tmp"] {
+            let result = super::write(&root.join("file"), b"y", perms(0o600), &root.join(tmp));
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::Io {
+                        action: "create directory",
+                        ..
+                    })
+                ),
+                "{tmp}"
+            );
+        }
+        assert_eq!(read(&root.join("file")), b"x");
+        assert_eq!(names(&root.join("tmp")), Vec::<String>::new());
     }
 
     #[test]

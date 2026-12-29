@@ -74,7 +74,9 @@ fn change(env: &Env, change: impl FnOnce(&mut Record)) -> Result<()> {
     change(&mut record);
     let mut text = serde_json::to_string_pretty(&record).expect("integers and strings serialize");
     text.push('\n');
-    atomic::write(&env.update_record(), text.as_bytes(), Permissions::PRIVATE)
+    let file = env.update_record();
+    let dir = file.parent().unwrap_or(&file);
+    atomic::write(&file, text.as_bytes(), Permissions::PRIVATE, dir)
 }
 
 fn seconds(time: SystemTime) -> u64 {

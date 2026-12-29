@@ -123,16 +123,25 @@ pub(crate) fn create_private_dirs_no_follow(root: &Path, below: &Path) -> Result
             ));
         };
         dir.push(name);
-        if !create_new_private_dir(&dir)? {
-            let meta = std::fs::symlink_metadata(&dir).map_err(Error::io("inspect", &dir))?;
-            if !meta.is_dir() {
-                return Err(Error::io("create directory", &dir)(
-                    ErrorKind::NotADirectory.into(),
-                ));
-            }
-        }
+        create_private_dir_no_follow(&dir)?;
     }
     Ok(dir)
+}
+
+/// Creates the single directory `dir` with mode 0700. One already there must be a directory and
+/// not a symlink.
+fn create_private_dir_no_follow(dir: &Path) -> Result<()> {
+    if create_new_private_dir(dir)? {
+        return Ok(());
+    }
+    let meta = std::fs::symlink_metadata(dir).map_err(Error::io("inspect", dir))?;
+    if meta.is_dir() {
+        Ok(())
+    } else {
+        Err(Error::io("create directory", dir)(
+            ErrorKind::NotADirectory.into(),
+        ))
+    }
 }
 
 /// Creates the file `path` with `bytes` and mode 0600. Nothing may be at `path`, and no component

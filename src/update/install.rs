@@ -63,7 +63,8 @@ pub fn install_latest(env: &Env, running: &Running) -> Result<Updated> {
     std::fs::write(&archive, bytes).map_err(Error::io("write", &archive))?;
     let new = pending.path().join(PROGRAM);
     let bytes = unpack(&archive, running)?;
-    atomic::write(&new, &bytes, Permissions::new(0o755)?)?;
+    let mode = Permissions::new(0o755)?;
+    atomic::write(&new, &bytes, mode, pending.path())?;
     check_version(&new, release.version, running)?;
     if running.is_stopped() {
         return Err(Error::Quitting);

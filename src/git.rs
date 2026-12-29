@@ -380,14 +380,12 @@ impl Git {
     }
 
     /// Unstages everything and makes `paths` match `HEAD`. Untracked and ignored files under
-    /// `paths` and the pathspecs `extra_clean` are deleted; the rest of the work tree is left as it
-    /// is.
-    pub fn restore_to_head(&self, paths: &[&str], extra_clean: &[&str]) -> Result<()> {
+    /// `paths` are deleted; the rest of the work tree is left as it is.
+    pub fn restore_to_head(&self, paths: &[&str]) -> Result<()> {
         self.run("reset", &["reset", "-q"])?;
-        if !(paths.is_empty() && extra_clean.is_empty()) {
+        if !paths.is_empty() {
             let mut clean = vec!["clean", "-f", "-f", "-d", "-x", "-q", "--"];
             clean.extend_from_slice(paths);
-            clean.extend_from_slice(extra_clean);
             self.run("clean", &clean)?;
         }
         let mut tracked = Vec::new();

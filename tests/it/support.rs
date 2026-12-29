@@ -1109,6 +1109,11 @@ impl Machine {
             .count()
     }
 
+    /// The names in the folder of temporary files, sorted; empty when there is no such folder.
+    pub fn tmp_names(&self) -> Vec<String> {
+        names_in(&self.env.paths().tmp)
+    }
+
     /// [`Ctx::open`] on this machine, waiting for the lock as [`retry_locked`] does.
     pub fn reopen(&self) -> kumo::Result<Ctx> {
         retry_locked(|| Ctx::open(&self.env, test_kdf(), &Running::default()))

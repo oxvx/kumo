@@ -62,7 +62,8 @@ impl Config {
 
     /// Writes [`Paths::config`] with mode 0600. Its directory must already exist.
     pub fn save(&self, paths: &Paths) -> Result<()> {
-        atomic::write_private_following_links(&paths.config, self.to_toml()?.as_bytes())
+        let toml = self.to_toml()?;
+        atomic::write_private_following_links(&paths.config, toml.as_bytes(), &paths.tmp)
     }
 }
 

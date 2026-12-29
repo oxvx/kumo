@@ -129,10 +129,11 @@ fn a_write_that_fails_halfway_is_finished_by_the_next_sync() {
     assert!(matches!(
         try_sync(&w.b_ctx, pass_and_confirm()),
         Err(Error::Io {
-            action: "create",
+            action: "replace",
             ..
         })
     ));
+    assert_eq!(w.b.tmp_names(), Vec::<String>::new());
     // Home files are written in entry id order, so those before `locked/f` are done.
     let mut expected = before.recorded.clone();
     for (id, rel, bytes) in [(a, ".a", &b"a\n"[..]), (w.zshrc, ".zshrc", b"zsh 2\n")] {

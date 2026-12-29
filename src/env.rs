@@ -61,6 +61,8 @@ pub struct Paths {
     pub merge: PathBuf,
     /// The folders that hold the home files each sync replaced.
     pub backups: PathBuf,
+    /// The folder of temporary files.
+    pub tmp: PathBuf,
 }
 
 impl Paths {
@@ -77,6 +79,7 @@ impl Paths {
             lock: machine_dir.join("lock"),
             merge: machine_dir.join("merge"),
             backups: machine_dir.join("backups"),
+            tmp: machine_dir.join("tmp"),
             repo: repo.to_path_buf(),
             machine_dir,
         }
@@ -112,6 +115,7 @@ mod tests {
         assert_eq!(paths.lock, Path::new("/h/.kumo/.git/kumo/lock"));
         assert_eq!(paths.merge, Path::new("/h/.kumo/.git/kumo/merge"));
         assert_eq!(paths.backups, Path::new("/h/.kumo/.git/kumo/backups"));
+        assert_eq!(paths.tmp, Path::new("/h/.kumo/.git/kumo/tmp"));
         assert_eq!(Paths::of_repo(Path::new("/h/.kumo")), paths);
         assert_eq!(
             Paths::of_repo(Path::new("/t/r")).lock,

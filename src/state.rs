@@ -57,7 +57,8 @@ impl State {
 
     /// Writes [`Paths::state`] with mode 0600. Its directory must already exist.
     pub fn save(&self, paths: &Paths) -> Result<()> {
-        atomic::write_private_following_links(&paths.state, self.to_json().as_bytes())
+        let json = self.to_json();
+        atomic::write_private_following_links(&paths.state, json.as_bytes(), &paths.tmp)
     }
 
     /// Moves `base_commit` to `new`, the commit just made on top of `parent`, when the base was

@@ -219,7 +219,7 @@ pub fn write_home_file(
     permissions: Permissions,
 ) -> Result<()> {
     check_write_target(path, home, paths)?;
-    atomic::write(&path.expand(home), bytes, permissions)
+    atomic::write(&path.expand(home), bytes, permissions, &paths.tmp)
 }
 
 /// Checks that writing `path` would not write inside the data repository.
@@ -292,7 +292,7 @@ mod tests {
 
     use super::*;
 
-    /// A home directory with an empty `.kumo` directory.
+    /// A home directory with an empty machine directory.
     struct Home {
         dir: tempfile::TempDir,
     }
@@ -300,7 +300,7 @@ mod tests {
     impl Home {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            std::fs::create_dir(dir.path().join(DATA_REPO_NAME)).unwrap();
+            std::fs::create_dir_all(Paths::new(dir.path()).machine_dir).unwrap();
             Self { dir }
         }
 

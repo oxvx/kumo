@@ -14,10 +14,6 @@ use crate::state::State;
 use crate::sync::{Ctx, merge};
 use crate::{Error, Result};
 
-/// Temporary files of atomic writes that a killed run can leave at the top of the work tree: names
-/// that start with [`atomic::TEMP_PREFIX`] and end with [`atomic::TEMP_SUFFIX`].
-const TEMP_FILE_PATHSPEC: &str = ":(glob).kumo-*.tmp";
-
 /// The subject of the commit that initializes a data repository.
 pub(crate) const INIT_SUBJECT: &str = "Initialize kumo";
 
@@ -113,12 +109,11 @@ impl StartingHead {
 
     /// Refuses a git operation in progress, a detached `HEAD` and a `HEAD` that moved from this
     /// one, then unstages everything and makes kumo's paths match `HEAD`. Untracked and ignored
-    /// files under them, and temporary files of atomic writes at the top of the work tree, are
-    /// deleted. Call it only after the last question of the operation.
+    /// files under them are deleted. Call it only after the last question of the operation.
     pub fn clean(&self, ctx: &Ctx) -> Result<()> {
         let git = ctx.git();
         self.check(git)?;
-        git.restore_to_head(&KUMO_PATHS, &[TEMP_FILE_PATHSPEC])
+        git.restore_to_head(&KUMO_PATHS)
     }
 }
 
@@ -170,8 +165,8 @@ impl<'a> RepoWrite<'a> {
 
     /// Writes `repo_path`, relative to the work tree.
     fn write(&mut self, repo_path: String, bytes: &[u8]) -> Result<()> {
-        let path = self.ctx.paths().repo.join(&repo_path);
-        atomic::write_private_replacing_links(&path, bytes)?;
+        let paths = self.ctx.paths();
+        atomic::write_private_replacing_links(&paths.repo.join(&repo_path), bytes, &paths.tmp)?;
         self.written.push(repo_path);
         Ok(())
     }
@@ -203,7 +198,7 @@ impl Drop for RepoWrite<'_> {
     fn drop(&mut self) {
         let git = self.ctx.git();
         if !self.committed && self.start.check(git).is_ok() {
-            let _ = git.restore_to_head(&KUMO_PATHS, &[TEMP_FILE_PATHSPEC]);
+            let _ = git.restore_to_head(&KUMO_PATHS);
         }
     }
 }
@@ -212,15 +207,6 @@ impl Drop for RepoWrite<'_> {
 mod tests {
     use super::*;
     use crate::data::syntax::{Secrets, Syntax};
-
-    #[test]
-    fn temp_files_match_the_names_of_atomic_writes() {
-        let pattern = format!("{}*{}", atomic::TEMP_PREFIX, atomic::TEMP_SUFFIX);
-        assert_eq!(
-            TEMP_FILE_PATHSPEC.strip_prefix(":(glob)"),
-            Some(pattern.as_str())
-        );
-    }
 
     #[test]
     fn subjects_name_what_changed() {

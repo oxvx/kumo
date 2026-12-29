@@ -71,11 +71,17 @@ pub fn first_run(
     };
     let (state, initialized) = match git.head()? {
         None if git.has_remote_branches()? => return Err(Error::NotADataRepo),
-        None => (commit_initial(&git, &machine_name)?, true),
+        None => (
+            commit_initial(&git, &machine_name, &pending_paths.tmp)?,
+            true,
+        ),
         Some(head) => match starter_files(&git, &head)? {
             Some(files) if !prompts.remove_files(&files) => return Ok(None),
             // The index of the clone is empty, so the commit holds only the files kumo adds.
-            Some(_) => (commit_initial(&git, &machine_name)?, true),
+            Some(_) => (
+                commit_initial(&git, &machine_name, &pending_paths.tmp)?,
+                true,
+            ),
             None => {
                 read_upstream(&git, &head)?;
                 git.check_out(&head)?;
@@ -153,15 +159,16 @@ pub fn name_machine(env: &Env, machine_name: MachineName) -> Result<()> {
 }
 
 /// Commits `kumo.toml` and `.gitattributes`, and nothing else, to a clone with an empty index and
-/// returns a state whose base is that commit.
-fn commit_initial(git: &Git, machine_name: &MachineName) -> Result<State> {
-    let work_tree = git.work_tree();
+/// returns a state whose base is that commit. `tmp` is the folder of temporary files.
+fn commit_initial(git: &Git, machine_name: &MachineName, tmp: &Path) -> Result<State> {
     let manifest = Manifest::default().to_toml()?;
-    atomic::write_private_replacing_links(&work_tree.join(MANIFEST_FILE), manifest.as_bytes())?;
-    atomic::write_private_replacing_links(
-        &work_tree.join(ATTRIBUTES_FILE),
-        ATTRIBUTES_CONTENTS.as_bytes(),
-    )?;
+    for (file, contents) in [
+        (MANIFEST_FILE, manifest.as_str()),
+        (ATTRIBUTES_FILE, ATTRIBUTES_CONTENTS),
+    ] {
+        let path = git.work_tree().join(file);
+        atomic::write_private_replacing_links(&path, contents.as_bytes(), tmp)?;
+    }
     git.stage(&[MANIFEST_FILE, ATTRIBUTES_FILE])?;
     let commit = git
         .commit(&commit_message(INIT_SUBJECT, machine_name))?
