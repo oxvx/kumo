@@ -62,6 +62,10 @@ pub enum Answer {
     /// Runs the closure while the passphrase is asked for the first time, then answers with
     /// [`PASSPHRASE`].
     PassAfter(Box<dyn FnOnce()>),
+    /// Expects to be asked to remove these files.
+    RemoveFiles(&'static [&'static str], bool),
+    /// Runs the closure while asked to remove any files, then agrees.
+    RemoveAfter(Box<dyn FnOnce()>),
 }
 
 /// Answers questions from a script. Panics on a question that is not the next one in the script,
@@ -132,6 +136,20 @@ impl Prompts for ScriptedPrompts {
                 choice
             }
             _ => panic!("asked to choose {}", conflict.path()),
+        }
+    }
+
+    fn remove_files(&mut self, files: &[String]) -> bool {
+        match self.next(&format!("remove {files:?}")) {
+            Answer::RemoveFiles(expected, reply) => {
+                assert_eq!(files, expected);
+                reply
+            }
+            Answer::RemoveAfter(during) => {
+                during();
+                true
+            }
+            _ => panic!("asked to remove {files:?}"),
         }
     }
 }
@@ -432,28 +450,24 @@ impl Remote {
     /// Commits the tree `tree` on `main` and moves `main` to it, as a push would.
     pub fn commit_tree(&self, tree: &str) -> CommitId {
         let parent = self.branch_tip("main");
-        self.commit_tree_on(&parent, tree)
+        self.commit_tree_on(&[&parent], tree)
     }
 
-    /// Commits the tree `tree` with the parent `parent` and moves `main` to it, as a force push
+    /// Commits the tree `tree` with the parents `parents` and moves `main` to it, as a force push
     /// would.
-    pub fn commit_tree_on(&self, parent: &CommitId, tree: &str) -> CommitId {
-        let commit: CommitId = self
-            .run_git(&[
-                "-c",
-                "user.name=Test Other",
-                "-c",
-                "user.email=test.other@example.com",
-                "commit-tree",
-                "-p",
-                parent.as_str(),
-                "-m",
-                "Edit",
-                tree,
-            ])
-            .trim_end()
-            .parse()
-            .unwrap();
+    pub fn commit_tree_on(&self, parents: &[&CommitId], tree: &str) -> CommitId {
+        let mut args = vec![
+            "-c",
+            "user.name=Test Other",
+            "-c",
+            "user.email=test.other@example.com",
+            "commit-tree",
+            "-m",
+            "Edit",
+        ];
+        args.extend(parents.iter().flat_map(|parent| ["-p", parent.as_str()]));
+        args.push(tree);
+        let commit: CommitId = self.run_git(&args).trim_end().parse().unwrap();
         self.reset_branch(&commit);
         commit
     }
@@ -1028,6 +1042,27 @@ impl Machine {
             self.name.parse().unwrap(),
             theme,
             &Running::default(),
+            &mut ScriptedPrompts::new([]),
+        )
+        .map(|ctx| ctx.expect("nothing was asked"))
+    }
+
+    /// [`first_run`] against the remote at `url` with this machine's name, [`test_kdf`] and no
+    /// theme, answered with `answers`, that `running` stops.
+    pub fn answered_first_run(
+        &self,
+        url: &str,
+        running: &Running,
+        answers: impl IntoIterator<Item = Answer>,
+    ) -> kumo::Result<Option<Ctx>> {
+        first_run(
+            &self.env,
+            test_kdf(),
+            url,
+            self.name.parse().unwrap(),
+            None,
+            running,
+            &mut ScriptedPrompts::new(answers),
         )
     }
 

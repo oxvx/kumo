@@ -48,7 +48,7 @@ const MAX_ITEM_RECORD_BYTES: u64 = 7 + 17 + 1 + 32;
 const MAX_DIR_TREE_BYTES: u64 = 2 * MAX_ENTRIES as u64 * MAX_ITEM_RECORD_BYTES;
 
 /// The largest top-level tree object that is listed.
-const MAX_TOP_TREE_BYTES: u64 = 4096;
+pub(crate) const MAX_TOP_TREE_BYTES: u64 = 4096;
 
 /// How many times larger than the bounds above the trees of a merge base may be.
 const MERGE_BASE_TREE_FACTOR: u64 = 16;

@@ -294,6 +294,17 @@ fn busy_shows_its_label_and_stopped_shows_its_keys() {
     assert_eq!(rendered(&app)[5], "r try again · u update · q quit");
 }
 
+#[test]
+fn the_question_about_the_files_of_the_remote_does_not_offer_enter() {
+    let mut app = on_menu(None);
+    press(&mut app, KeyCode::Char('s'));
+    let files = vec!["README".to_owned()];
+    app.update(Event::from(FromWorker::Ask(Question::RemoveFiles(files))));
+    let lines = rendered(&app);
+    assert_eq!(lines[2], "Remove these files and set up kumo? (y/n)");
+    assert_eq!(lines[5], "y remove and set up · n/Esc cancel");
+}
+
 /// An app that has opened its data repository after the last check found version 9.1.2701010.
 fn with_newer(ask: bool) -> App {
     let version = "9.1.2701010".parse().unwrap();

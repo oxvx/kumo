@@ -56,10 +56,14 @@ pub(crate) enum Job {
 /// A question the engine asks during a job.
 #[derive(Debug)]
 pub(crate) enum Question {
-    Passphrase { retry: bool },
+    Passphrase {
+        retry: bool,
+    },
     NewPassphrase,
     Confirm(SyncPlan),
     Choose(Conflict),
+    /// Whether to remove these files, all the remote has, and set it up.
+    RemoveFiles(Vec<String>),
 }
 
 /// The reply to a [`Question`]. `None` or `false` cancels.
@@ -69,6 +73,7 @@ pub(crate) enum Answer {
     NewPassphrase(Option<SecretString>),
     Confirm(bool),
     Choose(Option<Choice>),
+    RemoveFiles(bool),
 }
 
 /// What the worker tells the drawing thread.
@@ -114,7 +119,8 @@ pub(crate) enum Outcome {
     /// A setting of this machine is saved.
     Saved,
     Updated(Updated),
-    /// The user cancelled a question of a job that asks before it reads or changes the files.
+    /// The user cancelled a question of the first run, or of a job that asks before it reads or
+    /// changes the files.
     Cancelled,
     Failed(Error),
     /// A sync failed after it had backed up home files.
@@ -139,7 +145,7 @@ impl WorkerHandle {
         let _ = self.answers.send(answer);
     }
 
-    /// Whether the worker is running a network git command or a command of an update.
+    /// Whether the worker is running a command that uses the network or a command of an update.
     pub(crate) fn uses_network(&self) -> bool {
         self.running.is_active()
     }
@@ -203,7 +209,7 @@ pub(crate) fn spawn(env: Env, kdf: KdfParams, events: Sender<Event>) -> WorkerHa
 struct Worker {
     env: Env,
     kdf: KdfParams,
-    /// Stops the network git commands and the commands of an update.
+    /// Stops the commands that use the network and the commands of an update.
     running: Running,
     /// The open data repository, which holds its lock.
     ctx: Option<Ctx>,
@@ -246,13 +252,15 @@ impl Worker {
                 machine_name,
                 Some(theme),
                 &self.running,
+                &mut self.prompts,
             ) {
-                Ok(ctx) => {
+                Ok(Some(ctx)) => {
                     self.ctx = Some(ctx);
                     Outcome::Opened {
                         merge_undone: false,
                     }
                 }
+                Ok(None) => Outcome::Cancelled,
                 Err(e) => Outcome::Failed(e),
             },
             Job::NameMachine(machine_name) => match name_machine(&self.env, machine_name) {
@@ -390,6 +398,13 @@ impl Prompts for ChannelPrompts {
             Some(Answer::Choose(choice)) => choice,
             _ => None,
         }
+    }
+
+    fn remove_files(&mut self, files: &[String]) -> bool {
+        matches!(
+            self.ask(Question::RemoveFiles(files.to_vec())),
+            Some(Answer::RemoveFiles(true))
+        )
     }
 }
 
@@ -649,6 +664,56 @@ mod tests {
         worker.shut_down();
     }
 
+    /// Runs git in `dir` with the environment of `env`.
+    fn run_git(env: &Env, dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .envs(env.git_env.iter().map(|(name, value)| (name, value)))
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    }
+
+    #[test]
+    fn the_first_run_asks_about_the_files_of_the_remote_and_can_be_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let remote = dir.path().join("remote");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir(&remote).unwrap();
+        let env = test_env(&home);
+        run_git(&env, &remote, &["init", "--quiet", "-b", "main"]);
+        std::fs::write(remote.join("README"), "hello\n").unwrap();
+        run_git(&env, &remote, &["add", "README"]);
+        run_git(&env, &remote, &["commit", "--quiet", "-m", "First"]);
+        run_git(&env, &remote, &["config", "core.bare", "true"]);
+        let (events_tx, events) = mpsc::channel();
+        let worker = spawn(env, KdfParams::default(), events_tx);
+
+        for agree in [false, true] {
+            worker.send(Job::FirstRun {
+                url: remote.to_str().unwrap().to_owned(),
+                machine_name: "Test A".parse().unwrap(),
+                theme: Appearance::Light,
+            });
+            match question(&events) {
+                Question::RemoveFiles(files) => assert_eq!(files, ["README"]),
+                other => panic!("expected the files, got {other:?}"),
+            }
+            worker.answer(Answer::RemoveFiles(agree));
+            let done = next_done(&events);
+            if agree {
+                assert!(matches!(done.outcome, Outcome::Opened { .. }), "{done:?}");
+            } else {
+                assert!(matches!(done.outcome, Outcome::Cancelled), "{done:?}");
+                assert!(matches!(done.status, StatusRead::NotOpen));
+            }
+        }
+        worker.shut_down();
+    }
+
     #[test]
     fn another_answer_or_a_closed_channel_cancels() {
         let (mut prompts, events, answers) = prompts();
@@ -658,6 +723,7 @@ mod tests {
         drop(answers);
         assert!(prompts.passphrase(false).is_none());
         assert!(!prompts.confirm(&SyncPlan::default()));
+        assert!(!prompts.remove_files(&["README".to_owned()]));
         let conflict = testing::conflict(ConflictKind::Home, None, Some(b"secret"));
         assert!(prompts.choose(&conflict).is_none());
         assert!(!format!("{conflict:?}").contains("secret"));

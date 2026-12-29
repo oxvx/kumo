@@ -6,9 +6,9 @@
 //! commit signing, rerere, hooks, the filesystem monitor, `core.autocrlf` and the global attributes
 //! file, checks symlinks out as plain files, and ends connections whose other end is gone.
 //!
-//! The network commands (clone, fetch and push) run under a [`Running`]. Once it is stopped, each
-//! of them that does not succeed fails with [`Error::Quitting`], and so does each later one,
-//! without starting.
+//! The network commands (clone, ls-remote, fetch and push) run under a [`Running`]. Once it is
+//! stopped, each of them that does not succeed fails with [`Error::Quitting`], and so does each
+//! later one, without starting.
 
 pub(crate) mod parse;
 
@@ -398,6 +398,28 @@ impl Git {
         Ok(!self.run("for-each-ref", &args)?.is_empty())
     }
 
+    /// Whether `origin` has no branch but `branch` and no tag. Asks the remote.
+    pub fn is_only_remote_branch(&self, branch: &str) -> Result<bool> {
+        let args = [
+            "ls-remote",
+            "--quiet",
+            "--refs",
+            "--heads",
+            "--tags",
+            "origin",
+        ];
+        let out = self.network_output(&args)?;
+        if !out.status.success() {
+            return Err(failure("ls-remote", &out));
+        }
+        // Each line is `<commit>\t<ref>`.
+        let line_end = format!("\trefs/heads/{branch}\n");
+        Ok(out
+            .stdout
+            .strip_suffix(line_end.as_bytes())
+            .is_some_and(|commit| !commit.contains(&b'\n')))
+    }
+
     /// Commits what is staged. `None` when nothing is staged.
     pub fn commit(&self, message: &str) -> Result<Option<CommitId>> {
         let staged = self.output(&["diff", "--cached", "--quiet"])?;
@@ -706,7 +728,27 @@ impl Git {
     /// Whether a commit reachable from `HEAD` changes `path`, a path in the repository without
     /// pathspec magic, following every parent of a merge.
     pub fn path_in_history(&self, path: &str) -> Result<bool> {
-        let args = ["rev-list", "-n", "1", "--full-history", "HEAD", "--", path];
+        self.changed_in_history(&[path.to_owned()])
+    }
+
+    /// Whether a commit reachable from `HEAD` changes a path other than `files`, or one of `files`
+    /// that is a folder or a submodule there, following every parent of a merge.
+    pub fn other_paths_in_history(&self, files: &[&str]) -> Result<bool> {
+        // An excluded path excludes what is inside it too.
+        let mut others = vec![".".to_owned()];
+        others.extend(files.iter().map(|file| format!(":(exclude,literal){file}")));
+        let folders: Vec<String> = files
+            .iter()
+            .map(|file| format!(":(literal){file}/"))
+            .collect();
+        Ok(self.changed_in_history(&others)? || self.changed_in_history(&folders)?)
+    }
+
+    /// Whether a commit reachable from `HEAD` changes a path that one of `pathspecs` matches,
+    /// following every parent of a merge.
+    fn changed_in_history(&self, pathspecs: &[String]) -> Result<bool> {
+        let mut args = vec!["rev-list", "-n", "1", "--full-history", "HEAD", "--"];
+        args.extend(pathspecs.iter().map(String::as_str));
         Ok(!self.run("rev-list", &args)?.is_empty())
     }
 

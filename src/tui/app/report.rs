@@ -88,8 +88,9 @@ const PUSH_REFUSED_HINT: &str = "Check why the remote refuses pushes, such as it
                                  once the remote accepts pushes.";
 
 /// [`PUSH_REFUSED_HINT`] for a first run.
-const FIRST_RUN_PUSH_REFUSED_HINT: &str =
-    "Check why the remote refuses pushes, such as its hooks or branch protection, then try again.";
+const FIRST_RUN_PUSH_REFUSED_HINT: &str = "Nothing was changed. Check why the remote refuses \
+                                           pushes, such as its hooks or branch protection, then \
+                                           try again.";
 
 const MERGE_HINT: &str = "kumo merges only the files it tracks. Merge the remote with git in a \
                           terminal in ~/.kumo, then sync again.";
@@ -162,6 +163,11 @@ const OPEN_UNSUPPORTED_FORMAT_HINT: &str = "Press u to update kumo.";
 const FIRST_RUN_UNSUPPORTED_FORMAT_HINT: &str =
     "Quit kumo and start it again after installing the latest one with this command:";
 
+/// The hint for a remote of the first run without kumo data.
+const NEW_REPOSITORY_HINT: &str = "Use a repository with no commits, or a new one with one \
+                                   branch, no tags and only README.md, LICENSE or .gitignore in \
+                                   its history.";
+
 /// The command that installs the latest kumo without the running one.
 pub(super) const INSTALL_COMMAND: &str =
     "curl -fsSL https://raw.githubusercontent.com/oxvx/kumo/main/install.sh | sh";
@@ -185,7 +191,7 @@ const MERGE_BASE_HINT: &str = "An earlier commit that this Mac and the remote sh
 /// The hint for [`Error::RemoteKeyChanged`].
 const REMOTE_KEY_HINT: &str = undo_on_the_remote!("kumo cannot follow a key changed in kumo.toml.");
 
-/// What a cancelled sync, apply of the files or change of an encryption tells the user.
+/// What a cancelled first run, sync, apply of the files or change of an encryption tells the user.
 pub(crate) const CANCELLED: &str = "Cancelled. Nothing was changed.";
 
 /// What Sync does after one file is committed.
@@ -250,7 +256,10 @@ impl Report {
         let mut report = Self::from_error(error);
         if matches!(error, Error::PushRejected) {
             "the remote changed while kumo was setting it up".clone_into(&mut report.message);
-            report.hint = Some("Try again.");
+            report.hint = Some("kumo changed nothing. Try again.");
+        }
+        if matches!(error, Error::NotADataRepo) {
+            report.hint = Some(NEW_REPOSITORY_HINT);
         }
         report.hint = report.hint.map(|hint| match hint {
             PUSH_REFUSED_HINT => FIRST_RUN_PUSH_REFUSED_HINT,
@@ -734,6 +743,18 @@ pub(super) fn conflict_notes(conflict: &Conflict) -> Vec<Note> {
     ]
 }
 
+/// The notes before the question whether to remove `files` from the remote.
+pub(super) fn remove_notes(files: &[String]) -> Vec<Note> {
+    let mut notes = vec![Note::Info(
+        "The remote has no kumo data, only these files:".to_owned(),
+    )];
+    notes.extend(files.iter().cloned().map(Note::Detail));
+    notes.push(Note::Info(
+        "kumo removes them in a new commit. They stay in the git history.".to_owned(),
+    ));
+    notes
+}
+
 /// What was found at a typed path `shown` in `state`: a failure when it cannot be added.
 pub(super) fn typed_path_note(shown: &HomePath, state: &FileState) -> Note {
     match state {
@@ -868,7 +889,7 @@ fn hint(error: &Error) -> Option<&'static str> {
     match error {
         Error::Git { stderr, .. } if names_a_lock_file(stderr) => Some(LOCK_HINT),
         Error::Git {
-            command: command @ ("clone" | "fetch" | "push"),
+            command: command @ ("clone" | "ls-remote" | "fetch" | "push"),
             stderr,
             ..
         } => Some(remote_hint(command, stderr)),
@@ -936,8 +957,8 @@ fn names_a_lock_file(stderr: &str) -> bool {
         .any(|line| !line.starts_with("remote:") && line.contains(".lock': File exists"))
 }
 
-/// The hint, as in a sync, for a clone, fetch or push `command` that failed with `stderr`.
-/// [`Report::from_first_run_error`] replaces the hints that fit only a sync.
+/// The hint, as in a sync, for a clone, ls-remote, fetch or push `command` that failed with
+/// `stderr`. [`Report::from_first_run_error`] replaces the hints that fit only a sync.
 fn remote_hint(command: &str, stderr: &str) -> &'static str {
     let has = |lines: &[&str]| lines.iter().any(|line| stderr.contains(line));
     if has(&SSH_REFUSALS) {
@@ -1057,7 +1078,7 @@ mod tests {
             rejected.message,
             "the remote changed while kumo was setting it up"
         );
-        assert_eq!(rejected.hint, Some("Try again."));
+        assert_eq!(rejected.hint, Some("kumo changed nothing. Try again."));
         let in_sync = Report::from_error(&Error::PushRejected);
         assert_eq!(in_sync.message, "the remote has new changes; sync again");
         assert_eq!(in_sync.hint, None);
@@ -1131,19 +1152,21 @@ mod tests {
                 assert_eq!(report.hint, Some(expected), "{command}: {stderr}");
             }
         }
-        let first_run = |stderr| Report::from_first_run_error(&git("clone", stderr)).hint;
-        assert_eq!(
-            first_run("remote: Repository not found."),
-            Some(FIRST_RUN_NOT_FOUND_HINT)
-        );
-        assert_eq!(
-            first_run("fatal: Could not resolve host"),
-            Some(FIRST_RUN_NETWORK_HINT)
-        );
-        assert_eq!(
-            first_run("fatal: could not read Username"),
-            Some(CREDENTIALS_HINT)
-        );
+        for command in ["clone", "ls-remote"] {
+            let first_run = |stderr| Report::from_first_run_error(&git(command, stderr)).hint;
+            assert_eq!(
+                first_run("remote: Repository not found."),
+                Some(FIRST_RUN_NOT_FOUND_HINT)
+            );
+            assert_eq!(
+                first_run("fatal: Could not resolve host"),
+                Some(FIRST_RUN_NETWORK_HINT)
+            );
+            assert_eq!(
+                first_run("fatal: could not read Username"),
+                Some(CREDENTIALS_HINT)
+            );
+        }
         assert_eq!(
             Report::from_error(&git("push", "fsck error in packed object")).hint,
             Some(NETWORK_HINT)

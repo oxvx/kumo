@@ -15,6 +15,9 @@ pub(crate) const APPLY_QUESTION: &str = "Apply these changes?";
 /// The question asked before changing the encryption of a tracked file.
 pub(crate) const CONVERT_QUESTION: &str = "Change the encryption of this file?";
 
+/// The question asked before removing the files of a new repository.
+pub(crate) const REMOVE_QUESTION: &str = "Remove these files and set up kumo?";
+
 /// The label shown while a sync runs.
 pub(crate) const SYNCING: &str = "Syncing…";
 

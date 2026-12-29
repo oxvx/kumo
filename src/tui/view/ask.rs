@@ -4,7 +4,9 @@ use crate::sync::ConflictKind;
 use crate::tui::app::Ask;
 use crate::tui::theme::Theme;
 use crate::tui::view::Page;
-use crate::tui::wording::{MINE_LABEL, REMOTE_LABEL, SYNC_QUESTION, SYNCED_LABEL, masked};
+use crate::tui::wording::{
+    MINE_LABEL, REMOTE_LABEL, REMOVE_QUESTION, SYNC_QUESTION, SYNCED_LABEL, masked,
+};
 
 /// The description of a conflict question: what choosing the other side does to the home file.
 const REPLACE_BACKS_UP: &str = "r backs up this Mac's file if it replaces it.";
@@ -32,6 +34,13 @@ pub(super) fn page(ask: &Ask, theme: &Theme) -> Page {
         Ask::Confirm => {
             page.row(Line::styled(format!("{SYNC_QUESTION} (y/n)"), theme.title));
             page.keys = &[("y/Enter", "sync"), ("n/Esc", "cancel")];
+        }
+        Ask::RemoveFiles => {
+            page.row(Line::styled(
+                format!("{REMOVE_QUESTION} (y/n)"),
+                theme.title,
+            ));
+            page.keys = &[("y", "remove and set up"), ("n/Esc", "cancel")];
         }
         Ask::Choose {
             path,

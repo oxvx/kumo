@@ -1308,7 +1308,7 @@ fn a_merge_with_more_entries_than_the_limit_is_refused_before_anything_changes()
     let added = same_entries(601, 600, &entry, &store);
     set_entries(&w.remote, &mut top, Some(base.as_str()), &added);
     let tree = w.remote.write_tree(&top);
-    w.remote.commit_tree_on(&base, &tree);
+    w.remote.commit_tree_on(&[&base], &tree);
 
     let check = expect_unchanged(&w.b, &w.remote);
     let err = try_sync(&w.b_ctx, []).unwrap_err();

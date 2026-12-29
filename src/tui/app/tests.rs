@@ -9,7 +9,7 @@ use crate::tui::testing::{
     self, addable, ch, ctrl, file_row, file_rows, key, listing, paste, tracked_id,
 };
 use crate::tui::theme;
-use crate::tui::wording::{CONVERT_QUESTION, THEMES};
+use crate::tui::wording::{CONVERT_QUESTION, REMOVE_QUESTION, THEMES};
 
 fn typed(app: &mut App, text: &str) {
     for c in text.chars() {
@@ -200,8 +200,8 @@ fn a_refused_push_gets_a_hint_for_the_first_run_or_a_sync() {
         [
             Note::Failed("the remote refused the push (pre-receive hook declined)".to_owned()),
             Note::Hint(
-                "Check why the remote refuses pushes, such as its hooks or branch protection, \
-                 then try again."
+                "Nothing was changed. Check why the remote refuses pushes, such as its hooks or \
+                 branch protection, then try again."
             ),
         ]
     );
@@ -402,6 +402,99 @@ fn a_url_with_credentials_is_cleared_for_the_user_to_enter_again() {
     assert!(app.take_notes().contains(&Note::Failed(
         "the remote URL holds a user name or token".to_owned()
     )));
+}
+
+/// An app in the first run from `/tmp/remote.git`, asked whether to remove two files, with no
+/// notes left.
+fn asked_to_remove() -> App {
+    let mut app = submitted_first_run("/tmp/remote.git");
+    app.take_notes();
+    let files = vec!["LICENSE".to_owned(), "README.md".to_owned()];
+    assert!(app.update(asked(Question::RemoveFiles(files))).is_none());
+    assert_eq!(
+        app.take_notes(),
+        [
+            Note::Info("The remote has no kumo data, only these files:".to_owned()),
+            Note::Detail("LICENSE".to_owned()),
+            Note::Detail("README.md".to_owned()),
+            Note::Info(
+                "kumo removes them in a new commit. They stay in the git history.".to_owned()
+            ),
+        ]
+    );
+    app
+}
+
+#[test]
+fn only_y_agrees_to_remove_the_files_of_the_remote() {
+    let mut app = asked_to_remove();
+    for code in [KeyCode::Enter, KeyCode::Char('x'), KeyCode::Char(' ')] {
+        assert!(app.update(key(code)).is_none());
+        assert!(matches!(app.screen(), Screen::Ask(Ask::RemoveFiles)));
+    }
+    assert_eq!(app.take_notes(), []);
+    assert!(matches!(
+        app.update(ch('y')),
+        Some(Effect::Answer(Answer::RemoveFiles(true)))
+    ));
+    assert_eq!(app.take_notes(), [Note::entered(REMOVE_QUESTION, "yes")]);
+    assert!(matches!(
+        app.screen(),
+        Screen::Busy("Setting up the remote…")
+    ));
+    app.update(done(Outcome::Opened {
+        merge_undone: false,
+    }));
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+}
+
+#[test]
+fn declining_to_remove_the_files_returns_to_the_form_as_it_was() {
+    for code in [KeyCode::Esc, KeyCode::Char('n')] {
+        let mut app = asked_to_remove();
+        assert!(matches!(
+            app.update(key(code)),
+            Some(Effect::Answer(Answer::RemoveFiles(false)))
+        ));
+        assert!(app.update(done(Outcome::Cancelled)).is_none());
+        assert_eq!(first_run_form(&app).url.text(), "/tmp/remote.git");
+        assert_eq!(first_run_form(&app).machine_name.text(), "Mac");
+        assert_eq!(
+            app.take_notes(),
+            [
+                Note::entered(REMOVE_QUESTION, "no"),
+                Note::Info(report::CANCELLED.to_owned())
+            ]
+        );
+        // The machine name still has the focus, so Enter submits the form again.
+        assert!(matches!(
+            app.update(key(KeyCode::Enter)),
+            Some(Effect::Run(Job::FirstRun { url, .. })) if url == "/tmp/remote.git"
+        ));
+    }
+}
+
+#[test]
+fn the_question_about_the_files_is_declined_while_kumo_quits() {
+    let mut app = submitted_first_run("/tmp/remote.git");
+    assert!(app.update(ctrl('c')).is_none());
+    assert!(matches!(
+        app.update(asked(Question::RemoveFiles(vec!["README".to_owned()]))),
+        Some(Effect::Answer(Answer::RemoveFiles(false)))
+    ));
+}
+
+#[test]
+fn ctrl_c_on_the_question_about_the_files_declines_and_quits() {
+    let mut app = asked_to_remove();
+    assert!(matches!(
+        app.update(ctrl('c')),
+        Some(Effect::Answer(Answer::RemoveFiles(false)))
+    ));
+    assert!(matches!(
+        app.update(done(Outcome::Cancelled)),
+        Some(Effect::Quit)
+    ));
 }
 
 #[test]

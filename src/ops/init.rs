@@ -1,4 +1,4 @@
-//! First run: clone the data repository, initializing it when the remote is empty, and name this
+//! First run: clone the data repository, initializing it when the remote is new, and name this
 //! machine.
 
 use std::path::Path;
@@ -10,12 +10,22 @@ use crate::data::{ATTRIBUTES_CONTENTS, ATTRIBUTES_FILE, MANIFEST_FILE};
 use crate::env::{Env, Paths};
 use crate::fs::lock::Lock;
 use crate::fs::{self, PendingDir, atomic};
-use crate::git::{Git, parse};
+use crate::git::{CommitId, Git, ItemMode, TreeItem, parse};
 use crate::proc::Running;
 use crate::state::State;
 use crate::sync::commit::{INIT_SUBJECT, commit_message};
-use crate::sync::{Ctx, ensure_data_repo, read_upstream};
+use crate::sync::{Ctx, MAX_TOP_TREE_BYTES, Prompts, ensure_data_repo, read_upstream};
 use crate::{Error, Result};
+
+/// The names of the files that hosts offer to add to a new repository.
+const STARTER_FILES: [&str; 6] = [
+    "README",
+    "README.md",
+    "LICENSE",
+    "LICENSE.md",
+    "LICENSE.txt",
+    ".gitignore",
+];
 
 /// Clones `url` into the data repository, names this machine `machine_name` and saves `theme`.
 /// The returned [`Ctx`] holds the lock. `running` stops the network git commands.
@@ -23,11 +33,12 @@ use crate::{Error, Result};
 /// user name or token in it.
 ///
 /// Everything happens in a temporary directory next to the data repository, which is renamed into
-/// place only at the end: when this returns an error before the rename, nothing is left in the
-/// home directory. A remote with no branches is initialized and pushed. Otherwise its `HEAD` must
-/// be a branch whose commit passes the checks every commit read from the remote passes, with a
-/// `kumo.toml` in a format this build reads, before any of its files is checked out, and the state
-/// starts at that commit with nothing recorded.
+/// place only at the end: when this returns an error or `None` before the rename, nothing is left
+/// in the home directory. A remote with no branches is initialized and pushed. So is a remote that
+/// has only [`starter_files`], in a commit that removes them, once `prompts` agrees; `None` when
+/// it does not. Otherwise its `HEAD` must be a branch whose commit passes the checks every commit
+/// read from the remote passes, with a `kumo.toml` in a format this build reads, before any of its
+/// files is checked out, and the state starts at that commit with nothing recorded.
 pub fn first_run(
     env: &Env,
     kdf: KdfParams,
@@ -35,7 +46,8 @@ pub fn first_run(
     machine_name: MachineName,
     theme: Option<Appearance>,
     running: &Running,
-) -> Result<Ctx> {
+    prompts: &mut dyn Prompts,
+) -> Result<Option<Ctx>> {
     if parse::http_url_has_user_info(url) {
         return Err(Error::CredentialsInUrl);
     }
@@ -52,15 +64,20 @@ pub fn first_run(
     let (state, initialized) = match git.head()? {
         None if git.has_remote_branches()? => return Err(Error::NotADataRepo),
         None => (commit_initial(&git, &machine_name)?, true),
-        Some(head) => {
-            read_upstream(&git, &head)?;
-            git.check_out(&head)?;
-            let state = State {
-                base_commit: Some(head),
-                ..State::default()
-            };
-            (state, false)
-        }
+        Some(head) => match starter_files(&git, &head)? {
+            Some(files) if !prompts.remove_files(&files) => return Ok(None),
+            // The index of the clone is empty, so the commit holds only the files kumo adds.
+            Some(_) => (commit_initial(&git, &machine_name)?, true),
+            None => {
+                read_upstream(&git, &head)?;
+                git.check_out(&head)?;
+                let state = State {
+                    base_commit: Some(head),
+                    ..State::default()
+                };
+                (state, false)
+            }
+        },
     };
     Config {
         machine: machine_name.clone(),
@@ -73,7 +90,40 @@ pub fn first_run(
     }
     ensure_absent(&paths.data_repo)?;
     pending.rename_to(&paths.data_repo)?;
-    Ok(Ctx::new(env.clone(), kdf, machine_name, lock, running))
+    Ok(Some(Ctx::new(
+        env.clone(),
+        kdf,
+        machine_name,
+        lock,
+        running,
+    )))
+}
+
+/// The files of `head`, the `HEAD` of a clone, when the remote looks as it does right after a host
+/// made it: one branch and no tag, the files of the branch are regular files named in
+/// [`STARTER_FILES`], at least one, and its history changes no other path. `None` otherwise. Asks
+/// the remote only when the files and the history are such.
+fn starter_files(git: &Git, head: &CommitId) -> Result<Option<Vec<String>>> {
+    let sizes = git.tree_sizes(&[format!("{head}^{{tree}}")])?;
+    if sizes
+        .iter()
+        .flatten()
+        .any(|&size| size > MAX_TOP_TREE_BYTES)
+    {
+        return Ok(None);
+    }
+    let top = git.list_top(head)?;
+    let is_starter = |item: &TreeItem| {
+        item.mode == ItemMode::Regular && STARTER_FILES.contains(&item.name.as_str())
+    };
+    if top.is_empty()
+        || !top.iter().all(is_starter)
+        || git.other_paths_in_history(&STARTER_FILES)?
+        || !git.is_only_remote_branch(&git.branch()?)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(top.into_iter().map(|item| item.name).collect()))
 }
 
 /// Saves `machine_name` as the name of this machine in the existing data repository of `env`,
@@ -94,8 +144,8 @@ pub fn name_machine(env: &Env, machine_name: MachineName) -> Result<()> {
     .save(&paths.config)
 }
 
-/// Commits `kumo.toml` and `.gitattributes` to an empty clone and returns a state whose base is
-/// that commit.
+/// Commits `kumo.toml` and `.gitattributes`, and nothing else, to a clone with an empty index and
+/// returns a state whose base is that commit.
 fn commit_initial(git: &Git, machine_name: &MachineName) -> Result<State> {
     let work_tree = git.work_tree();
     let manifest = Manifest::default().to_toml()?;

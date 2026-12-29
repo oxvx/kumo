@@ -31,8 +31,8 @@ use crate::sync::{Choice, ConflictKind, MIN_PASSPHRASE_CHARS, RepoStatus, SyncOu
 use crate::tui::Event;
 use crate::tui::input::{Edit, Pasted, SecretInput, TextInput};
 use crate::tui::wording::{
-    APPLY_QUESTION, SYNC_QUESTION, SYNCING, THEMES, choice_label, masked, secret_paste_cut,
-    text_paste_cut, theme_label,
+    APPLY_QUESTION, REMOVE_QUESTION, SYNC_QUESTION, SYNCING, THEMES, choice_label, masked,
+    secret_paste_cut, text_paste_cut, theme_label,
 };
 use crate::tui::worker::{Answer, Done, FromWorker, Job, Outcome, Question, StatusRead};
 use crate::update::install::Updated;
@@ -253,6 +253,8 @@ pub(crate) enum Ask {
         kind: ConflictKind,
         first_sync: bool,
     },
+    /// Only `y` agrees: Enter also submits the form before this question.
+    RemoveFiles,
 }
 
 impl Ask {
@@ -273,6 +275,16 @@ impl Ask {
                 kind: conflict.kind,
                 first_sync: conflict.first_sync,
             },
+            Question::RemoveFiles(_) => Self::RemoveFiles,
+        }
+    }
+
+    /// The text of a question that `n` declines.
+    fn yes_or_no(&self) -> Option<&'static str> {
+        match self {
+            Self::Confirm => Some(SYNC_QUESTION),
+            Self::RemoveFiles => Some(REMOVE_QUESTION),
+            Self::Passphrase { .. } | Self::NewPassphrase { .. } | Self::Choose { .. } => None,
         }
     }
 
@@ -282,6 +294,7 @@ impl Ask {
             Self::NewPassphrase { .. } => Answer::NewPassphrase(None),
             Self::Confirm => Answer::Confirm(false),
             Self::Choose { .. } => Answer::Choose(None),
+            Self::RemoveFiles => Answer::RemoveFiles(false),
         }
     }
 }
@@ -351,7 +364,7 @@ pub(crate) struct App {
     info: SettingsInfo,
     /// Ctrl-C was pressed while the worker was busy.
     quitting: bool,
-    /// The worker is running a network git command or a command of an update.
+    /// The worker is running a command that uses the network or a command of an update.
     network: bool,
     machine_suggestion: String,
     notes: Vec<Note>,
@@ -543,6 +556,7 @@ impl App {
             ))),
             Question::Confirm(plan) => self.note_all(report::plan_notes(plan)),
             Question::Choose(conflict) => self.note_all(report::conflict_notes(conflict)),
+            Question::RemoveFiles(files) => self.note_all(report::remove_notes(files)),
         }
         self.screen = Screen::Ask(ask);
         None
@@ -615,8 +629,14 @@ impl App {
                 }
                 if matches!(e, Error::CredentialsInUrl) {
                     form.url = TextInput::default();
+                }
+                if matches!(e, Error::CredentialsInUrl | Error::NotADataRepo) {
                     form.focus = FirstRunField::Url;
                 }
+                Screen::FirstRun(form)
+            }
+            (Task::FirstRun(form), Outcome::Cancelled) => {
+                self.note(Note::Info(report::CANCELLED.to_owned()));
                 Screen::FirstRun(form)
             }
             (Task::Sync, Outcome::Synced(SyncOutcome::Cancelled)) => {
@@ -1138,10 +1158,11 @@ impl App {
     }
 
     fn on_ask_key(&mut self, ask: Ask, key: KeyEvent) -> (Screen, Option<Effect>) {
-        let declined = matches!(ask, Ask::Confirm) && key.code == KeyCode::Char('n');
+        let yes_or_no = ask.yes_or_no();
+        let declined = yes_or_no.is_some() && key.code == KeyCode::Char('n');
         if key.code == KeyCode::Esc || declined {
-            if matches!(ask, Ask::Confirm) {
-                self.note(Note::entered(SYNC_QUESTION, "no"));
+            if let Some(question) = yes_or_no {
+                self.note(Note::entered(question, "no"));
             }
             let answer = ask.cancel();
             return (Screen::Busy("Cancelling…"), Some(Effect::Answer(answer)));
@@ -1199,16 +1220,7 @@ impl App {
                     }
                 }
             }
-            Ask::Confirm => match key.code {
-                KeyCode::Char('y') | KeyCode::Enter => {
-                    self.note(Note::entered(SYNC_QUESTION, "yes"));
-                    (
-                        Screen::Busy(SYNCING),
-                        Some(Effect::Answer(Answer::Confirm(true))),
-                    )
-                }
-                _ => (Screen::Ask(Ask::Confirm), None),
-            },
+            Ask::Confirm | Ask::RemoveFiles => self.on_agree_key(ask, key),
             Ask::Choose {
                 path,
                 kind,
@@ -1233,6 +1245,23 @@ impl App {
                 )
             }
         }
+    }
+
+    /// Sends yes to a question with [`Ask::yes_or_no`] on a key that agrees.
+    fn on_agree_key(&mut self, ask: Ask, key: KeyEvent) -> (Screen, Option<Effect>) {
+        let (question, label, answer) = match (&ask, key.code) {
+            (Ask::Confirm, KeyCode::Char('y') | KeyCode::Enter) => {
+                (SYNC_QUESTION, SYNCING, Answer::Confirm(true))
+            }
+            (Ask::RemoveFiles, KeyCode::Char('y')) => (
+                REMOVE_QUESTION,
+                "Setting up the remote…",
+                Answer::RemoveFiles(true),
+            ),
+            _ => return (Screen::Ask(ask), None),
+        };
+        self.note(Note::entered(question, "yes"));
+        (Screen::Busy(label), Some(Effect::Answer(answer)))
     }
 }
 

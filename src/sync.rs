@@ -20,7 +20,8 @@ use secrecy::ExposeSecret;
 
 pub(crate) use diff3::MAX_COMPARED_BYTES;
 pub(crate) use layout::{
-    byte_size, check_encoded, check_entry_count, check_entry_file, check_store_total, read_upstream,
+    MAX_TOP_TREE_BYTES, byte_size, check_encoded, check_entry_count, check_entry_file,
+    check_store_total, read_upstream,
 };
 pub use run::run_sync;
 use safety::SecretWarning;
@@ -51,8 +52,8 @@ pub const MIN_PASSPHRASE_CHARS: usize = 12;
 /// The [`Error::InvalidManifest`] reason for entries without a sealed key.
 pub(crate) const NO_SEALED_KEY: &str = "entries exist but there is no sealed key";
 
-/// Questions the engine asks the user. A `None` answer, or `false` from `confirm`, means the user
-/// cancelled.
+/// Questions the engine asks the user, and what it tells the user meanwhile. A `None` answer, or
+/// `false` from `confirm` or `remove_files`, means the user cancelled.
 pub trait Prompts {
     /// The passphrase of the data repository. `retry` is true after a wrong one.
     fn passphrase(&mut self, retry: bool) -> Option<SecretString>;
@@ -63,6 +64,8 @@ pub trait Prompts {
     fn confirm(&mut self, plan: &SyncPlan) -> bool;
     /// Which version of `conflict` to keep.
     fn choose(&mut self, conflict: &Conflict) -> Option<Choice>;
+    /// Whether to remove `files`, the only files of a remote without kumo data, and set it up.
+    fn remove_files(&mut self, files: &[String]) -> bool;
 }
 
 /// The version of a conflicting entry to keep.

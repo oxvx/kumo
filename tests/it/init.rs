@@ -9,7 +9,10 @@ use kumo::state::State;
 use kumo::sync::Ctx;
 use kumo::{Error, Source};
 
-use crate::support::{Machine, RawTreeItem, Remote, run_git, test_kdf};
+use crate::support::{
+    Answer, Machine, RawTreeItem, Remote, new_pass, pass_and_confirm, push_change, run_git,
+    sync_plan, test_kdf,
+};
 
 /// Commits `files` on `main` of `remote` from a throwaway machine.
 fn seed(remote: &Remote, files: &[(&str, &[u8])]) {
@@ -240,7 +243,10 @@ fn a_remote_with_a_name_twice_in_a_tree_is_refused_by_the_clone() {
 #[test]
 fn remotes_that_are_not_data_repositories_are_refused() {
     let other_project = Remote::new();
-    seed(&other_project, &[("README", b"hello\n")]);
+    seed(
+        &other_project,
+        &[("README", b"hello\n"), ("main.c", b"int main;\n")],
+    );
     let newer = Remote::new();
     seed(&newer, &[("kumo.toml", b"format = 99\n")]);
     let unknown = Remote::new();
@@ -263,6 +269,249 @@ fn remotes_that_are_not_data_repositories_are_refused() {
         Err(Error::Parse { .. })
     ));
     assert_nothing_left(&m);
+}
+
+/// A remote as a host makes it with a README, a license and a `.gitignore`, which ignores every
+/// file. The README has been edited once.
+fn new_repository() -> Remote {
+    let remote = Remote::new();
+    seed(
+        &remote,
+        &[
+            ("README.md", b"# data\n"),
+            ("LICENSE", b"MIT\n"),
+            (".gitignore", b"*\n"),
+        ],
+    );
+    seed(&remote, &[("README.md", b"# my data\n")]);
+    remote
+}
+
+const NEW_REPOSITORY_FILES: &[&str] = &[".gitignore", "LICENSE", "README.md"];
+
+#[test]
+fn the_files_of_a_new_repository_are_removed_in_one_commit() {
+    let remote = new_repository();
+    let before = remote.branch_tip("main");
+    let a = Machine::new("Test A");
+    let agree = Answer::RemoveFiles(NEW_REPOSITORY_FILES, true);
+    let ctx = a
+        .answered_first_run(remote.url(), &Running::default(), [agree])
+        .unwrap()
+        .unwrap();
+
+    let head = a.git().head().unwrap().unwrap();
+    assert_eq!(remote.branch_tip("main"), head);
+    assert_eq!(
+        remote.run_git(&["rev-parse", "main^"]).trim_end(),
+        before.as_str()
+    );
+    assert_eq!(
+        remote.run_git(&["log", "-1", "--format=%B"]).trim_end(),
+        "Initialize kumo\n\nMachine: Test A"
+    );
+    assert_eq!(
+        remote.run_git(&["ls-tree", "--name-only", "main"]),
+        ".gitattributes\nkumo.toml\n"
+    );
+    assert_eq!(remote.show(&before, "README.md"), b"# my data\n");
+    a.assert_clean();
+    for file in NEW_REPOSITORY_FILES {
+        assert!(!a.repo().join(file).exists(), "{file}");
+    }
+    let state = State::load(&ctx.paths().state).unwrap();
+    assert_eq!(state.base_commit, Some(head));
+
+    let b = Machine::new("Test B");
+    let b_ctx = b.first_run(&remote);
+    b.assert_clean();
+    a.add(&ctx, ".zshrc", b"z\n", 0o600, new_pass());
+    sync_plan(&ctx, pass_and_confirm());
+    sync_plan(&b_ctx, pass_and_confirm());
+    assert_eq!(b.read_home(".zshrc").unwrap(), b"z\n");
+}
+
+#[test]
+fn declining_to_remove_the_files_changes_nothing() {
+    let remote = new_repository();
+    let before = remote.run_git(&["for-each-ref"]);
+    let m = Machine::new("Test A");
+    let decline = Answer::RemoveFiles(NEW_REPOSITORY_FILES, false);
+    let result = m.answered_first_run(remote.url(), &Running::default(), [decline]);
+    assert!(matches!(result, Ok(None)), "{result:?}");
+    assert_nothing_left(&m);
+    assert_eq!(remote.run_git(&["for-each-ref"]), before);
+}
+
+#[test]
+fn a_new_repository_that_changes_during_the_question_is_not_overwritten() {
+    let remote = new_repository();
+    let url = remote.url().to_owned();
+    let m = Machine::new("Test A");
+    let edited = Answer::RemoveAfter(Box::new(move || {
+        push_change(&url, |work| {
+            std::fs::write(work.join("README.md"), "edited\n").unwrap();
+        });
+    }));
+    let result = m.answered_first_run(remote.url(), &Running::default(), [edited]);
+    assert!(matches!(result, Err(Error::PushRejected)), "{result:?}");
+    assert_nothing_left(&m);
+    assert_eq!(
+        remote.show(&remote.branch_tip("main"), "README.md"),
+        b"edited\n"
+    );
+
+    let agree = Answer::RemoveFiles(NEW_REPOSITORY_FILES, true);
+    let again = m.answered_first_run(remote.url(), &Running::default(), [agree]);
+    assert!(matches!(again, Ok(Some(_))), "{again:?}");
+}
+
+#[test]
+fn a_new_repository_may_have_a_default_branch_of_another_name() {
+    let remote = new_repository();
+    remote.run_git(&["branch", "-m", "main", "trunk"]);
+    let agree = Answer::RemoveFiles(NEW_REPOSITORY_FILES, true);
+    let result =
+        Machine::new("Test A").answered_first_run(remote.url(), &Running::default(), [agree]);
+    assert!(matches!(result, Ok(Some(_))), "{result:?}");
+    assert_eq!(
+        remote.run_git(&["for-each-ref", "--format=%(refname)"]),
+        "refs/heads/trunk\n"
+    );
+    assert_eq!(
+        remote.run_git(&["ls-tree", "--name-only", "trunk"]),
+        ".gitattributes\nkumo.toml\n"
+    );
+}
+
+#[test]
+fn a_remote_with_only_tags_is_set_up_and_keeps_them() {
+    let remote = new_repository();
+    let tip = remote.branch_tip("main");
+    remote.run_git(&["tag", "v1", "main"]);
+    remote.run_git(&["update-ref", "-d", "refs/heads/main"]);
+    let result = Machine::new("Test A").answered_first_run(remote.url(), &Running::default(), []);
+    assert!(matches!(result, Ok(Some(_))), "{result:?}");
+    assert_eq!(
+        remote.run_git(&["rev-parse", "v1"]).trim_end(),
+        tip.as_str()
+    );
+    assert_eq!(
+        remote.run_git(&["rev-list", "--count", "main"]).trim_end(),
+        "1"
+    );
+}
+
+#[test]
+fn every_file_a_host_adds_to_a_new_repository_can_be_removed() {
+    const FILES: &[&str] = &[
+        ".gitignore",
+        "LICENSE",
+        "LICENSE.md",
+        "LICENSE.txt",
+        "README",
+        "README.md",
+    ];
+    let remote = Remote::new();
+    let contents: Vec<(&str, &[u8])> = FILES.iter().map(|&file| (file, &b"x\n"[..])).collect();
+    seed(&remote, &contents);
+    let agree = Answer::RemoveFiles(FILES, true);
+    let result =
+        Machine::new("Test A").answered_first_run(remote.url(), &Running::default(), [agree]);
+    assert!(matches!(result, Ok(Some(_))), "{result:?}");
+    assert_eq!(
+        remote.run_git(&["ls-tree", "--name-only", "main"]),
+        ".gitattributes\nkumo.toml\n"
+    );
+}
+
+/// Repositories that have more than the files of a new one, now or earlier.
+#[test]
+fn a_repository_with_other_files_is_refused_without_a_question() {
+    let remote_with = |change: &dyn Fn(&Remote)| {
+        let remote = new_repository();
+        change(&remote);
+        remote
+    };
+    let with_item = |mode: &'static str, name: &'static str| {
+        remote_with(&|remote| {
+            remote.commit_top(|remote, top| {
+                let id = match mode {
+                    "40000" => {
+                        let blob = remote.write_blob(b"x\n");
+                        remote.write_tree(&[RawTreeItem::new("100644", &blob, "x")])
+                    }
+                    "160000" => remote.branch_tip("main").as_str().to_owned(),
+                    _ => remote.write_blob(b"x"),
+                };
+                top.push(RawTreeItem::new(mode, &id, name));
+            });
+        })
+    };
+    let once_had = |file: &'static str| {
+        remote_with(&|remote| {
+            let tip = remote.branch_tip("main");
+            seed(remote, &[(file, b"format = 1\n")]);
+            let tree = remote.run_git(&["rev-parse", &format!("{tip}^{{tree}}")]);
+            remote.commit_tree(tree.trim_end());
+        })
+    };
+    let cases = [
+        ("another file", with_item("100644", "main.c")),
+        ("another case", with_item("100644", "readme.md")),
+        ("a script", with_item("100644", "README.sh")),
+        ("an executable file", with_item("100755", "README")),
+        ("a symlink", with_item("120000", "README")),
+        ("a folder", with_item("40000", "README")),
+        ("a submodule", with_item("160000", "README")),
+        (
+            "no files",
+            remote_with(&|remote| {
+                let tree = remote.write_tree(&[]);
+                remote.commit_tree(&tree);
+            }),
+        ),
+        (
+            "another branch",
+            remote_with(&|remote| {
+                remote.run_git(&["branch", "other", "main"]);
+            }),
+        ),
+        (
+            "a branch named HEAD",
+            remote_with(&|remote| {
+                remote.run_git(&["update-ref", "refs/heads/HEAD", "main"]);
+            }),
+        ),
+        (
+            "a tag",
+            remote_with(&|remote| {
+                remote.run_git(&["tag", "v1", "main"]);
+            }),
+        ),
+        ("another file earlier", once_had("src/main.c")),
+        ("a folder earlier", once_had("README/main.c")),
+        ("kumo data earlier", once_had("kumo.toml")),
+        (
+            "another file on a merged branch",
+            remote_with(&|remote| {
+                let base = remote.branch_tip("main");
+                let tree = remote.run_git(&["rev-parse", "main^{tree}"]);
+                seed(remote, &[("main.c", b"int main;\n")]);
+                let side = remote.branch_tip("main");
+                remote.commit_tree_on(&[&base, &side], tree.trim_end());
+            }),
+        ),
+    ];
+    let m = Machine::new("Test A");
+    for (case, remote) in cases {
+        let result = m.answered_first_run(remote.url(), &Running::default(), []);
+        assert!(
+            matches!(result, Err(Error::NotADataRepo)),
+            "{case}: {result:?}"
+        );
+        assert_nothing_left(&m);
+    }
 }
 
 #[test]
@@ -373,21 +622,14 @@ fn a_stopped_first_run_clones_nothing_and_leaves_nothing() {
     let m = Machine::new("Test A");
     let running = Running::default();
     running.stop();
-    let result = kumo::ops::init::first_run(
-        &m.env,
-        test_kdf(),
-        remote.url(),
-        "Test A".parse().unwrap(),
-        None,
-        &running,
-    );
+    let result = m.answered_first_run(remote.url(), &running, []);
     assert!(matches!(result, Err(Error::Quitting)));
     assert_nothing_left(&m);
 }
 
 #[test]
 fn a_clone_stopped_halfway_leaves_nothing() {
-    let m = Machine::new("Test A");
+    let mut m = Machine::new("Test A");
     let marks = tempfile::tempdir().unwrap();
     let pid_file = marks.path().join("ssh-pid");
     // An ssh that never answers: the clone waits for it until it is stopped.
@@ -395,8 +637,7 @@ fn a_clone_stopped_halfway_leaves_nothing() {
         "echo $$ > '{0}.tmp' && mv '{0}.tmp' '{0}'; sleep 30; exit 1; :",
         pid_file.display()
     );
-    let mut env = m.env.clone();
-    env.git_env.extend(
+    m.env.git_env.extend(
         [
             ("GIT_SSH_COMMAND", ssh.as_str()),
             ("GIT_SSH_VARIANT", "simple"),
@@ -405,16 +646,8 @@ fn a_clone_stopped_halfway_leaves_nothing() {
     );
     let running = Running::default();
     let result = std::thread::scope(|scope| {
-        let cloning = scope.spawn(|| {
-            kumo::ops::init::first_run(
-                &env,
-                test_kdf(),
-                "ssh://example.invalid/data.git",
-                "Test A".parse().unwrap(),
-                None,
-                &running,
-            )
-        });
+        let cloning =
+            scope.spawn(|| m.answered_first_run("ssh://example.invalid/data.git", &running, []));
         let deadline = Instant::now() + Duration::from_secs(10);
         while !pid_file.exists() {
             assert!(Instant::now() < deadline, "the clone never reached ssh");
