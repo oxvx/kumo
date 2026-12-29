@@ -6,6 +6,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::env::Paths;
 use crate::fs::{self, atomic};
 use crate::{Error, Result};
 
@@ -59,9 +60,9 @@ impl Config {
             .transpose()
     }
 
-    /// Writes the file with mode 0600. Its directory must already exist.
-    pub fn save(&self, path: &Path) -> Result<()> {
-        atomic::write_private_following_links(path, self.to_toml()?.as_bytes())
+    /// Writes [`Paths::config`] with mode 0600. Its directory must already exist.
+    pub fn save(&self, paths: &Paths) -> Result<()> {
+        atomic::write_private_following_links(&paths.config, self.to_toml()?.as_bytes())
     }
 }
 
@@ -242,12 +243,14 @@ mod tests {
 
     #[test]
     fn loads_and_saves() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        assert_eq!(Config::load(&path).unwrap(), None);
-        config("Work Mac").save(&path).unwrap();
-        assert_eq!(Config::load(&path).unwrap(), Some(config("Work Mac")));
-        assert_eq!(file_mode(&path), 0o600);
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::new(home.path());
+        std::fs::create_dir_all(&paths.machine_dir).unwrap();
+        assert_eq!(Config::load(&paths.config).unwrap(), None);
+        config("Work Mac").save(&paths).unwrap();
+        let loaded = Config::load(&paths.config).unwrap();
+        assert_eq!(loaded, Some(config("Work Mac")));
+        assert_eq!(file_mode(&paths.config), 0o600);
     }
 
     #[test]

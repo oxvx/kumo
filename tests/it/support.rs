@@ -1262,7 +1262,7 @@ impl Machine {
     pub fn mark_last_sync(&self) {
         let mut state = self.state();
         state.last_sync = Some(1);
-        state.save(&self.env.paths().state).unwrap();
+        state.save(&self.env.paths()).unwrap();
     }
 
     /// The subject of the last commit.

@@ -9,7 +9,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::env::DATA_REPO_NAME;
+use crate::env::{DATA_REPO_NAME, Paths};
 use crate::error::printable;
 use crate::fs::{O_NOFOLLOW_ANY, Permissions, atomic};
 use crate::{Error, Result};
@@ -137,8 +137,8 @@ impl fmt::Debug for HomeFile {
 }
 
 /// Reads the file `path` finally names, following symlinks in it and in its directories. Only a
-/// regular file of at most [`MAX_FILE_BYTES`] bytes outside `data_repo` is read.
-pub fn read_home_file(path: &HomePath, home: &Path, data_repo: &Path) -> Result<HomeFile> {
+/// regular file of at most [`MAX_FILE_BYTES`] bytes outside the data repository is read.
+pub fn read_home_file(path: &HomePath, home: &Path, paths: &Paths) -> Result<HomeFile> {
     let expanded = path.expand(home);
     let real = match std::fs::canonicalize(&expanded) {
         Ok(real) => real,
@@ -149,7 +149,7 @@ pub fn read_home_file(path: &HomePath, home: &Path, data_repo: &Path) -> Result<
         }
         Err(e) => return Err(unreadable(path)(e)),
     };
-    if is_inside(&real, data_repo)? {
+    if is_inside(&real, &paths.repo)? {
         return Err(Error::InvalidHomePath {
             path: path.to_string(),
             reason: "points into the data repository",
@@ -209,23 +209,24 @@ fn unreadable(path: &HomePath) -> impl FnOnce(std::io::Error) -> Error {
 }
 
 /// Replaces the file `path` finally names with `bytes` and mode `permissions`, as [`atomic::write`]
-/// does. Refuses a target inside `data_repo`, including one reached through a symlinked directory.
+/// does. Refuses a target that [`check_write_target`] refuses, including one reached through a
+/// symlinked directory.
 pub fn write_home_file(
     path: &HomePath,
     home: &Path,
-    data_repo: &Path,
+    paths: &Paths,
     bytes: &[u8],
     permissions: Permissions,
 ) -> Result<()> {
-    check_write_target(path, home, data_repo)?;
+    check_write_target(path, home, paths)?;
     atomic::write(&path.expand(home), bytes, permissions)
 }
 
-/// Checks that writing `path` would not write inside `data_repo`.
+/// Checks that writing `path` would not write inside the data repository.
 ///
 /// The file `path` finally names, or when that does not exist yet, its nearest existing directory,
-/// must be outside `data_repo`. A `..` in the missing part after that directory is refused.
-pub fn check_write_target(path: &HomePath, home: &Path, data_repo: &Path) -> Result<()> {
+/// must be outside it. A `..` in the missing part after that directory is refused.
+pub fn check_write_target(path: &HomePath, home: &Path, paths: &Paths) -> Result<()> {
     let refuse = |reason| Error::InvalidHomePath {
         path: path.to_string(),
         reason,
@@ -240,7 +241,7 @@ pub fn check_write_target(path: &HomePath, home: &Path, data_repo: &Path) -> Res
         return Err(refuse("links to '..' inside a missing directory"));
     }
     let real = std::fs::canonicalize(existing).map_err(Error::io("resolve", existing))?;
-    if is_inside(&real, data_repo)? {
+    if is_inside(&real, &paths.repo)? {
         return Err(refuse("points into the data repository"));
     }
     Ok(())
@@ -250,9 +251,9 @@ pub fn check_write_target(path: &HomePath, home: &Path, data_repo: &Path) -> Res
 pub fn read_home_file_if_present(
     path: &HomePath,
     home: &Path,
-    data_repo: &Path,
+    paths: &Paths,
 ) -> Result<Option<HomeFile>> {
-    match read_home_file(path, home, data_repo) {
+    match read_home_file(path, home, paths) {
         Ok(file) => Ok(Some(file)),
         Err(Error::HomeFileMissing { .. }) => Ok(None),
         Err(e) => Err(e),
@@ -266,17 +267,17 @@ pub fn file_id_of(path: &Path) -> Option<FileId> {
         .map(|metadata| FileId::of(&metadata))
 }
 
-/// Whether `data_repo` is `real` or one of its ancestors, compared by device and inode. `false`
-/// when `data_repo` does not exist.
-fn is_inside(real: &Path, data_repo: &Path) -> Result<bool> {
-    let repo = match std::fs::metadata(data_repo) {
+/// Whether `dir` is `real` or one of its ancestors, compared by device and inode. `false` when
+/// `dir` does not exist.
+fn is_inside(real: &Path, dir: &Path) -> Result<bool> {
+    let id = match std::fs::metadata(dir) {
         Ok(metadata) => FileId::of(&metadata),
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(Error::io("inspect", data_repo)(e)),
+        Err(e) => return Err(Error::io("inspect", dir)(e)),
     };
     Ok(real
         .ancestors()
-        .any(|ancestor| file_id_of(ancestor) == Some(repo)))
+        .any(|ancestor| file_id_of(ancestor) == Some(id)))
 }
 
 #[cfg(test)]
@@ -307,6 +308,10 @@ mod tests {
             self.dir.path()
         }
 
+        fn paths(&self) -> Paths {
+            Paths::new(self.path())
+        }
+
         fn write(&self, rel: &str, bytes: &[u8], mode: u32) {
             let path = self.path().join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -320,7 +325,7 @@ mod tests {
 
         fn read(&self, rel: &str) -> Result<HomeFile> {
             let path: HomePath = format!("~/{rel}").parse().unwrap();
-            read_home_file(&path, self.path(), &self.path().join(DATA_REPO_NAME))
+            read_home_file(&path, self.path(), &self.paths())
         }
 
         /// Writes `~/<rel>` with [`write_home_file`].
@@ -329,7 +334,7 @@ mod tests {
             write_home_file(
                 &path,
                 self.path(),
-                &self.path().join(DATA_REPO_NAME),
+                &self.paths(),
                 bytes,
                 Permissions::new(mode).unwrap(),
             )
@@ -399,9 +404,10 @@ mod tests {
 
         let (tx, rx) = mpsc::channel();
         let home_dir = home.path().to_path_buf();
+        let paths = home.paths();
         std::thread::spawn(move || {
             let path: HomePath = "~/fifo".parse().unwrap();
-            let result = read_home_file(&path, &home_dir, &home_dir.join(DATA_REPO_NAME));
+            let result = read_home_file(&path, &home_dir, &paths);
             tx.send(matches!(result, Err(Error::NotAFile { .. })))
                 .unwrap();
         });
@@ -636,15 +642,15 @@ mod tests {
     fn a_missing_file_reads_as_none() {
         let home = Home::new();
         let path: HomePath = "~/missing".parse().unwrap();
-        let repo = home.path().join(DATA_REPO_NAME);
+        let paths = home.paths();
         assert!(
-            read_home_file_if_present(&path, home.path(), &repo)
+            read_home_file_if_present(&path, home.path(), &paths)
                 .unwrap()
                 .is_none()
         );
         home.write("dir/f", b"x", 0o600);
         let dir: HomePath = "~/dir".parse().unwrap();
-        assert!(read_home_file_if_present(&dir, home.path(), &repo).is_err());
+        assert!(read_home_file_if_present(&dir, home.path(), &paths).is_err());
     }
 
     #[test]

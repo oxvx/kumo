@@ -91,8 +91,8 @@ pub fn first_run(
         machine: machine_name.clone(),
         theme,
     }
-    .save(&pending_paths.config)?;
-    state.save(&pending_paths.state)?;
+    .save(&pending_paths)?;
+    state.save(&pending_paths)?;
     if initialized {
         git.push()?;
     }
@@ -149,7 +149,7 @@ pub fn name_machine(env: &Env, machine_name: MachineName) -> Result<()> {
         machine: machine_name,
         theme,
     }
-    .save(&paths.config)
+    .save(&paths)
 }
 
 /// Commits `kumo.toml` and `.gitattributes`, and nothing else, to a clone with an empty index and

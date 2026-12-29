@@ -144,7 +144,7 @@ fn a_base_commit_without_the_recorded_content_falls_back_to_the_merge_base() {
     let mut state = w.b.state();
     let recorded = ContentHash::of(b"A\n2\n3\n4\n5\n");
     state.record(w.zshrc, &home_path(".zshrc"), recorded);
-    state.save(&w.b_ctx.paths().state).unwrap();
+    state.save(w.b_ctx.paths()).unwrap();
     w.a.write_home(".zshrc", b"A\nC\n3\n4\n5\n", 0o640);
     sync_confirming(&w.a_ctx);
     w.b.write_home(".zshrc", b"A\n2\n3\n4\nE\n", 0o640);
@@ -334,7 +334,7 @@ fn a_home_conflict_without_the_recorded_content_in_a_store_is_asked_about() {
     sync_confirming(&w.a_ctx);
     let mut state = w.b.state();
     state.record(w.zshrc, &home_path(".zshrc"), ContentHash::of(b"9\n"));
-    state.save(&w.b_ctx.paths().state).unwrap();
+    state.save(w.b_ctx.paths()).unwrap();
     w.b.write_home(".zshrc", b"1\n2\n3\n4\nE\n", 0o640);
     let plan = sync_plan(&w.b_ctx, resolving(".zshrc", Choice::Theirs));
     assert_eq!(plan.merged, []);
@@ -347,7 +347,7 @@ fn a_missing_base_commit_merges_against_the_merge_base() {
     sync_confirming(&w.a_ctx);
     let mut state = w.b.state();
     state.base_commit = Some("0".repeat(40).parse().unwrap());
-    state.save(&w.b_ctx.paths().state).unwrap();
+    state.save(w.b_ctx.paths()).unwrap();
     w.b.write_home(".zshrc", b"1\n2\n3\n4\nE\n", 0o640);
     let plan = sync_confirming(&w.b_ctx);
     assert_eq!(plan.merged, merged(ConflictKind::Home));

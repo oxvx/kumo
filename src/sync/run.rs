@@ -12,6 +12,7 @@ use crate::crypto::sealed::SealedKey;
 use crate::crypto::{ContentHash, StoreKeys};
 use crate::data::entry::{Entry, EntryId};
 use crate::data::{self, codec};
+use crate::env::Paths;
 use crate::fs::home::{HomeFile, HomePath, check_write_target, read_home_file_if_present};
 use crate::git::{CommitId, Divergence, Git, MergeOutcome};
 use crate::state::State;
@@ -64,16 +65,16 @@ pub fn run_sync(
     let sides = Sides::read(git, start.commit().ok_or(Error::NotADataRepo)?)?;
 
     let home = &ctx.env().home;
-    let data_repo = &ctx.paths().repo;
-    let predicted = Part::read(git, sides.predicted_tree.clone(), home, data_repo)?;
+    let paths = ctx.paths();
+    let predicted = Part::read(git, sides.predicted_tree.clone(), home, paths)?;
     detect::check_duplicates(predicted.pairs())?;
     let conflicting = |tree| detect::subtree(tree, &sides.conflict_ids);
     let mut parts = Parts {
-        at_head: Part::read(git, conflicting(&sides.head_tree), home, data_repo)?,
-        at_upstream: Part::read(git, conflicting(&sides.upstream_tree), home, data_repo)?,
+        at_head: Part::read(git, conflicting(&sides.head_tree), home, paths)?,
+        at_upstream: Part::read(git, conflicting(&sides.upstream_tree), home, paths)?,
         predicted,
     };
-    let mut state = State::load(&ctx.paths().state)?;
+    let mut state = State::load(&paths.state)?;
     if is_up_to_date(&sides, &state, &parts.predicted) {
         start.clean(ctx)?;
         save_last_sync(ctx, &mut state)?;
@@ -95,14 +96,14 @@ pub fn run_sync(
         parts.decode(git, keys)?;
     }
     let mut actions = Actions::collect(&sides, &parts.predicted, &state)?;
-    mark_edited_forgets(&mut actions, &parts.predicted, &state, home, data_repo);
+    mark_edited_forgets(&mut actions, &parts.predicted, &state, home, paths);
     actions.plan.tracked_again = tracked_again(git, &sides.head_tree, &actions.home.record)?;
     let answered = resolve_conflicts(&mut actions, prompts, git, keys, &sides, &parts, &state)?;
     if !answered {
         return Ok(SyncOutcome::Cancelled);
     }
     let kept = kept_entries(&actions, &sides, &parts);
-    check_targets(&actions, &kept, home, data_repo)?;
+    check_targets(&actions, &kept, home, paths)?;
     let stores = match keys {
         Some(keys) => encode_sends(keys, &actions.to_send)?,
         None => Vec::new(),
@@ -142,7 +143,7 @@ pub fn run_sync(
         .and_then(|()| {
             let synced_head = git.head()?;
             state.base_commit.clone_from(&synced_head);
-            state.save(&ctx.paths().state)?;
+            state.save(paths)?;
             if sides.upstream != synced_head {
                 git.push()?;
             }
@@ -206,14 +207,14 @@ fn check_targets(
     actions: &Actions<'_>,
     kept: &BTreeMap<EntryId, &Part>,
     home: &Path,
-    data_repo: &Path,
+    paths: &Paths,
 ) -> Result<()> {
     detect::check_duplicates(
         kept.iter()
             .map(|(id, part)| (&part.entries[id], part.home_file(*id))),
     )?;
     for write in &actions.home.write {
-        check_write_target(&write.path, home, data_repo)?;
+        check_write_target(&write.path, home, paths)?;
     }
     Ok(())
 }
@@ -334,9 +335,9 @@ struct Part {
 }
 
 impl Part {
-    fn read(git: &Git, tree: EntryTree, home: &Path, data_repo: &Path) -> Result<Self> {
+    fn read(git: &Git, tree: EntryTree, home: &Path, paths: &Paths) -> Result<Self> {
         let entries = detect::read_entries(git, &tree)?;
-        let home_files = detect::read_home_files(&entries, home, data_repo)?;
+        let home_files = detect::read_home_files(&entries, home, paths)?;
         Ok(Self {
             tree,
             entries,
@@ -731,7 +732,7 @@ fn mark_edited_forgets(
     predicted: &Part,
     state: &State,
     home: &Path,
-    data_repo: &Path,
+    paths: &Paths,
 ) {
     for id in &actions.home.forget {
         let recorded = &state.recorded[id];
@@ -741,7 +742,7 @@ fn mark_edited_forgets(
             continue;
         }
         // A home file that cannot be read stays unmarked.
-        if let Ok(Some(file)) = read_home_file_if_present(path, home, data_repo)
+        if let Ok(Some(file)) = read_home_file_if_present(path, home, paths)
             && ContentHash::of(&file.bytes) != recorded.hash
         {
             actions.plan.forget_edited.insert(path.clone());
@@ -895,7 +896,7 @@ fn merged_as_expected(git: &Git, sides: &Sides, expected: &EntryTree) -> Result<
 /// Saves `state` with the time of this sync as `last_sync`.
 fn save_last_sync(ctx: &Ctx, state: &mut State) -> Result<()> {
     state.set_last_sync(ctx.env().now());
-    state.save(&ctx.paths().state)
+    state.save(ctx.paths())
 }
 
 /// [`Error::RemoteKeyChanged`] when the merge base has a sealed key and the upstream's is not the

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::crypto::ContentHash;
 use crate::data::entry::EntryId;
+use crate::env::Paths;
 use crate::fs::home::HomePath;
 use crate::fs::{self, atomic};
 use crate::git::CommitId;
@@ -54,9 +55,9 @@ impl State {
         })
     }
 
-    /// Writes the file with mode 0600. Its directory must already exist.
-    pub fn save(&self, path: &Path) -> Result<()> {
-        atomic::write_private_following_links(path, self.to_json().as_bytes())
+    /// Writes [`Paths::state`] with mode 0600. Its directory must already exist.
+    pub fn save(&self, paths: &Paths) -> Result<()> {
+        atomic::write_private_following_links(&paths.state, self.to_json().as_bytes())
     }
 
     /// Moves `base_commit` to `new`, the commit just made on top of `parent`, when the base was
@@ -161,11 +162,12 @@ mod tests {
 
     #[test]
     fn saves_and_loads() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.json");
-        state().save(&path).unwrap();
-        assert_eq!(State::load(&path).unwrap(), state());
-        assert_eq!(file_mode(&path), 0o600);
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::new(home.path());
+        std::fs::create_dir_all(&paths.machine_dir).unwrap();
+        state().save(&paths).unwrap();
+        assert_eq!(State::load(&paths.state).unwrap(), state());
+        assert_eq!(file_mode(&paths.state), 0o600);
     }
 
     #[test]

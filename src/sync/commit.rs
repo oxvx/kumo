@@ -194,7 +194,7 @@ impl<'a> RepoWrite<'a> {
             .ok_or(Error::NothingToCommit)?;
         self.committed = true;
         state.advance_base(self.start.commit(), commit.clone());
-        state.save(&self.ctx.paths().state)?;
+        state.save(self.ctx.paths())?;
         Ok(commit)
     }
 }

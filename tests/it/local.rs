@@ -30,7 +30,7 @@ fn machine_files_round_trip_under_the_lock() {
         machine: "Test Machine".parse().unwrap(),
         theme: None,
     };
-    config.save(&paths.config).unwrap();
+    config.save(&paths).unwrap();
 
     let mut state = State::default();
     state.record(
@@ -39,7 +39,7 @@ fn machine_files_round_trip_under_the_lock() {
         ContentHash::of(b"content"),
     );
     state.set_last_sync(env.now());
-    state.save(&paths.state).unwrap();
+    state.save(&paths).unwrap();
 
     assert_eq!(Config::load(&paths.config).unwrap(), Some(config));
     let loaded = State::load(&paths.state).unwrap();
@@ -57,12 +57,9 @@ fn machine_files_need_the_machine_dir() {
         machine: "Test Machine".parse().unwrap(),
         theme: None,
     };
+    assert!(matches!(config.save(&paths), Err(kumo::Error::Io { .. })));
     assert!(matches!(
-        config.save(&paths.config),
-        Err(kumo::Error::Io { .. })
-    ));
-    assert!(matches!(
-        State::default().save(&paths.state),
+        State::default().save(&paths),
         Err(kumo::Error::Io { .. })
     ));
     assert!(!paths.machine_dir.exists());

@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::crypto::{ContentHash, StoreKeys};
 use crate::data::codec;
 use crate::data::entry::{Entry, EntryId};
+use crate::env::Paths;
 use crate::fs::home::{HomeFile, read_home_file_if_present};
 use crate::git::{Git, ObjectId};
 use crate::state::State;
@@ -110,16 +111,11 @@ pub(crate) fn decode_all(
 pub(crate) fn read_home_files(
     entries: &BTreeMap<EntryId, Entry>,
     home: &Path,
-    data_repo: &Path,
+    paths: &Paths,
 ) -> Result<BTreeMap<EntryId, Option<HomeFile>>> {
     entries
         .iter()
-        .map(|(id, entry)| {
-            Ok((
-                *id,
-                read_home_file_if_present(&entry.path, home, data_repo)?,
-            ))
-        })
+        .map(|(id, entry)| Ok((*id, read_home_file_if_present(&entry.path, home, paths)?)))
         .collect()
 }
 

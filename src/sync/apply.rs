@@ -53,7 +53,7 @@ pub(crate) fn apply_actions(
     }
     let written = write_homes(ctx, state, &home.write, backups);
     if written.is_err() {
-        let _ = state.save(&ctx.paths().state);
+        let _ = state.save(ctx.paths());
     }
     written
 }
@@ -69,9 +69,9 @@ fn write_homes(
     backups: &mut Backups,
 ) -> Result<()> {
     let home = &ctx.env().home;
-    let data_repo = &ctx.paths().repo;
+    let paths = ctx.paths();
     for write in to_write {
-        let now = read_home_file_if_present(&write.path, home, data_repo)?;
+        let now = read_home_file_if_present(&write.path, home, paths)?;
         if now.as_ref().map(|file| ContentHash::of(&file.bytes)) != write.judged_hash {
             return Err(Error::HomeFileChanged {
                 path: write.path.to_string(),
@@ -80,13 +80,7 @@ fn write_homes(
         if let Some(file) = &now {
             backups.save(&write.path, &file.bytes)?;
         }
-        write_home_file(
-            &write.path,
-            home,
-            data_repo,
-            &write.bytes,
-            write.permissions,
-        )?;
+        write_home_file(&write.path, home, paths, &write.bytes, write.permissions)?;
         state.record(write.id, &write.path, ContentHash::of(&write.bytes));
     }
     Ok(())

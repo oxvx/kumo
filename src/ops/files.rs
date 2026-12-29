@@ -10,6 +10,7 @@ use crate::data::manifest::Manifest;
 use crate::data::syntax::dotenv::Assigned;
 use crate::data::syntax::{Syntax, Unreadable};
 use crate::data::{codec, entry_file, store_file};
+use crate::env::Paths;
 use crate::fs;
 use crate::fs::home::{FileId, HomeFile, HomePath, file_id_of, read_home_file};
 use crate::git::Git;
@@ -236,7 +237,6 @@ fn catalog_group(path: &HomePath) -> Group {
 /// judge them, and a problem with one of them is kept in its row.
 pub fn list_files(ctx: &Ctx, typed: &[HomePath]) -> Result<Vec<FileRow>> {
     let home = &ctx.env().home;
-    let data_repo = &ctx.paths().repo;
     let entries = tracked_entries(ctx)?;
     let tracked: Vec<(&Entry, Option<FileId>)> = entries
         .values()
@@ -262,7 +262,7 @@ pub fn list_files(ctx: &Ctx, typed: &[HomePath]) -> Result<Vec<FileRow>> {
         if seen.contains(&path.folded()) {
             continue;
         }
-        let state = file_state(&path, home, data_repo, &tracked);
+        let state = file_state(&path, home, ctx.paths(), &tracked);
         if offered && state == FileState::Missing {
             continue;
         }
@@ -281,10 +281,10 @@ pub fn list_files(ctx: &Ctx, typed: &[HomePath]) -> Result<Vec<FileRow>> {
 fn file_state(
     path: &HomePath,
     home: &Path,
-    data_repo: &Path,
+    paths: &Paths,
     tracked: &[(&Entry, Option<FileId>)],
 ) -> FileState {
-    match read_home_file(path, home, data_repo) {
+    match read_home_file(path, home, paths) {
         Ok(file) => {
             if let Some((entry, _)) = tracked.iter().find(|(_, id)| *id == Some(file.file_id)) {
                 return FileState::SameFileAs(entry.path.clone());
@@ -321,7 +321,7 @@ pub fn apply(
         return Err(Error::NothingToCommit);
     }
     let start = StartingHead::read(ctx)?;
-    let data_repo = &ctx.paths().repo;
+    let paths = ctx.paths();
     let home = &ctx.env().home;
     let Tracked {
         sealed_key,
@@ -334,10 +334,10 @@ pub fn apply(
         .filter(|(id, _)| !changes.untrack.contains(id))
         .map(|(_, entry)| entry)
         .collect();
-    let files = read_new_files(home, data_repo, &staying, &changes.add)?;
+    let files = read_new_files(home, paths, &staying, &changes.add)?;
     check_entry_count(staying.len() + files.len(), Source::Change)?;
-    let mut state = State::load(&ctx.paths().state)?;
-    let new = new_entries(data_repo, &entries, changes, &files)?;
+    let mut state = State::load(&paths.state)?;
+    let new = new_entries(&paths.repo, &entries, changes, &files)?;
     for NewEntry { entry, file, .. } in &new {
         codec::check_encodable(entry, &file.bytes)?;
         check_entry_file(entry)?;
@@ -412,14 +412,14 @@ fn untracked_paths(entries: &BTreeMap<EntryId, Entry>, ids: &[EntryId]) -> Resul
 /// paths ignoring ASCII case, and the files the paths lead to.
 fn read_new_files(
     home: &Path,
-    data_repo: &Path,
+    paths: &Paths,
     staying: &[&Entry],
     add: &[NewFile],
 ) -> Result<Vec<HomeFile>> {
     let mut files: Vec<HomeFile> = Vec::with_capacity(add.len());
     for new_file in add {
         let path = &new_file.path;
-        let file = read_home_file(path, home, data_repo)?;
+        let file = read_home_file(path, home, paths)?;
         let same = |other: &HomePath, other_file: Option<FileId>| {
             other.folded() == path.folded() || other_file == Some(file.file_id)
         };
@@ -462,7 +462,7 @@ struct Encoded {
 /// The entries of `changes.add`, whose home files are `files`, each with a new id that is not one
 /// of `entries` or `changes.untrack`.
 fn new_entries<'f>(
-    data_repo: &Path,
+    repo: &Path,
     entries: &BTreeMap<EntryId, Entry>,
     changes: &Changes,
     files: &'f [HomeFile],
@@ -470,7 +470,7 @@ fn new_entries<'f>(
     let mut taken: BTreeSet<EntryId> = entries.keys().chain(&changes.untrack).copied().collect();
     let mut new = Vec::with_capacity(files.len());
     for (new_file, file) in changes.add.iter().zip(files) {
-        let id = unused_id(data_repo, &taken)?;
+        let id = unused_id(repo, &taken)?;
         taken.insert(id);
         let entry = Entry {
             path: new_file.path.clone(),
@@ -539,14 +539,13 @@ fn upstream_has_sealed_key(git: &Git) -> Result<bool> {
     }
 }
 
-/// A new entry id that is not in `taken` and whose entry and store files do not exist in
-/// `data_repo`.
-fn unused_id(data_repo: &Path, taken: &BTreeSet<EntryId>) -> Result<EntryId> {
+/// A new entry id that is not in `taken` and whose entry and store files do not exist in `repo`.
+fn unused_id(repo: &Path, taken: &BTreeSet<EntryId>) -> Result<EntryId> {
     loop {
         let id = EntryId::generate()?;
         if !taken.contains(&id)
-            && !fs::exists_no_follow(&data_repo.join(entry_file(id)))?
-            && !fs::exists_no_follow(&data_repo.join(store_file(id)))?
+            && !fs::exists_no_follow(&repo.join(entry_file(id)))?
+            && !fs::exists_no_follow(&repo.join(store_file(id)))?
         {
             return Ok(id);
         }

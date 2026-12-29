@@ -484,7 +484,7 @@ fn a_recorded_hash_for_another_path_is_not_used() {
     let w = World::new();
     let mut state = w.b.state();
     state.record(w.zshrc, &home_path(".moved"), ContentHash::of(b"zsh 1\n"));
-    state.save(&w.b_ctx.paths().state).unwrap();
+    state.save(w.b_ctx.paths()).unwrap();
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     sync_confirming(&w.a_ctx);
 
@@ -506,7 +506,7 @@ fn a_missing_base_commit_does_not_lose_the_recorded_hashes() {
     let w = World::new();
     let mut state = w.b.state();
     state.base_commit = Some("0".repeat(40).parse::<CommitId>().unwrap());
-    state.save(&w.b_ctx.paths().state).unwrap();
+    state.save(w.b_ctx.paths()).unwrap();
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     sync_confirming(&w.a_ctx);
 
