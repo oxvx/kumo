@@ -65,6 +65,11 @@ pub fn write_private_replacing_links(path: &Path, bytes: &[u8], tmp: &Path) -> R
     replace(path, bytes, Permissions::PRIVATE, tmp)
 }
 
+/// Checks that a file can be created in `dir`, by creating an empty one and removing it.
+pub(crate) fn check_writable(dir: &Path) -> Result<()> {
+    TempFile::create(dir).map(drop)
+}
+
 /// Replaces whatever is at `target`, whose directory must exist.
 fn replace(target: &Path, bytes: &[u8], permissions: Permissions, tmp: &Path) -> Result<()> {
     replace_with(target, bytes, permissions, tmp, |from, to| {
@@ -332,6 +337,20 @@ mod tests {
         }
         assert_eq!(read(&root.join("file")), b"x");
         assert_eq!(names(&root.join("tmp")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn checking_a_folder_leaves_nothing_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        check_writable(dir.path()).unwrap();
+        assert_eq!(names(dir.path()), Vec::<String>::new());
+        assert!(matches!(
+            check_writable(&dir.path().join("missing")),
+            Err(Error::Io {
+                action: "create",
+                ..
+            })
+        ));
     }
 
     #[test]

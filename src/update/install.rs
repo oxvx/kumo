@@ -6,16 +6,10 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::env::Env;
-use crate::fs::{PendingDir, Permissions, atomic, sync_dir};
+use crate::fs::{PendingDir, Permissions, atomic, root};
 use crate::proc::{Limited, Limits, Running};
 use crate::update::{Version, record, release};
 use crate::{Error, Result};
-
-/// The temporary folder of an update is named `<TEMP_PREFIX><16 hex>`.
-const TEMP_PREFIX: &str = ".kumo-update-";
-
-/// How old the temporary folder of another update must be to be removed: more than an update takes.
-const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The name of the program in the archive of a release.
 const PROGRAM: &str = "kumo";
@@ -47,7 +41,8 @@ pub enum Updated {
 /// file it points to is replaced.
 ///
 /// The archive must have the SHA-256 GitHub gives for it, and its program must run and name the
-/// version of the release. When this fails, the program is as it was before.
+/// version of the release. Nothing is downloaded when the folder of the program cannot be written.
+/// When this fails, the program is as it was before, unless only syncing its folder failed.
 pub fn install_latest(env: &Env, running: &Running) -> Result<Updated> {
     let release = release::latest(env, running)?;
     let _ = record::checked(env, Some(release.version));
@@ -55,9 +50,10 @@ pub fn install_latest(env: &Env, running: &Running) -> Result<Updated> {
         return Ok(Updated::UpToDate);
     }
     let program = program(env)?;
-    let dir = program.parent().unwrap_or(&program);
-    remove_leftovers(env, dir);
-    let pending = PendingDir::create(dir, TEMP_PREFIX)?;
+    atomic::check_writable(program.parent().unwrap_or(&program))?;
+    let paths = env.paths();
+    root::create(&paths)?;
+    let pending = PendingDir::create(&paths.tmp, root::UPDATE_PREFIX)?;
     let archive = pending.path().join("archive");
     let bytes = release.archive(env, running)?;
     std::fs::write(&archive, bytes).map_err(Error::io("write", &archive))?;
@@ -69,9 +65,7 @@ pub fn install_latest(env: &Env, running: &Running) -> Result<Updated> {
     if running.is_stopped() {
         return Err(Error::Quitting);
     }
-    std::fs::rename(&new, &program).map_err(Error::io("replace", &program))?;
-    // The program is already replaced.
-    let _ = sync_dir(dir);
+    atomic::write(&program, &bytes, mode, &paths.tmp)?;
     Ok(Updated::Installed {
         version: release.version,
         program,
@@ -83,25 +77,6 @@ fn program(env: &Env) -> Result<PathBuf> {
     let not_found = || Error::io("find", Path::new(PROGRAM))(ErrorKind::NotFound.into());
     let exe = env.current_exe.as_deref().ok_or_else(not_found)?;
     exe.canonicalize().map_err(Error::io("find", exe))
-}
-
-/// Removes the temporary folders in `dir` that updates ended by force left there.
-fn remove_leftovers(env: &Env, dir: &Path) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let ours = name
-            .to_str()
-            .and_then(|name| name.strip_prefix(TEMP_PREFIX))
-            .is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()));
-        let old = || {
-            let metadata = entry.metadata().ok()?;
-            let age = env.now().duration_since(metadata.modified().ok()?).ok()?;
-            Some(metadata.is_dir() && age >= LEFTOVER_AGE)
-        };
-        if ours && old() == Some(true) {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
 }
 
 /// The program in `archive`. `tar` writes the contents of a regular file only, so a link or a

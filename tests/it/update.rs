@@ -123,7 +123,7 @@ impl Fake {
     }
 
     /// Runs an update, which must fail, and checks that the program is as it was and that nothing
-    /// is left next to it.
+    /// is left behind.
     fn refused(&self) -> Error {
         let error = self.install().unwrap_err();
         self.assert_not_replaced();
@@ -132,7 +132,12 @@ impl Fake {
 
     fn assert_not_replaced(&self) {
         assert_eq!(std::fs::read(self.path("bin/kumo")).unwrap(), OLD_PROGRAM);
+        self.assert_nothing_left();
+    }
+
+    fn assert_nothing_left(&self) {
         assert_eq!(names_in(&self.path("bin")), ["kumo"]);
+        assert_eq!(names_in(&self.env.paths().tmp), Vec::<String>::new());
     }
 
     fn check(&self) {
@@ -168,7 +173,7 @@ fn an_update_replaces_the_program() {
             program: program.clone(),
         }
     );
-    assert_eq!(names_in(&fake.path("bin")), ["kumo"]);
+    fake.assert_nothing_left();
     let mode = std::fs::metadata(&program).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o755);
     let out = Command::new(&program).arg("--version").output().unwrap();
@@ -428,7 +433,7 @@ fn a_folder_that_cannot_be_written_is_told_before_the_download() {
         matches!(
             &error,
             Error::Io {
-                action: "create directory",
+                action: "create",
                 ..
             }
         ),
@@ -496,26 +501,6 @@ fn an_update_stopped_during_the_last_check_replaces_nothing() {
 }
 
 #[test]
-fn only_old_folders_of_other_updates_are_removed() {
-    let mut fake = Fake::new();
-    let kept = [
-        ".kumo-update-0123",
-        ".kumo-update-0123456789abcdeg",
-        "kumo",
-        "other",
-    ];
-    for name in [kept[0], kept[1], kept[3], ".kumo-update-0123456789abcdef"] {
-        std::fs::create_dir(fake.path("bin").join(name)).unwrap();
-        std::fs::write(fake.path("bin").join(name).join("file"), "").unwrap();
-    }
-    fake.install().unwrap();
-    assert_eq!(names_in(&fake.path("bin")).len(), 5);
-    fake.later(Duration::from_secs(25 * 60 * 60));
-    fake.install().unwrap();
-    assert_eq!(names_in(&fake.path("bin")), kept);
-}
-
-#[test]
 fn a_folder_that_is_not_kumos_stops_the_check_and_is_left_alone() {
     let fake = Fake::new();
     let root = fake.env.paths().root;
@@ -524,6 +509,8 @@ fn a_folder_that_is_not_kumos_stops_the_check_and_is_left_alone() {
     fake.check();
     assert_eq!(fake.requests(), 0);
     assert!(skip(&fake.env, NEW.parse().unwrap()).is_err());
+    let error = fake.install().unwrap_err();
+    assert!(matches!(error, Error::LocalNotADataRepo), "{error:?}");
     assert_eq!(names_in(&root), ["notes"]);
 }
 
@@ -538,6 +525,22 @@ fn a_check_is_recorded_through_a_link_at_the_folder_of_kumo() {
     assert_eq!(fake.requests(), 1);
     assert!(newer(&fake.env).is_some());
     assert!(real.join("update.json").is_file());
+}
+
+#[test]
+fn an_update_does_not_follow_a_link_at_the_folder_of_temporary_files() {
+    let fake = Fake::new();
+    let paths = fake.env.paths();
+    std::fs::create_dir(&paths.root).unwrap();
+    std::fs::write(paths.root.join(".gitignore"), "*\n").unwrap();
+    let outside = fake.path("outside");
+    std::fs::create_dir(&outside).unwrap();
+    symlink(&outside, &paths.tmp).unwrap();
+    let error = fake.install().unwrap_err();
+    assert!(matches!(error, Error::Io { .. }), "{error:?}");
+    // Only the version was asked for, not the archive.
+    assert_eq!(fake.requests(), 1);
+    assert_eq!(names_in(&outside), Vec::<String>::new());
 }
 
 #[test]

@@ -24,6 +24,9 @@ const GITIGNORE: &str = "*\n";
 /// The clone of a first run in the folder of temporary files is named `<CLONE_PREFIX><16 hex>`.
 pub(crate) const CLONE_PREFIX: &str = "init-";
 
+/// The files of an update are in a folder named `<UPDATE_PREFIX><16 hex>`.
+pub(crate) const UPDATE_PREFIX: &str = "update-";
+
 /// How old an item written without the lock must be to be removed: more than writing it takes.
 const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -91,8 +94,9 @@ fn remove_leftover(entry: &DirEntry, now: SystemTime) {
         .and_then(|modified| now.duration_since(modified).ok())
         .is_some_and(|age| age >= LEFTOVER_AGE);
     let clone = has_id(name, CLONE_PREFIX, "");
+    let update = has_id(name, UPDATE_PREFIX, "");
     let file = has_id(name, atomic::TEMP_PREFIX, atomic::TEMP_SUFFIX);
-    if metadata.is_dir() && clone {
+    if metadata.is_dir() && (clone || update && old) {
         let _ = std::fs::remove_dir_all(entry.path());
     } else if metadata.is_file() && file && old {
         let _ = std::fs::remove_file(entry.path());
@@ -216,6 +220,7 @@ mod tests {
         let id = "0123456789abcdef";
         let removed = [
             (format!("init-{id}"), true, Duration::ZERO),
+            (format!("update-{id}"), true, old),
             (format!(".kumo-{id}.tmp"), false, old),
         ];
         let kept = [
@@ -223,6 +228,8 @@ mod tests {
             ("init-0123".to_owned(), true, old),
             ("init-0123456789abcdeg".to_owned(), true, old),
             ("init-1123456789abcdef".to_owned(), false, old),
+            ("update-1123456789abcdef".to_owned(), true, new),
+            ("update-2123456789abcdef".to_owned(), false, old),
             (".kumo-1123456789abcdef.tmp".to_owned(), false, new),
             (".kumo-2123456789abcdef.tmp".to_owned(), true, old),
             (".kumo-0123456789abcdef".to_owned(), false, old),
