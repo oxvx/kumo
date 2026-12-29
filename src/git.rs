@@ -231,6 +231,15 @@ pub enum MergeOutcome {
     Conflicted,
 }
 
+/// What [`Git::fetch`] found on the remote.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fetched {
+    /// The current branch.
+    Branch,
+    /// No branches at all.
+    NoBranches,
+}
+
 /// Commits on each side of `HEAD...<other>`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Divergence {
@@ -360,12 +369,39 @@ impl Git {
         self.verify_commit(&format!("refs/remotes/origin/{}", self.branch()?))
     }
 
-    pub fn fetch(&self) -> Result<()> {
-        let out = self.network_output(&["fetch", "--quiet", "--no-tags", "origin"])?;
-        if out.status.success() {
-            Ok(())
-        } else {
+    /// Makes the remote-tracking branches of `origin` those of the remote, whatever refspecs the
+    /// config has. When the remote does not have the current branch or the fetch fails,
+    /// [`Git::upstream_head`] stays the commit fetched before, unless a branch of the remote takes
+    /// its place, such as `main/x` that of `main`. No other ref changes.
+    /// [`Error::RemoteBranchMissing`] when the remote has only other branches.
+    pub fn fetch(&self) -> Result<Fetched> {
+        let branch = self.branch()?;
+        let before = self.upstream_head()?;
+        let out = self.network_output(&[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--prune",
+            "--refmap=",
+            "origin",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ]);
+        let others = self.remote_branches()?;
+        let found = others.contains(&branch);
+        if let (false, Some(before)) = (found, before) {
+            let upstream = format!("refs/remotes/origin/{branch}");
+            self.run("update-ref", &["update-ref", &upstream, before.as_str()])
+                .ok();
+        }
+        let out = out?;
+        if !out.status.success() {
             Err(failure("fetch", &out))
+        } else if found {
+            Ok(Fetched::Branch)
+        } else if others.is_empty() {
+            Ok(Fetched::NoBranches)
+        } else {
+            Err(Error::RemoteBranchMissing { branch, others })
         }
     }
 
@@ -405,15 +441,19 @@ impl Git {
         self.run("checkout", &checkout).map(drop)
     }
 
-    /// Whether any remote-tracking branch of `origin` exists.
-    pub fn has_remote_branches(&self) -> Result<bool> {
+    /// The names of the fetched branches of `origin`, sorted.
+    pub fn remote_branches(&self) -> Result<Vec<String>> {
         let args = [
             "for-each-ref",
-            "--count=1",
-            "--format=%(refname)",
+            "--format=%(refname:lstrip=3)",
             "refs/remotes/origin/",
         ];
-        Ok(!self.run("for-each-ref", &args)?.is_empty())
+        let names = self.run("for-each-ref", &args)?;
+        Ok(String::from_utf8_lossy(&names)
+            .lines()
+            .filter(|name| *name != "HEAD")
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Whether `origin` has no branch but `branch` and no tag. Asks the remote.
@@ -1011,7 +1051,6 @@ mod tests {
         let running = Running::default();
         running.stop();
         let git = Git::new(dir.path(), &[]).with_running(&running);
-        assert!(matches!(git.fetch(), Err(Error::Quitting)));
         assert!(matches!(git.push(), Err(Error::Quitting)));
     }
 

@@ -491,8 +491,9 @@ fn new_entries<'f>(
 
 /// The stores of `new`, encoded with the data key `sealed_key` seals, the one of `HEAD`, unlocked
 /// with `session`, or, when there is none, with a new data key whose sealed key is returned for
-/// `kumo.toml`. [`Error::RemoteHasDataKey`] when the upstream already has one. Asks nothing when
-/// `new` is empty. `None` when the user cancels.
+/// `kumo.toml`. [`Error::RemoteHasDataKey`] when the upstream already has one, and
+/// [`Error::RemoteBranchMissing`] when the remote has only other branches. Asks nothing when `new`
+/// is empty. `None` when the user cancels.
 fn encode_new(
     ctx: &Ctx,
     sealed_key: Option<&SealedKey>,
@@ -536,10 +537,13 @@ fn encode_all(new: &[NewEntry<'_>], keys: &StoreKeys) -> Result<Vec<Vec<u8>>> {
 }
 
 /// Fetches, then whether the upstream's `kumo.toml` has a sealed key, once [`read_upstream`] has
-/// checked the upstream. When the fetch fails, the upstream fetched before is used; `false` when
-/// there is none.
+/// checked the upstream. When the fetch fails or the remote has no branches, the upstream fetched
+/// before is used; `false` when there is none. [`Error::RemoteBranchMissing`] when the remote has
+/// only other branches.
 fn upstream_has_sealed_key(git: &Git) -> Result<bool> {
-    git.fetch().ok();
+    if let Err(e @ Error::RemoteBranchMissing { .. }) = git.fetch() {
+        return Err(e);
+    }
     match git.upstream_head()? {
         Some(upstream) => Ok(read_upstream(git, &upstream)?.sealed_key.is_some()),
         None => Ok(false),

@@ -73,6 +73,53 @@ fn the_first_add_refuses_a_remote_that_has_a_data_key() {
 }
 
 #[test]
+fn the_first_add_refuses_a_remote_whose_branch_was_renamed() {
+    let (remote, a, a_ctx) = started();
+    let b = Machine::new("Test B");
+    let b_ctx = b.first_run(&remote);
+    add_first(&a, &a_ctx, &mut Session::default(), ".zshrc");
+    sync_confirming(&a_ctx);
+    remote.run_git(&["branch", "-m", "main", "trunk"]);
+
+    b.write_home(".bashrc", b"b\n", 0o600);
+    let before = snapshot(&b, &b_ctx);
+    let refused = add(
+        &b_ctx,
+        &mut Session::default(),
+        &mut ScriptedPrompts::new([]),
+        &home_path(".bashrc"),
+    );
+    assert!(
+        matches!(refused, Err(Error::RemoteBranchMissing { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(snapshot(&b, &b_ctx), before);
+}
+
+#[test]
+fn the_first_add_refuses_a_data_key_fetched_before_the_remote_was_emptied() {
+    let (remote, a, a_ctx) = started();
+    let b = Machine::new("Test B");
+    let b_ctx = b.first_run(&remote);
+    add_first(&a, &a_ctx, &mut Session::default(), ".zshrc");
+    sync_confirming(&a_ctx);
+    let cancelled = try_sync(&b_ctx, [pass(), Answer::Confirm(false)]).unwrap();
+    assert_eq!(cancelled, SyncOutcome::Cancelled);
+    remote.run_git(&["update-ref", "-d", "refs/heads/main"]);
+
+    b.write_home(".bashrc", b"b\n", 0o600);
+    assert!(matches!(
+        add(
+            &b_ctx,
+            &mut Session::default(),
+            &mut ScriptedPrompts::new([]),
+            &home_path(".bashrc")
+        ),
+        Err(Error::RemoteHasDataKey)
+    ));
+}
+
+#[test]
 fn a_failed_fetch_still_refuses_a_data_key_fetched_before() {
     let (remote, a, a_ctx) = started();
     let b = Machine::new("Test B");

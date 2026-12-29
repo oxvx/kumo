@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use kumo::Error;
 use kumo::data::KUMO_PATHS;
 use kumo::git::{
-    CommitId, Divergence, Git, ItemKind, ItemMode, MAX_BLOB_BYTES, MergeOutcome, ObjectId,
+    CommitId, Divergence, Fetched, Git, ItemKind, ItemMode, MAX_BLOB_BYTES, MergeOutcome, ObjectId,
 };
 use kumo::proc::Running;
 
@@ -125,6 +125,97 @@ fn pushed_commits_reach_another_machine() {
     a_git.push().unwrap();
     b_git.fetch().unwrap();
     assert_eq!(b_git.upstream_head().unwrap(), Some(second));
+}
+
+#[test]
+fn a_fetch_drops_branches_the_remote_lost_whatever_the_config_and_keeps_the_rest() {
+    let configs: [&[&[&str]]; 3] = [
+        &[],
+        &[&[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ]],
+        &[
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/heads/*",
+            ],
+            &["config", "fetch.pruneTags", "true"],
+            &["config", "remote.origin.tagOpt", "--tags"],
+        ],
+    ];
+    for config in configs {
+        let remote = Remote::new();
+        let Pair { b, b_git, .. } = shared(&remote);
+        b.run_git(&["branch", "side"]);
+        b.run_git(&["tag", "mine"]);
+        for args in config {
+            b.run_git(args);
+        }
+        let local = || b.run_git(&["for-each-ref", "refs/heads", "refs/tags"]);
+        let before = local();
+
+        // `main/x` cannot exist beside `main`.
+        remote.run_git(&["branch", "-m", "main", "moved"]);
+        remote.run_git(&["branch", "main/x", "moved"]);
+        remote.run_git(&["tag", "theirs", "moved"]);
+        match b_git.fetch() {
+            Err(Error::RemoteBranchMissing { branch, others }) => {
+                assert_eq!(branch, "main");
+                assert_eq!(others, ["main/x", "moved"], "{config:?}");
+            }
+            other => panic!("{config:?}: {other:?}"),
+        }
+        assert_eq!(b_git.upstream_head().unwrap(), None, "{config:?}");
+        assert_eq!(local(), before, "{config:?}");
+    }
+}
+
+#[test]
+fn a_fetch_keeps_the_upstream_fetched_before_when_the_remote_no_longer_has_it() {
+    let remote = Remote::new();
+    let Pair { b, b_git, .. } = shared(&remote);
+    let fetched = b_git.upstream_head().unwrap();
+    assert!(fetched.is_some());
+    let assert_kept = || assert_eq!(b_git.upstream_head().unwrap(), fetched);
+    assert_eq!(b_git.fetch().unwrap(), Fetched::Branch);
+
+    // git deletes `origin/main` before it refuses the commit, whose author line has no date.
+    remote.run_git(&["branch", "-m", "main", "trunk"]);
+    let tree = remote.run_git(&["rev-parse", "trunk^{tree}"]);
+    let malformed = format!("tree {tree}author A <a@example.com>\ncommitter A <a@example.com>\n\n");
+    let file = remote.path().join("malformed");
+    std::fs::write(&file, malformed).unwrap();
+    let hash = ["hash-object", "-t", "commit", "-w", "--literally"];
+    let commit = remote.run_git(&[&hash[..], &[file.to_str().unwrap()]].concat());
+    let commit = commit.trim_end();
+    remote.run_git(&["update-ref", "refs/heads/trunk", commit]);
+    assert!(matches!(b_git.fetch(), Err(Error::Git { .. })));
+    assert_kept();
+
+    remote.run_git(&["update-ref", "-d", "refs/heads/trunk"]);
+    for _ in 0..2 {
+        assert_eq!(b_git.fetch().unwrap(), Fetched::NoBranches);
+        assert_kept();
+    }
+
+    b.run_git(&["remote", "set-url", "origin", "/nonexistent/remote.git"]);
+    assert!(matches!(b_git.fetch(), Err(Error::Git { .. })));
+    assert_kept();
+}
+
+#[test]
+fn a_remote_branch_whose_name_differs_only_in_case_is_another_branch() {
+    let remote = Remote::new();
+    let p = shared(&remote);
+    remote.run_git(&["branch", "-m", "main", "moved"]);
+    remote.run_git(&["branch", "-m", "moved", "Main"]);
+    match p.b_git.fetch() {
+        Err(Error::RemoteBranchMissing { others, .. }) => assert_eq!(others, ["Main"]),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -552,15 +643,21 @@ fn restore_to_head_with_no_paths_deletes_nothing() {
 }
 
 #[test]
-fn has_remote_branches_after_a_push() {
+fn remote_branches_are_named_without_the_head_of_the_remote() {
     let remote = Remote::new();
     let a = Machine::new("Test A");
     let a_git = a.clone_remote(&remote);
-    assert!(!a_git.has_remote_branches().unwrap());
+    assert_eq!(a_git.remote_branches().unwrap(), [""; 0]);
     commit_file(&a, &a_git, "a", b"1\n", "First");
     a_git.push().unwrap();
     let b = Machine::new("Test B");
-    assert!(b.clone_remote(&remote).has_remote_branches().unwrap());
+    let b_git = b.clone_remote(&remote);
+    assert_eq!(
+        b.run_git(&["symbolic-ref", "refs/remotes/origin/HEAD"])
+            .trim_end(),
+        "refs/remotes/origin/main"
+    );
+    assert_eq!(b_git.remote_branches().unwrap(), ["main"]);
 }
 
 #[test]

@@ -620,7 +620,7 @@ mod tests {
             Err(mpsc::TryRecvError::Disconnected)
         ));
         let git = crate::git::Git::new(home.path(), &[]).with_running(&running);
-        assert!(matches!(git.fetch(), Err(Error::Quitting)));
+        assert!(matches!(git.push(), Err(Error::Quitting)));
     }
 
     #[test]

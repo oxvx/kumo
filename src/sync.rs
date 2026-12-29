@@ -221,7 +221,7 @@ pub struct SyncPlan {
     pub merged: Vec<Merged>,
     /// The commits the sync pushes to the remote branch (`ahead`), counting the commit of the sent
     /// files and the merge commit, and the commits it takes from the remote branch (`behind`).
-    /// `None` when the remote branch has no commits.
+    /// `None` when the remote has no branches.
     pub divergence: Option<Divergence>,
     /// The entries of the merge whose encryption it weakens, in the order of their paths.
     pub weakened: Vec<Weakened>,
@@ -233,7 +233,7 @@ pub struct SyncPlan {
 impl SyncPlan {
     /// Whether the user is asked before the sync goes ahead: when the plan sends, receives,
     /// forgets, resolves, merges or tracks again an entry, when it weakens the encryption of an
-    /// entry, when it pushes or pulls a commit, or when the remote branch has no commits.
+    /// entry, when it pushes or pulls a commit, or when the remote has no branches.
     fn needs_confirmation(&self) -> bool {
         !(self.send.is_empty()
             && self.receive.is_empty()

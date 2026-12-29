@@ -76,7 +76,7 @@ pub fn first_run(
         other => other?,
     };
     let (state, initialized) = match git.head()? {
-        None if git.has_remote_branches()? => return Err(Error::NotADataRepo),
+        None if !git.remote_branches()?.is_empty() => return Err(Error::NotADataRepo),
         None => (commit_initial(&git, &machine_name, &paths.tmp)?, true),
         Some(head) => match starter_files(&git, &head)? {
             Some(files) if !prompts.remove_files(&files) => return Ok(None),

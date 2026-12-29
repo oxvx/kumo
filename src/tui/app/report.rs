@@ -8,7 +8,7 @@ use super::files::{Item, unencrypted_secrets};
 use super::{Note, diff};
 use crate::data::KUMO_PATHS;
 use crate::data::entry::Encryption;
-use crate::error::printable;
+use crate::error::{first_three, printable};
 use crate::fs::home::HomePath;
 use crate::ops::convert::{Converted, Inspection};
 use crate::ops::files::{Applied, FileState, Scan, Variable, Variables};
@@ -197,6 +197,10 @@ const REMOTE_KEY_HINT: &str = undo_on_the_remote!("kumo cannot follow a key chan
 
 /// What a cancelled first run, sync, apply of the files or change of an encryption tells the user.
 pub(crate) const CANCELLED: &str = "Cancelled. Nothing was changed.";
+
+/// The warning of a sync plan when the remote has no branches.
+const EMPTY_REMOTE: &str = "The remote is empty. Sync pushes every commit of this Mac again, with \
+                            earlier versions of its files. Make sure that the remote is private.";
 
 /// What Sync does after one file is committed.
 const COMMITTED_HINT: &str = "It is committed on this Mac. Sync sends it to the remote.";
@@ -402,7 +406,7 @@ impl Report {
 /// The counts and paths of `plan` when it moves, resolves, merges or tracks again any file, with a
 /// note on each forgotten file edited on this Mac, the resolved, the merged and then the entries
 /// tracked again following the other paths, then its warnings, then the commits it pushes and
-/// pulls when there are any, or that the remote has none.
+/// pulls when there are any, or [`EMPTY_REMOTE`] when the remote has no branches.
 pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
     let mut notes = Vec::new();
     let [send, receive, forget] = unresolved(plan);
@@ -466,7 +470,7 @@ pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
             count(divergence.ahead, "commit"),
             count(divergence.behind, "commit")
         ))),
-        None => notes.push(Note::Info("The remote has no commits yet.".to_owned())),
+        None => notes.push(Note::Warning(EMPTY_REMOTE.to_owned())),
     }
     if any_forget {
         notes.push(Note::Hint(
@@ -854,16 +858,9 @@ fn values_left_warnings(
     warnings
 }
 
-/// The first three of `names`, then how many more there are, printable.
+/// [`first_three`] of `names`, printable.
 fn named<S: AsRef<str>>(names: &[S]) -> String {
-    const NAMED: usize = 3;
-    let shown: Vec<&str> = names.iter().take(NAMED).map(AsRef::as_ref).collect();
-    let shown = shown.join(", ");
-    let names = match names.len().saturating_sub(NAMED) {
-        0 => shown,
-        more => format!("{shown} and {more} more"),
-    };
-    printable(&names)
+    printable(&first_three(names))
 }
 
 /// The paths `plan` sends, receives and forgets, in that order, without its resolved entries.
@@ -944,6 +941,10 @@ fn hint(error: &Error) -> Option<&'static str> {
         Error::RemoteDetachedHead => Some(
             "Point the remote's HEAD at a branch with git symbolic-ref HEAD refs/heads/<branch>, \
              or use another remote.",
+        ),
+        Error::RemoteBranchMissing { .. } => Some(
+            "Nothing was changed. If the branch was renamed on the remote, run git -C ~/.kumo/repo \
+             branch -m <branch> with its new name, then try again. Otherwise check the remote URL.",
         ),
         Error::Locked { .. } => Some("Quit the other kumo first."),
         Error::CredentialsInUrl => Some(
@@ -1363,8 +1364,13 @@ mod tests {
     }
 
     #[test]
-    fn the_command_line_tools_and_detached_heads_get_the_command_that_fixes_them() {
+    fn missing_tools_missing_branches_and_detached_heads_get_the_command_that_fixes_them() {
         let hint = |error| Report::from_error(&error).hint.unwrap();
+        let missing = Error::RemoteBranchMissing {
+            branch: "main".to_owned(),
+            others: vec!["trunk".to_owned()],
+        };
+        assert!(hint(missing).contains("git -C ~/.kumo/repo branch -m <branch>"));
         assert!(hint(Error::DeveloperToolsMissing).contains("xcode-select --install"));
         assert!(hint(Error::DetachedHead).contains("git -C ~/.kumo/repo switch <branch>"));
         assert!(
@@ -1757,7 +1763,7 @@ mod tests {
                     "merge   ~/.g: edits from this Mac and the synced version combined, 0600 → 0640"
                         .to_owned()
                 ),
-                Note::Info("The remote has no commits yet.".to_owned()),
+                Note::Warning(EMPTY_REMOTE.to_owned()),
             ]
         );
         assert_eq!(
@@ -1779,7 +1785,7 @@ mod tests {
                 Note::Detail(
                     "merge   ~/.f: edits from this Mac and the remote combined".to_owned()
                 ),
-                Note::Info("The remote has no commits yet.".to_owned()),
+                Note::Warning(EMPTY_REMOTE.to_owned()),
                 Note::Hint("Forgotten entries are no longer synced; their files stay."),
             ]
         );

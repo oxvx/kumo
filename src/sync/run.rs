@@ -14,7 +14,7 @@ use crate::data::entry::{Entry, EntryId};
 use crate::data::{self, codec};
 use crate::env::Paths;
 use crate::fs::home::{HomeFile, HomePath, check_write_target, read_home_file_if_present};
-use crate::git::{CommitId, Divergence, Git, MergeOutcome};
+use crate::git::{CommitId, Divergence, Fetched, Git, MergeOutcome};
 use crate::state::State;
 use crate::sync::apply::{self, HashRecord, HomeActions, HomeWrite};
 use crate::sync::backup::Backups;
@@ -38,14 +38,15 @@ use crate::{Error, Result, Source};
 /// line by line or its version to keep asked for, before anything else changes; cancelling any
 /// question changes nothing else. Nothing is asked when already up to date. Confirmation is asked
 /// when there is anything to send, receive, forget, resolve, merge or track again, when the merge
-/// weakens the encryption of an entry, when it pushes or pulls a commit, or when the remote branch
-/// has no commits. The plan to confirm also names the home files to send that leave secrets
-/// readable on the remote that `HEAD` did not ([`exposure::exposed`]); a store at `HEAD` read for
-/// that comparison that does not decode stops the sync. Each home file a write replaces is first
-/// copied to this sync's backup folder; a failed copy fails the write. When every home file is
-/// applied without error, [`State::base_commit`] moves to `HEAD`. An error after the first copy
-/// comes with the backups made ([`SyncFailure::backups`]). A home file to send that its entry's
-/// encryption cannot encode is refused as soon as the send is decided, before any later
+/// weakens the encryption of an entry, when it pushes or pulls a commit, or when the remote has no
+/// branches; a remote that has only other branches stops the sync
+/// ([`Error::RemoteBranchMissing`]). The plan to confirm also names the home files to send that
+/// leave secrets readable on the remote that `HEAD` did not ([`exposure::exposed`]); a store at
+/// `HEAD` read for that comparison that does not decode stops the sync. Each home file a write
+/// replaces is first copied to this sync's backup folder; a failed copy fails the write. When every
+/// home file is applied without error, [`State::base_commit`] moves to `HEAD`. An error after the
+/// first copy comes with the backups made ([`SyncFailure::backups`]). A home file to send that its
+/// entry's encryption cannot encode is refused as soon as the send is decided, before any later
 /// question. The home files to send are encoded before the confirmation, and refused there
 /// when an entry file or a store would be too large, or the commit of the sends or the merge would
 /// pass the limits on entries and stores. Until the last question is answered, old backup folders
@@ -61,7 +62,7 @@ pub fn run_sync(
     let start = StartingHead::read(ctx)?;
     backups.prune();
     let git = ctx.git();
-    git.fetch()?;
+    let remote_empty = git.fetch()? == Fetched::NoBranches;
     let sides = Sides::read(git, start.commit().ok_or(Error::NotADataRepo)?)?;
 
     let home = &ctx.env().home;
@@ -75,7 +76,7 @@ pub fn run_sync(
         predicted,
     };
     let mut state = State::load(&paths.state)?;
-    if is_up_to_date(&sides, &state, &parts.predicted) {
+    if !remote_empty && is_up_to_date(&sides, &state, &parts.predicted) {
         start.clean(ctx)?;
         save_last_sync(ctx, &mut state)?;
         return Ok(SyncOutcome::UpToDate);
@@ -109,7 +110,9 @@ pub fn run_sync(
         None => Vec::new(),
     };
     check_send_limits(&sides, &actions, &stores)?;
-    if let Some(upstream) = &sides.upstream {
+    if let Some(upstream) = &sides.upstream
+        && !remote_empty
+    {
         let sends = !actions.to_send.is_empty();
         actions.plan.divergence = Some(planned_divergence(git.divergence(upstream)?, sends));
     }
@@ -144,7 +147,7 @@ pub fn run_sync(
             let synced_head = git.head()?;
             state.base_commit.clone_from(&synced_head);
             state.save(paths)?;
-            if sides.upstream != synced_head {
+            if remote_empty || sides.upstream != synced_head {
                 git.push()?;
             }
             save_last_sync(ctx, &mut state)

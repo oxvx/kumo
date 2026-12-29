@@ -2522,13 +2522,17 @@ fn a_plan_notes_the_forgotten_files_changed_on_this_mac() {
 }
 
 #[test]
-fn a_plan_without_remote_commits_says_so() {
+fn a_plan_for_an_empty_remote_warns_that_everything_is_pushed_again() {
     let mut app = asking(Question::Confirm(SyncPlan::default()));
     assert_eq!(
         app.take_notes(),
         [
             Note::Heading("Sync"),
-            Note::Info("The remote has no commits yet.".to_owned())
+            Note::Warning(
+                "The remote is empty. Sync pushes every commit of this Mac again, with earlier \
+                 versions of its files. Make sure that the remote is private."
+                    .to_owned()
+            )
         ]
     );
 }

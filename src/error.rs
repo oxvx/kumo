@@ -204,6 +204,14 @@ pub enum Error {
     #[error("the HEAD of the remote is not on a branch")]
     RemoteDetachedHead,
 
+    /// `others` are the branches the remote has, at least one.
+    #[error(
+        "the remote has no branch '{}'; it has {}",
+        shown(branch),
+        branch_list(others)
+    )]
+    RemoteBranchMissing { branch: String, others: Vec<String> },
+
     #[error("this Mac has no name yet")]
     MachineNotSet,
 
@@ -334,6 +342,23 @@ fn shown(text: impl Display) -> String {
     text.to_string().escape_debug().to_string()
 }
 
+/// [`first_three`] of `names`, each quoted.
+fn branch_list(names: &[String]) -> String {
+    let quoted: Vec<String> = names.iter().map(|n| format!("'{}'", shown(n))).collect();
+    first_three(&quoted)
+}
+
+/// The first three of `names`, then how many more there are.
+pub(crate) fn first_three<S: AsRef<str>>(names: &[S]) -> String {
+    const NAMED: usize = 3;
+    let first: Vec<&str> = names.iter().take(NAMED).map(AsRef::as_ref).collect();
+    let first = first.join(", ");
+    match names.len().saturating_sub(NAMED) {
+        0 => first,
+        more => format!("{first} and {more} more"),
+    }
+}
+
 /// Unicode's bidirectional control characters.
 const DIRECTION_MARKS: [char; 12] = [
     '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}',
@@ -403,6 +428,23 @@ mod tests {
         assert_eq!(
             locked.to_string(),
             "another kumo is running; ~/.kumo is locked"
+        );
+    }
+
+    #[test]
+    fn a_missing_remote_branch_names_at_most_three_others() {
+        let message = |others: &[&str]| {
+            let others = others.iter().map(|&name| name.to_owned()).collect();
+            let branch = "main".to_owned();
+            Error::RemoteBranchMissing { branch, others }.to_string()
+        };
+        assert_eq!(
+            message(&["a", "b/c", "d\u{202e}"]),
+            "the remote has no branch 'main'; it has 'a', 'b/c', 'd\\u{202e}'"
+        );
+        assert_eq!(
+            message(&["a", "b", "c", "d", "e"]),
+            "the remote has no branch 'main'; it has 'a', 'b', 'c' and 2 more"
         );
     }
 

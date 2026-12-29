@@ -274,11 +274,14 @@ fn received_files_name_the_permissions_they_had_and_get() {
 }
 
 #[test]
-fn a_remote_branch_without_commits_plans_no_commit_counts_and_is_pushed() {
+fn a_remote_without_branches_plans_no_commit_counts_and_is_pushed() {
     let w = World::new();
     w.remote.run_git(&["update-ref", "-d", "refs/heads/main"]);
-    w.b.run_git(&["update-ref", "-d", "refs/remotes/origin/main"]);
-    assert_eq!(w.b.git().upstream_head().unwrap(), None);
+    let state = w.b.state();
+    let declined = try_sync(&w.b_ctx, [pass(), Answer::Confirm(false)]).unwrap();
+    assert_eq!(declined, SyncOutcome::Cancelled);
+    assert_eq!(w.b.state(), state);
+    assert_eq!(w.remote.run_git(&["for-each-ref"]), "");
 
     let plan = sync_plan(&w.b_ctx, pass_and_confirm());
     assert_eq!(plan.divergence, None);
@@ -286,6 +289,53 @@ fn a_remote_branch_without_commits_plans_no_commit_counts_and_is_pushed() {
         w.remote.branch_tip("main"),
         w.b.git().head().unwrap().unwrap()
     );
+}
+
+#[test]
+fn commits_fetched_before_the_remote_was_emptied_are_merged_and_pushed() {
+    let w = World::new();
+    w.a.write_home(".zshrc", b"zsh 2\n", 0o600);
+    sync_confirming(&w.a_ctx);
+    let newest = w.remote.branch_tip("main");
+    let decline = || try_sync(&w.b_ctx, [pass(), Answer::Confirm(false)]).unwrap();
+    assert_eq!(decline(), SyncOutcome::Cancelled);
+    w.remote.run_git(&["update-ref", "-d", "refs/heads/main"]);
+    assert_eq!(decline(), SyncOutcome::Cancelled);
+
+    let plan = sync_plan(&w.b_ctx, pass_and_confirm());
+    assert_eq!(plan.receive, [home_path(".zshrc")]);
+    assert_eq!(plan.divergence, None);
+    assert_eq!(w.b.read_home(".zshrc").unwrap(), b"zsh 2\n");
+    assert_eq!(w.remote.branch_tip("main"), newest);
+    assert_eq!(try_sync(&w.b_ctx, []).unwrap(), SyncOutcome::UpToDate);
+}
+
+#[test]
+fn a_renamed_remote_branch_stops_the_sync_until_the_local_branch_has_its_name() {
+    let w = World::new();
+    w.remote.run_git(&["branch", "-m", "main", "trunk"]);
+    let tip = w.remote.branch_tip("trunk");
+    let state = w.b.state();
+    w.b.write_home(".zshrc", b"zsh 2\n", 0o600);
+
+    let err = try_sync(&w.b_ctx, []).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "the remote has no branch 'main'; it has 'trunk'"
+    );
+    assert_eq!(w.b.state(), state);
+    assert_eq!(w.remote.branch_tip("trunk"), tip);
+    assert_eq!(status(&w.b_ctx).unwrap().unpushed, Some(0));
+    w.b.assert_clean();
+
+    w.b.run_git(&["branch", "-m", "trunk"]);
+    let plan = sync_confirming(&w.b_ctx);
+    assert_eq!(plan.send, [home_path(".zshrc")]);
+    assert_eq!(
+        w.remote.branch_tip("trunk"),
+        w.b.git().head().unwrap().unwrap()
+    );
+    assert_eq!(try_sync(&w.b_ctx, []).unwrap(), SyncOutcome::UpToDate);
 }
 
 #[test]
