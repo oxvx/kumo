@@ -90,7 +90,7 @@ pub(crate) fn refusal_label(refusal: &Refusal) -> &'static str {
     match refusal {
         Refusal::NotAFile => "not a file",
         Refusal::TooLarge { .. } => "too large",
-        Refusal::InDataRepository => "in ~/.kumo",
+        Refusal::InRoot => "in ~/.kumo",
         Refusal::Other(_) => "unreadable",
     }
 }
@@ -102,7 +102,7 @@ pub(crate) fn refusal_sentence(path: &HomePath, refusal: &Refusal) -> String {
         Refusal::TooLarge { limit } => {
             format!("{path} is larger than {} MiB.", limit / (1024 * 1024))
         }
-        Refusal::InDataRepository => format!("{path} points into ~/.kumo."),
+        Refusal::InRoot => format!("{path} points into ~/.kumo."),
         Refusal::Other(message) => format!("{path} cannot be read: {message}."),
     }
 }

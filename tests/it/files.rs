@@ -166,10 +166,7 @@ fn a_file_tracked_at_another_path_and_typed_paths_are_shown() {
     );
     assert_eq!(state(".other"), Some(&FileState::Missing));
     assert_eq!(state(".TESTRC"), None, "the same path in another case");
-    assert_eq!(
-        state(".link"),
-        Some(&FileState::Refused(Refusal::InDataRepository))
-    );
+    assert_eq!(state(".link"), Some(&FileState::Refused(Refusal::InRoot)));
     assert!(
         matches!(
             state(".big"),

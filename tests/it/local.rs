@@ -48,19 +48,21 @@ fn machine_files_round_trip_under_the_lock() {
 }
 
 #[test]
-fn machine_files_need_the_machine_dir() {
+fn machine_files_need_the_folder_of_kumo_and_the_data_repository() {
     let home = tempfile::tempdir().unwrap();
     let paths = kumo::env::Paths::new(home.path());
-    std::fs::create_dir_all(paths.repo.join(".git")).unwrap();
 
     let config = Config {
         machine: "Test Machine".parse().unwrap(),
         theme: None,
     };
     assert!(matches!(config.save(&paths), Err(kumo::Error::Io { .. })));
+    assert!(!paths.root.exists());
+
+    std::fs::create_dir_all(&paths.repo).unwrap();
     assert!(matches!(
         State::default().save(&paths),
         Err(kumo::Error::Io { .. })
     ));
-    assert!(!paths.machine_dir.exists());
+    assert_eq!(std::fs::read_dir(&paths.repo).unwrap().count(), 0);
 }

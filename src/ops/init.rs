@@ -9,7 +9,7 @@ use crate::data::manifest::Manifest;
 use crate::data::{ATTRIBUTES_CONTENTS, ATTRIBUTES_FILE, MANIFEST_FILE};
 use crate::env::{Env, Paths};
 use crate::fs::lock::Lock;
-use crate::fs::{self, PendingDir, atomic};
+use crate::fs::{PendingDir, atomic, root};
 use crate::git::{CommitId, Git, ItemMode, TreeItem, parse};
 use crate::ops::visibility::{self, Visibility};
 use crate::proc::Running;
@@ -31,15 +31,18 @@ const STARTER_FILES: [&str; 6] = [
 /// Clones `url` into the data repository, names this machine `machine_name` and saves `theme`.
 /// The returned [`Ctx`] holds the lock. `running` stops the commands that use the network.
 /// Returns, before making anything, [`Error::CredentialsInUrl`] when an `http` or `https` URL has a
-/// user name or token in it, and [`Error::PublicRemote`] when anyone can read the remote.
+/// user name or token in it, [`Error::DataRepoExists`] when this machine is set up, and the errors
+/// of [`root::is_set_up`]. Returns [`Error::Locked`] while another kumo holds the lock, and
+/// [`Error::PublicRemote`], before cloning, when anyone can read the remote.
 ///
-/// Everything happens in a temporary directory next to the data repository, which is renamed into
-/// place only at the end: when this returns an error or `None` before the rename, nothing is left
-/// in the home directory. A remote with no branches is initialized and pushed. So is a remote that
-/// has only [`starter_files`], in a commit that removes them, once `prompts` agrees; `None` when
-/// it does not. Otherwise its `HEAD` must be a branch whose commit passes the checks every commit
-/// read from the remote passes, with a `kumo.toml` in a format this build reads, before any of its
-/// files is checked out, and the state starts at that commit with nothing recorded.
+/// The clone is made in the folder of temporary files and renamed to [`Paths::repo`] only at the
+/// end: when this returns an error or `None` before the rename, the clone is removed and this
+/// machine is not set up. The lock is held from before the clone is made. A remote with no branches
+/// is initialized and pushed. So is a remote that has only [`starter_files`], in a commit that
+/// removes them, once `prompts` agrees; `None` when it does not. Otherwise its `HEAD` must be a
+/// branch whose commit passes the checks every commit read from the remote passes, with a
+/// `kumo.toml` in a format this build reads, before any of its files is checked out, and the state
+/// starts at that commit with nothing recorded.
 pub fn first_run(
     env: &Env,
     kdf: KdfParams,
@@ -53,35 +56,31 @@ pub fn first_run(
         return Err(Error::CredentialsInUrl);
     }
     let paths = env.paths();
-    ensure_absent(&paths.repo)?;
+    ensure_not_set_up(&paths)?;
+    root::create(&paths)?;
+    let lock = Lock::acquire(&paths.lock)?;
+    // Another kumo may have finished its first run before the lock was held.
+    ensure_not_set_up(&paths)?;
     let visibility = visibility::check(env, url, running)?;
     if visibility == Visibility::Public {
         return Err(Error::PublicRemote);
     }
-    let pending = PendingDir::create(&env.home, ".kumo-init-")?;
+    let pending = PendingDir::create(&paths.tmp, root::CLONE_PREFIX)?;
     let git = Git::clone_repo(url, pending.path(), &env.git_env, running)?;
     if visibility == Visibility::Unknown {
         prompts.visibility_unknown();
     }
-    let pending_paths = Paths::of_repo(pending.path());
-    let lock = Lock::acquire(&pending_paths.lock)?;
     match git.branch() {
         Err(Error::DetachedHead) => return Err(Error::RemoteDetachedHead),
         other => other?,
     };
     let (state, initialized) = match git.head()? {
         None if git.has_remote_branches()? => return Err(Error::NotADataRepo),
-        None => (
-            commit_initial(&git, &machine_name, &pending_paths.tmp)?,
-            true,
-        ),
+        None => (commit_initial(&git, &machine_name, &paths.tmp)?, true),
         Some(head) => match starter_files(&git, &head)? {
             Some(files) if !prompts.remove_files(&files) => return Ok(None),
             // The index of the clone is empty, so the commit holds only the files kumo adds.
-            Some(_) => (
-                commit_initial(&git, &machine_name, &pending_paths.tmp)?,
-                true,
-            ),
+            Some(_) => (commit_initial(&git, &machine_name, &paths.tmp)?, true),
             None => {
                 read_upstream(&git, &head)?;
                 git.check_out(&head)?;
@@ -93,16 +92,17 @@ pub fn first_run(
             }
         },
     };
+    state.save(&paths.with_repo(pending.path()))?;
+    if initialized {
+        git.push()?;
+    }
     Config {
         machine: machine_name.clone(),
         theme,
     }
-    .save(&pending_paths)?;
-    state.save(&pending_paths)?;
-    if initialized {
-        git.push()?;
-    }
-    ensure_absent(&paths.repo)?;
+    .save(&paths)?;
+    // The rename replaces an empty folder, and one may have been made there without the lock.
+    ensure_not_set_up(&paths)?;
     pending.rename_to(&paths.repo)?;
     Ok(Some(Ctx::new(
         env.clone(),
@@ -179,10 +179,10 @@ fn commit_initial(git: &Git, machine_name: &MachineName, tmp: &Path) -> Result<S
     })
 }
 
-fn ensure_absent(path: &Path) -> Result<()> {
-    if fs::exists_no_follow(path)? {
+fn ensure_not_set_up(paths: &Paths) -> Result<()> {
+    if root::is_set_up(paths)? {
         return Err(Error::DataRepoExists {
-            path: path.to_path_buf(),
+            path: paths.repo.clone(),
         });
     }
     Ok(())

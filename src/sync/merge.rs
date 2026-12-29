@@ -57,7 +57,7 @@ impl<'a> MergeSession<'a> {
         let paths = ctx.paths();
         let marker = paths.merge.as_path();
         let named = format!("{upstream}\n");
-        atomic::write_private_following_links(marker, named.as_bytes(), &paths.tmp)?;
+        atomic::write_private_replacing_links(marker, named.as_bytes(), &paths.tmp)?;
         let session = Self {
             git,
             marker,

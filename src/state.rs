@@ -1,4 +1,4 @@
-//! What this machine last synced: `.git/kumo/state.json`.
+//! What this machine last synced: `~/.kumo/repo/.git/kumo/state.json`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -55,10 +55,10 @@ impl State {
         })
     }
 
-    /// Writes [`Paths::state`] with mode 0600. Its directory must already exist.
+    /// Writes [`Paths::state`] with mode 0600, creating its directory when only that is missing.
     pub fn save(&self, paths: &Paths) -> Result<()> {
         let json = self.to_json();
-        atomic::write_private_following_links(&paths.state, json.as_bytes(), &paths.tmp)
+        atomic::write_private_replacing_links(&paths.state, json.as_bytes(), &paths.tmp)
     }
 
     /// Moves `base_commit` to `new`, the commit just made on top of `parent`, when the base was
@@ -165,7 +165,7 @@ mod tests {
     fn saves_and_loads() {
         let home = tempfile::tempdir().unwrap();
         let paths = Paths::new(home.path());
-        std::fs::create_dir_all(&paths.machine_dir).unwrap();
+        std::fs::create_dir_all(paths.repo.join(".git")).unwrap();
         state().save(&paths).unwrap();
         assert_eq!(State::load(&paths.state).unwrap(), state());
         assert_eq!(file_mode(&paths.state), 0o600);

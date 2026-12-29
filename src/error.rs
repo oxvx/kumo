@@ -390,9 +390,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_lock_message_names_the_data_repository_as_the_user_knows_it() {
+    fn the_lock_message_names_the_folder_of_kumo_as_the_user_knows_it() {
         let locked = Error::Locked {
-            path: "/h/.kumo/.git/kumo/lock".into(),
+            path: "/h/.kumo/lock".into(),
         };
         assert_eq!(
             locked.to_string(),

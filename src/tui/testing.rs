@@ -201,8 +201,8 @@ pub(crate) fn done_status_unread(outcome: Outcome) -> Event {
 /// A new app offering `machine_suggestion`, in the default theme.
 pub(crate) fn app(machine_suggestion: &str) -> App {
     let info = SettingsInfo {
-        repo: "/h/.kumo".into(),
-        config: "/h/.kumo/.git/kumo/config.toml".into(),
+        repo: "/h/.kumo/repo".into(),
+        config: "/h/.kumo/config.toml".into(),
         exe: None,
     };
     App::new(machine_suggestion.to_owned(), theme::DEFAULT, info)

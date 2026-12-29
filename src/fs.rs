@@ -1,10 +1,12 @@
-//! Local files: permissions, directories, atomic writes, home paths and the process lock.
+//! Local files: permissions, directories, atomic writes, home paths, the folder of kumo and the
+//! process lock.
 //!
 //! Inside this module `fs` means this module; the standard library is always `std::fs`.
 
 pub mod atomic;
 pub mod home;
 pub mod lock;
+pub mod root;
 
 use std::fmt;
 use std::fs::{DirBuilder, File, OpenOptions};

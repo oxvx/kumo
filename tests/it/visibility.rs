@@ -8,7 +8,7 @@ use kumo::Error;
 use kumo::proc::Running;
 use tempfile::TempDir;
 
-use crate::support::{Answer, Machine, Remote, run_git, write_script};
+use crate::support::{Answer, Machine, Remote, names_in, run_git, write_script};
 
 /// The remote as the machine names it. The `ssh` serves a local remote there.
 const URL: &str = "git@github.com:me/data.git";
@@ -100,8 +100,7 @@ impl Fake {
     }
 
     fn assert_nothing_left(&self) {
-        assert!(!self.machine.repo().exists());
-        assert_eq!(self.machine.leftover_init_dirs(), 0);
+        self.machine.assert_not_set_up();
     }
 }
 
@@ -352,7 +351,7 @@ fn the_configuration_of_a_repository_in_the_home_folder_is_not_used() {
 fn an_existing_data_folder_is_refused_before_anything_is_sent() {
     let fake = Fake::new();
     fake.answer(NOT_PUBLIC);
-    std::fs::create_dir(fake.machine.repo()).unwrap();
+    std::fs::create_dir_all(fake.machine.repo()).unwrap();
     let result = fake
         .machine
         .answered_first_run(URL, &Running::default(), []);
@@ -362,7 +361,7 @@ fn an_existing_data_folder_is_refused_before_anything_is_sent() {
     );
     assert!(!fake.path("args").exists());
     assert!(!fake.path("connected").exists());
-    assert_eq!(fake.machine.leftover_init_dirs(), 0);
+    assert_eq!(names_in(&fake.machine.env.paths().root), ["repo"]);
 }
 
 #[test]

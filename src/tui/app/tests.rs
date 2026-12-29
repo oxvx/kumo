@@ -238,9 +238,7 @@ fn a_sync_that_fails_after_backing_up_names_the_backups() {
         app.take_notes(),
         [
             Note::Failed("the remote has new changes; sync again".to_owned()),
-            Note::Detail(
-                "Backed up 2 files to ~/.kumo/.git/kumo/backups/20231114T221320Z".to_owned()
-            ),
+            Note::Detail("Backed up 2 files to ~/.kumo/backups/20231114T221320Z".to_owned()),
         ]
     );
 }
@@ -555,7 +553,7 @@ fn a_failed_open_stops_until_r() {
     app.start();
     app.take_notes();
     let locked = Error::Locked {
-        path: "/h/.kumo/.git/kumo/lock".into(),
+        path: "/h/.kumo/lock".into(),
     };
     app.update(done(Outcome::Failed(locked)));
     assert!(matches!(app.screen(), Screen::Stopped { update: false }));
@@ -1091,7 +1089,7 @@ fn typed_paths_that_cannot_be_added_say_why() {
             "~/.x is larger than 10 MiB.",
         ),
         (
-            FileState::Refused(Refusal::InDataRepository),
+            FileState::Refused(Refusal::InRoot),
             "~/.x points into ~/.kumo.",
         ),
         (
@@ -3146,7 +3144,7 @@ fn the_settings_heading_is_noted_once_each_time_settings_is_chosen() {
 #[test]
 fn the_settings_info_is_kept() {
     let app = testing::app("Mac");
-    assert_eq!(app.info().repo, PathBuf::from("/h/.kumo"));
+    assert_eq!(app.info().repo, PathBuf::from("/h/.kumo/repo"));
     assert!(app.info().exe.is_none());
 }
 

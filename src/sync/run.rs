@@ -48,8 +48,8 @@ use crate::{Error, Result, Source};
 /// encryption cannot encode is refused as soon as the send is decided, before any later
 /// question. The home files to send are encoded before the confirmation, and refused there
 /// when an entry file or a store would be too large, or the commit of the sends or the merge would
-/// pass the limits on entries and stores. Until the last question is answered, only undoing a
-/// merge an earlier run left unfinished, deleting old backup folders and fetching change the data
+/// pass the limits on entries and stores. Until the last question is answered, old backup folders
+/// are deleted and only undoing a merge an earlier run left unfinished and fetching change the data
 /// repository; then [`StartingHead::clean`] refuses a git operation started meanwhile and, with
 /// [`Error::HeadMoved`], a `HEAD` moved meanwhile, before anything else changes.
 pub fn run_sync(

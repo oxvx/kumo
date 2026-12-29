@@ -1129,11 +1129,7 @@ fn files_that_cannot_be_marked_are_dimmed_with_why() {
             Group::Other,
             FileState::Refused(Refusal::TooLarge { limit: 1 }),
         ),
-        file_row(
-            ".c",
-            Group::Other,
-            FileState::Refused(Refusal::InDataRepository),
-        ),
+        file_row(".c", Group::Other, FileState::Refused(Refusal::InRoot)),
     ];
     let terminal = drawn_rows(&listing(rows), FILES_LIVE_ROWS);
     let buffer = terminal.backend().buffer();
@@ -1453,8 +1449,8 @@ fn a_warning_is_marked_in_the_warning_color() {
 /// An app on Settings of a Mac named `Work Mac` whose kumo program is `exe`.
 fn in_settings_with(exe: Option<&str>) -> App {
     let info = SettingsInfo {
-        repo: "/h/.kumo".into(),
-        config: "/h/.kumo/.git/kumo/config.toml".into(),
+        repo: "/h/.kumo/repo".into(),
+        config: "/h/.kumo/config.toml".into(),
         exe: exe.map(Into::into),
     };
     let mut app = App::new("Mac".to_owned(), theme::DEFAULT, info);
@@ -1485,11 +1481,8 @@ fn settings_shows_the_name_the_theme_and_the_paths() {
     assert_eq!(lines[2], "› Machine name     Work Mac");
     assert_eq!(lines[3], "  Theme            Terminal");
     assert_eq!(lines[4], "");
-    assert_eq!(lines[5], "  Data repository  /h/.kumo");
-    assert_eq!(
-        lines[6],
-        "  Config file      /h/.kumo/.git/kumo/config.toml"
-    );
+    assert_eq!(lines[5], "  Data repository  /h/.kumo/repo");
+    assert_eq!(lines[6], "  Config file      /h/.kumo/config.toml");
     assert_eq!(lines[7], "  kumo program     unknown");
     assert_eq!(
         lines[8],
@@ -1497,7 +1490,7 @@ fn settings_shows_the_name_the_theme_and_the_paths() {
     );
     assert_eq!(
         lines[9],
-        "  Change it with git -C ~/.kumo remote set-url origin <url>"
+        "  Change it: git -C ~/.kumo/repo remote set-url origin <url>"
     );
     assert!(lines[10].starts_with('─'), "{lines:#?}");
     assert_eq!(lines[11], "Written into every commit this Mac makes.");
@@ -1535,7 +1528,7 @@ fn settings_shows_none_with_how_to_add_a_remote_and_unknown_without_the_status()
     assert_eq!(lines[8], "  Remote URL       none");
     assert_eq!(
         lines[9],
-        "  Add it with git -C ~/.kumo remote add origin <url>"
+        "  Add it: git -C ~/.kumo/repo remote add origin <url>"
     );
 
     let mut app = on_menu(Some(status(None, None)));
@@ -1548,7 +1541,7 @@ fn settings_shows_none_with_how_to_add_a_remote_and_unknown_without_the_status()
     assert_eq!(lines[8], "  Remote URL       unknown");
     assert_eq!(
         lines[9],
-        "  Change it with git -C ~/.kumo remote set-url origin <url>"
+        "  Change it: git -C ~/.kumo/repo remote set-url origin <url>"
     );
 }
 
@@ -1557,7 +1550,7 @@ fn the_remote_url_hint_fits_sixty_cells() {
     let app = in_settings();
     assert_eq!(
         text(drawn_at(&app, 60, SETTINGS_LIVE_ROWS).backend().buffer())[9],
-        "  Change it with git -C ~/.kumo remote set-url origin <url>"
+        "  Change it: git -C ~/.kumo/repo remote set-url origin <url>"
     );
 }
 

@@ -22,10 +22,10 @@ const LONGEST_SETTINGS_LABEL: &str = "Data repository";
 const SETTINGS_LABEL_CELLS: usize = LONGEST_SETTINGS_LABEL.len() + 2;
 
 /// How to change the remote URL, as Settings shows it.
-const REMOTE_URL_HINT: &str = "Change it with git -C ~/.kumo remote set-url origin <url>";
+const REMOTE_URL_HINT: &str = "Change it: git -C ~/.kumo/repo remote set-url origin <url>";
 
 /// How to add the remote, as Settings shows it when the data repository has none.
-const NO_REMOTE_HINT: &str = "Add it with git -C ~/.kumo remote add origin <url>";
+const NO_REMOTE_HINT: &str = "Add it: git -C ~/.kumo/repo remote add origin <url>";
 
 const FIRST_RUN_THEME_KEYS: &[Key] = &[("↑/↓", "move"), ("Enter", "select"), ("Esc", "quit")];
 const SETTINGS_KEYS: &[Key] = &[("↑/↓", "move"), ("Enter", "edit"), ("Esc", "back")];

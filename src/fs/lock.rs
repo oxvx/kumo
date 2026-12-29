@@ -1,4 +1,4 @@
-//! The lock that keeps a second kumo off the same data repository.
+//! The lock that keeps a second kumo off the same `~/.kumo`.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt;
@@ -56,17 +56,16 @@ mod tests {
     #[test]
     fn creates_a_private_file_and_directory() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join(".git")).unwrap();
-        let path = dir.path().join(".git/kumo/lock");
+        let path = dir.path().join(".kumo/lock");
         let _lock = Lock::acquire(&path).unwrap();
         assert_eq!(file_mode(&path), 0o600);
-        assert_eq!(file_mode(&dir.path().join(".git/kumo")), 0o700);
+        assert_eq!(file_mode(&dir.path().join(".kumo")), 0o700);
     }
 
     #[test]
     fn does_not_create_more_than_the_last_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".git/kumo/lock");
+        let path = dir.path().join("home/.kumo/lock");
         assert!(matches!(
             Lock::acquire(&path),
             Err(Error::Io {
@@ -74,6 +73,6 @@ mod tests {
                 ..
             })
         ));
-        assert!(!dir.path().join(".git").exists());
+        assert!(!dir.path().join("home").exists());
     }
 }

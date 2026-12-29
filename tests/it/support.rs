@@ -16,6 +16,7 @@ use kumo::data::entry::{Encryption, EntryId};
 use kumo::data::syntax::{Secrets, Syntax};
 use kumo::env::{Clock, Env};
 use kumo::fs::home::HomePath;
+use kumo::fs::root::is_set_up;
 use kumo::git::{CommitId, Divergence, Git};
 use kumo::ops::files::{Changes, NewFile, apply};
 use kumo::ops::init::{first_run, name_machine};
@@ -1056,16 +1057,8 @@ impl Machine {
     /// [`first_run`] against the remote at `url` with this machine's name, [`test_kdf`] and
     /// `theme`.
     pub fn try_first_run_url(&self, url: &str, theme: Option<Appearance>) -> kumo::Result<Ctx> {
-        first_run(
-            &self.env,
-            test_kdf(),
-            url,
-            self.name.parse().unwrap(),
-            theme,
-            &Running::default(),
-            &mut ScriptedPrompts::new([]),
-        )
-        .map(|ctx| ctx.expect("nothing was asked"))
+        self.run_first(url, theme, &Running::default(), [])
+            .map(|ctx| ctx.expect("nothing was asked"))
     }
 
     /// [`first_run`] against the remote at `url` with this machine's name, [`test_kdf`] and no
@@ -1076,15 +1069,29 @@ impl Machine {
         running: &Running,
         answers: impl IntoIterator<Item = Answer>,
     ) -> kumo::Result<Option<Ctx>> {
-        first_run(
-            &self.env,
-            test_kdf(),
-            url,
-            self.name.parse().unwrap(),
-            None,
-            running,
-            &mut ScriptedPrompts::new(answers),
-        )
+        self.run_first(url, None, running, answers)
+    }
+
+    /// [`first_run`], waiting for the lock as [`retry_locked`] does.
+    fn run_first(
+        &self,
+        url: &str,
+        theme: Option<Appearance>,
+        running: &Running,
+        answers: impl IntoIterator<Item = Answer>,
+    ) -> kumo::Result<Option<Ctx>> {
+        let mut prompts = ScriptedPrompts::new(answers);
+        retry_locked(|| {
+            first_run(
+                &self.env,
+                test_kdf(),
+                url,
+                self.name.parse()?,
+                theme,
+                running,
+                &mut prompts,
+            )
+        })
     }
 
     pub fn first_run(&self, remote: &Remote) -> Ctx {
@@ -1095,23 +1102,23 @@ impl Machine {
         self.try_first_run_with_theme(remote, Some(theme)).unwrap()
     }
 
-    /// How many `.kumo-init-*` items are in the home directory.
-    pub fn leftover_init_dirs(&self) -> usize {
-        std::fs::read_dir(self.home())
-            .unwrap()
-            .filter(|item| {
-                item.as_ref()
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".kumo-init-")
-            })
-            .count()
-    }
-
     /// The names in the folder of temporary files, sorted; empty when there is no such folder.
     pub fn tmp_names(&self) -> Vec<String> {
         names_in(&self.env.paths().tmp)
+    }
+
+    /// Checks that this machine is not set up and that a first run that ended left nothing but what
+    /// the next one uses again.
+    pub fn assert_not_set_up(&self) {
+        let paths = self.env.paths();
+        assert!(!is_set_up(&paths).unwrap());
+        for name in names_in(&paths.root) {
+            assert!([".gitignore", "lock", "tmp"].contains(&&*name), "{name}");
+        }
+        assert_eq!(self.tmp_names(), Vec::<String>::new());
+        for name in names_in(self.home()) {
+            assert!(!name.starts_with(".kumo-"), "{name}");
+        }
     }
 
     /// [`Ctx::open`] on this machine, waiting for the lock as [`retry_locked`] does.
@@ -1128,7 +1135,7 @@ impl Machine {
         self.home.path()
     }
 
-    /// The data repository, `~/.kumo`.
+    /// The data repository, `~/.kumo/repo`.
     pub fn repo(&self) -> PathBuf {
         self.env.paths().repo
     }
@@ -1158,6 +1165,7 @@ impl Machine {
 
     /// Clones `remote` into the data repository and checks out its `HEAD`, if it has one.
     pub fn clone_remote(&self, remote: &Remote) -> Git {
+        std::fs::create_dir_all(self.env.paths().root).unwrap();
         let git = Git::clone_repo(
             remote.url(),
             &self.repo(),

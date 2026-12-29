@@ -1,4 +1,4 @@
-//! Machine settings: `.git/kumo/config.toml`.
+//! Machine settings: `~/.kumo/config.toml`.
 
 use std::fmt;
 use std::path::Path;
@@ -246,7 +246,7 @@ mod tests {
     fn loads_and_saves() {
         let home = tempfile::tempdir().unwrap();
         let paths = Paths::new(home.path());
-        std::fs::create_dir_all(&paths.machine_dir).unwrap();
+        std::fs::create_dir(&paths.root).unwrap();
         assert_eq!(Config::load(&paths.config).unwrap(), None);
         config("Work Mac").save(&paths).unwrap();
         let loaded = Config::load(&paths.config).unwrap();

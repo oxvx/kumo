@@ -57,6 +57,7 @@ fn a_clone_fills_the_work_tree_only_when_checked_out() {
     a_git.push().unwrap();
 
     let b = Machine::new("Test B");
+    std::fs::create_dir(b.env.paths().root).unwrap();
     let git =
         Git::clone_repo(remote.url(), &b.repo(), &b.env.git_env, &Running::default()).unwrap();
     assert_eq!(git.head().unwrap(), Some(id.clone()));
@@ -417,13 +418,14 @@ fn a_missing_repository_is_not_found_in_parent_directories() {
         &m.env.git_env,
         &["commit", "--quiet", "--allow-empty", "-m", "Home"],
     );
-    std::fs::create_dir(m.repo()).unwrap();
+    std::fs::create_dir_all(m.repo()).unwrap();
     assert!(matches!(m.git().head(), Err(Error::Git { .. })));
 }
 
 #[test]
 fn clone_failure_is_a_git_error_and_leaves_no_directory() {
     let m = Machine::new("Test A");
+    std::fs::create_dir(m.env.paths().root).unwrap();
     let err = Git::clone_repo(
         "https://user:s3cret@127.0.0.1:1/x.git",
         &m.repo(),

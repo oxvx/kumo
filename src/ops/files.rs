@@ -100,20 +100,20 @@ pub enum Refusal {
     NotAFile,
     /// Larger than `limit` bytes.
     TooLarge { limit: u64 },
-    /// Leads into the data repository.
-    InDataRepository,
+    /// Leads into the folder of kumo or the data repository.
+    InRoot,
     /// Any other error, as its message.
     Other(String),
 }
 
 impl Refusal {
     /// The refusal for `error` from [`read_home_file`], which returns
-    /// [`Error::InvalidHomePath`] only for a path that leads into the data repository.
+    /// [`Error::InvalidHomePath`] only for a path of [`Refusal::InRoot`].
     fn of(error: Error) -> Self {
         match error {
             Error::NotAFile { .. } => Self::NotAFile,
             Error::HomeFileTooLarge { limit, .. } => Self::TooLarge { limit },
-            Error::InvalidHomePath { .. } => Self::InDataRepository,
+            Error::InvalidHomePath { .. } => Self::InRoot,
             Error::HomeFileUnreadable { reason, .. } => Self::Other(reason),
             error => Self::Other(error.to_string()),
         }

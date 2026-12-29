@@ -5,8 +5,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// Name of the data repository directory in the home directory.
-pub const DATA_REPO_NAME: &str = ".kumo";
+/// Name of the folder in the home directory that holds everything kumo keeps on this machine.
+pub const ROOT_NAME: &str = ".kumo";
 
 /// Where the current time comes from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,41 +47,48 @@ impl Env {
     }
 }
 
-/// Paths of the data repository and its machine-local files.
+/// The paths of everything kumo keeps on this machine.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Paths {
+    /// The folder that holds all the others.
+    pub root: PathBuf,
     /// The data repository.
     pub repo: PathBuf,
-    /// Directory of the machine-local files.
-    pub machine_dir: PathBuf,
     pub config: PathBuf,
-    pub state: PathBuf,
     pub lock: PathBuf,
-    /// The commit a merge kumo started is merging, while that merge is in progress.
-    pub merge: PathBuf,
     /// The folders that hold the home files each sync replaced.
     pub backups: PathBuf,
-    /// The folder of temporary files.
+    /// The folder of temporary files and folders.
     pub tmp: PathBuf,
+    /// What this machine last synced, inside the data repository's `.git`.
+    pub state: PathBuf,
+    /// The commit a merge kumo started is merging, while that merge is in progress. Next to
+    /// [`Paths::state`].
+    pub merge: PathBuf,
 }
 
 impl Paths {
     pub fn new(home: &Path) -> Self {
-        Self::of_repo(&home.join(DATA_REPO_NAME))
+        let root = home.join(ROOT_NAME);
+        let repo = root.join("repo");
+        Self::of(root, repo)
     }
 
-    /// The same layout for a data repository at `repo`.
-    pub fn of_repo(repo: &Path) -> Self {
-        let machine_dir = repo.join(".git").join("kumo");
+    /// The same paths with the data repository at `repo`.
+    pub(crate) fn with_repo(&self, repo: &Path) -> Self {
+        Self::of(self.root.clone(), repo.to_path_buf())
+    }
+
+    fn of(root: PathBuf, repo: PathBuf) -> Self {
         Self {
-            config: machine_dir.join("config.toml"),
-            state: machine_dir.join("state.json"),
-            lock: machine_dir.join("lock"),
-            merge: machine_dir.join("merge"),
-            backups: machine_dir.join("backups"),
-            tmp: machine_dir.join("tmp"),
-            repo: repo.to_path_buf(),
-            machine_dir,
+            config: root.join("config.toml"),
+            lock: root.join("lock"),
+            backups: root.join("backups"),
+            tmp: root.join("tmp"),
+            state: repo.join(".git/kumo/state.json"),
+            merge: repo.join(".git/kumo/merge"),
+            repo,
+            root,
         }
     }
 }
@@ -106,20 +113,27 @@ mod tests {
     }
 
     #[test]
-    fn paths_are_inside_the_data_repository() {
+    fn every_path_is_inside_the_root() {
         let paths = Paths::new(Path::new("/h"));
-        assert_eq!(paths.repo, Path::new("/h/.kumo"));
-        assert_eq!(paths.machine_dir, Path::new("/h/.kumo/.git/kumo"));
-        assert_eq!(paths.config, Path::new("/h/.kumo/.git/kumo/config.toml"));
-        assert_eq!(paths.state, Path::new("/h/.kumo/.git/kumo/state.json"));
-        assert_eq!(paths.lock, Path::new("/h/.kumo/.git/kumo/lock"));
-        assert_eq!(paths.merge, Path::new("/h/.kumo/.git/kumo/merge"));
-        assert_eq!(paths.backups, Path::new("/h/.kumo/.git/kumo/backups"));
-        assert_eq!(paths.tmp, Path::new("/h/.kumo/.git/kumo/tmp"));
-        assert_eq!(Paths::of_repo(Path::new("/h/.kumo")), paths);
-        assert_eq!(
-            Paths::of_repo(Path::new("/t/r")).lock,
-            Path::new("/t/r/.git/kumo/lock")
-        );
+        assert_eq!(paths.root, Path::new("/h/.kumo"));
+        assert_eq!(paths.repo, Path::new("/h/.kumo/repo"));
+        assert_eq!(paths.config, Path::new("/h/.kumo/config.toml"));
+        assert_eq!(paths.lock, Path::new("/h/.kumo/lock"));
+        assert_eq!(paths.backups, Path::new("/h/.kumo/backups"));
+        assert_eq!(paths.tmp, Path::new("/h/.kumo/tmp"));
+        assert_eq!(paths.state, Path::new("/h/.kumo/repo/.git/kumo/state.json"));
+        assert_eq!(paths.merge, Path::new("/h/.kumo/repo/.git/kumo/merge"));
+    }
+
+    #[test]
+    fn another_data_repository_has_its_own_state_and_shares_the_rest() {
+        let paths = Paths::new(Path::new("/h"));
+        assert_eq!(paths.with_repo(&paths.repo), paths);
+        let other = paths.with_repo(Path::new("/t/r"));
+        assert_eq!(other.repo, Path::new("/t/r"));
+        assert_eq!(other.state, Path::new("/t/r/.git/kumo/state.json"));
+        assert_eq!(other.merge, Path::new("/t/r/.git/kumo/merge"));
+        assert_eq!(other.config, paths.config);
+        assert_eq!(other.tmp, paths.tmp);
     }
 }

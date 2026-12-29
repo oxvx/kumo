@@ -234,7 +234,7 @@ fn a_link_into_the_data_repository_is_not_written_through() {
     let w = World::new();
     w.a.add(&w.a_ctx, ".new", b"new\n", 0o600, pass());
     sync_confirming(&w.a_ctx);
-    symlink(".kumo/planted", w.b.home().join(".new")).unwrap();
+    symlink(".kumo/repo/planted", w.b.home().join(".new")).unwrap();
     let check = expect_unchanged(&w.b, &w.remote);
     assert!(matches!(
         try_sync(&w.b_ctx, [pass()]),

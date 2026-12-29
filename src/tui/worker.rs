@@ -11,8 +11,8 @@ use crate::crypto::SecretString;
 use crate::crypto::kdf::KdfParams;
 use crate::data::entry::{Encryption, EntryId};
 use crate::env::Env;
-use crate::fs;
 use crate::fs::home::HomePath;
+use crate::fs::root;
 use crate::ops::convert::{self, Converted, Inspection};
 use crate::ops::files::{Applied, Changes, FileRow, apply, list_files};
 use crate::ops::init::{first_run, name_machine};
@@ -311,7 +311,7 @@ impl Worker {
     }
 
     fn open(&mut self) -> Outcome {
-        match fs::exists_no_follow(&self.env.paths().repo) {
+        match root::is_set_up(&self.env.paths()) {
             Ok(true) => {}
             Ok(false) => return Outcome::NoDataRepo,
             Err(e) => return Outcome::Failed(e),
@@ -590,10 +590,18 @@ mod tests {
 
         std::fs::create_dir(home.path().join(".kumo")).unwrap();
         worker.send(Job::Open);
-        assert!(matches!(
-            next_done(&events).outcome,
-            Outcome::Failed(Error::LocalNotADataRepo)
-        ));
+        assert!(matches!(next_done(&events).outcome, Outcome::NoDataRepo));
+
+        for name in ["notes", "repo"] {
+            let path = home.path().join(".kumo").join(name);
+            std::fs::create_dir(&path).unwrap();
+            worker.send(Job::Open);
+            assert!(matches!(
+                next_done(&events).outcome,
+                Outcome::Failed(Error::LocalNotADataRepo)
+            ));
+            std::fs::remove_dir(&path).unwrap();
+        }
         worker.shut_down();
     }
 

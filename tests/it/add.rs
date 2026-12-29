@@ -233,7 +233,7 @@ fn home_files_are_checked_before_any_question() {
     std::fs::create_dir(a.home().join("dir")).unwrap();
     let limit = usize::try_from(MAX_FILE_BYTES).unwrap();
     a.write_home("big", &vec![b'x'; limit + 1], 0o600);
-    std::os::unix::fs::symlink(".kumo/kumo.toml", a.home().join("inside")).unwrap();
+    std::os::unix::fs::symlink(".kumo/repo/kumo.toml", a.home().join("inside")).unwrap();
     let before = snapshot(&a, &ctx);
     let mut session = Session::default();
     let mut add_path = |rel: &str| {
@@ -255,7 +255,7 @@ fn home_files_are_checked_before_any_question() {
     ));
     assert!(matches!(
         add_path("inside"),
-        Err(Error::InvalidHomePath { reason, .. }) if reason == "points into the data repository"
+        Err(Error::InvalidHomePath { reason, .. }) if reason == "points into ~/.kumo"
     ));
     assert_eq!(snapshot(&a, &ctx), before);
 }
@@ -363,8 +363,7 @@ fn a_failed_state_save_keeps_the_commit_but_not_the_new_key() {
     let init = a.git().head().unwrap().unwrap();
     let state_before = std::fs::read(&ctx.paths().state).unwrap();
     a.write_home(".zshrc", b"z\n", 0o600);
-    let machine_dir = &ctx.paths().machine_dir;
-    let restore = with_mode(machine_dir, 0o500);
+    let restore = with_mode(ctx.paths().state.parent().unwrap(), 0o500);
     let mut session = Session::default();
     let result = add(
         &ctx,

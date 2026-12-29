@@ -26,7 +26,7 @@ use crate::{Error, Source};
 const PLAN_LABEL_CELLS: usize = 8;
 
 /// [`Paths::backups`](crate::env::Paths::backups) as the user finds it from the home directory.
-const BACKUPS_DIR: &str = "~/.kumo/.git/kumo/backups";
+const BACKUPS_DIR: &str = "~/.kumo/backups";
 
 /// The cells the kind of each line of the marked files takes, so the paths after it line up.
 const CHANGE_LABEL_CELLS: usize = 14;
@@ -42,12 +42,12 @@ const SSH_HINT: &str = "kumo cannot ask for an SSH key passphrase or confirm a h
                         once in a terminal, then try again.";
 
 /// The hint for a lock file in the data repository that stops git. git's message names the file.
-const LOCK_HINT: &str = "Check that no other git command is running in ~/.kumo, delete the .lock \
-                         file named above, then try again.";
+const LOCK_HINT: &str = "Check that no other git command is running in ~/.kumo/repo, delete the \
+                         .lock file named above, then try again.";
 
 /// The hint for a clone, fetch or push that failed for another reason.
 const NETWORK_HINT: &str = "Check your network and the remote, then sync again. To change the \
-                            URL: git -C ~/.kumo remote set-url origin <url>";
+                            URL: git -C ~/.kumo/repo remote set-url origin <url>";
 
 /// [`NETWORK_HINT`] in a first run.
 const FIRST_RUN_NETWORK_HINT: &str = "Check the remote URL and your network, then try again.";
@@ -74,14 +74,14 @@ const NO_WRITE_HINT: &str = "These credentials cannot write to the remote reposi
 /// The hint for a remote repository that does not exist or that the account cannot reach, in a
 /// sync.
 const NOT_FOUND_HINT: &str = "Check that your account can reach the repository. To change the \
-                              URL: git -C ~/.kumo remote set-url origin <url>";
+                              URL: git -C ~/.kumo/repo remote set-url origin <url>";
 
 /// [`NOT_FOUND_HINT`] in a first run.
 const FIRST_RUN_NOT_FOUND_HINT: &str =
     "Check the URL and that your account can reach the repository, then try again.";
 
 const NO_ORIGIN_HINT: &str =
-    "Add the remote with git -C ~/.kumo remote add origin <url>, then sync again.";
+    "Add the remote with git -C ~/.kumo/repo remote add origin <url>, then sync again.";
 
 const PUSH_REFUSED_HINT: &str = "Check why the remote refuses pushes, such as its hooks or branch \
                                  protection. The changes stay committed on this Mac; sync again \
@@ -93,12 +93,12 @@ const FIRST_RUN_PUSH_REFUSED_HINT: &str = "Nothing was changed. Check why the re
                                            try again.";
 
 const MERGE_HINT: &str = "kumo merges only the files it tracks. Merge the remote with git in a \
-                          terminal in ~/.kumo, then sync again.";
+                          terminal in ~/.kumo/repo, then sync again.";
 
 const CANNOT_ENCODE_HINT: &str = "Fix the file, or choose another encryption for it in Files.";
 
 /// A hint for a commit from the remote: `Nothing was changed.`, `why`, then how to undo the commit,
-/// which is on the remote and not in `~/.kumo`.
+/// which is on the remote and not in `~/.kumo/repo`.
 macro_rules! undo_on_the_remote {
     ($why:literal) => {
         concat!(
@@ -136,23 +136,23 @@ const REMOTE_LAYOUT_HINT: &str = undo_on_the_remote!("The remote has files kumo 
 const REMOTE_LIMIT_HINT: &str = undo_on_the_remote!("The remote holds more than kumo can sync.");
 
 /// The hint for a commit of this Mac that fails the checks of the data repository.
-const LOCAL_LAYOUT_HINT: &str =
-    "Find the commit with git -C ~/.kumo log, then undo it with git -C ~/.kumo revert <commit>.";
+const LOCAL_LAYOUT_HINT: &str = "Find the commit with git -C ~/.kumo/repo log, then undo it with \
+                                 git -C ~/.kumo/repo revert <commit>.";
 
 /// The hint for an entry, store or `kumo.toml` that does not read back, whether the commit that
 /// changed it is on this Mac or came from the remote.
-const CORRUPT_HINT: &str = "Find the commit that changed it with git log, in ~/.kumo or in a \
+const CORRUPT_HINT: &str = "Find the commit that changed it with git log, in ~/.kumo/repo or in a \
                             clone of the remote, then git revert it and push.";
 
-/// The hint for the `kumo.toml` in the work tree of `~/.kumo` when it does not read back, whether
-/// the change to it is committed or not. Its commands must not bring commits of the remote into
-/// `HEAD`.
-const OPEN_CORRUPT_HINT: &str = "Run git -C ~/.kumo checkout HEAD -- kumo.toml to undo \
+/// The hint for the `kumo.toml` in the work tree of `~/.kumo/repo` when it does not read back,
+/// whether the change to it is committed or not. Its commands must not bring commits of the remote
+/// into `HEAD`.
+const OPEN_CORRUPT_HINT: &str = "Run git -C ~/.kumo/repo checkout HEAD -- kumo.toml to undo \
                                  uncommitted changes, then try again. If it still fails after \
                                  that, find the newest commit listed by \
-                                 git -C ~/.kumo log --first-parent -- kumo.toml, remove it and \
-                                 every later commit from this Mac with \
-                                 git -C ~/.kumo reset --keep <commit>~1, then try again.";
+                                 git -C ~/.kumo/repo log --first-parent -- kumo.toml, remove it \
+                                 and every later commit from this Mac with \
+                                 git -C ~/.kumo/repo reset --keep <commit>~1, then try again.";
 
 const UNSUPPORTED_FORMAT_HINT: &str = "Choose Update in the menu, then try again.";
 
@@ -189,8 +189,8 @@ const ENCODED_HINT: &str = "Nothing was changed. Encrypt the whole file instead 
 
 /// The hint for a merge base that fails the checks of the data repository.
 const MERGE_BASE_HINT: &str = "An earlier commit that this Mac and the remote share has files \
-                               kumo does not write; fix the history with git in ~/.kumo or on \
-                               the remote.";
+                               kumo does not write; fix the history with git in ~/.kumo/repo or \
+                               on the remote.";
 
 /// The hint for [`Error::RemoteKeyChanged`].
 const REMOTE_KEY_HINT: &str = undo_on_the_remote!("kumo cannot follow a key changed in kumo.toml.");
@@ -901,7 +901,9 @@ fn hint(error: &Error) -> Option<&'static str> {
         Error::DeveloperToolsMissing => {
             Some("Install them with xcode-select --install, then try again.")
         }
-        Error::DetachedHead => Some("Switch to your branch with git -C ~/.kumo switch <branch>."),
+        Error::DetachedHead => {
+            Some("Switch to your branch with git -C ~/.kumo/repo switch <branch>.")
+        }
         Error::RemoteDetachedHead => Some(
             "Point the remote's HEAD at a branch with git symbolic-ref HEAD refs/heads/<branch>, \
              or use another remote.",
@@ -998,7 +1000,7 @@ fn abort_hint(operation: &str) -> &'static str {
     macro_rules! abort_with {
         ($operation:literal) => {
             concat!(
-                "Finish or abort it in a terminal in ~/.kumo first, for example with git ",
+                "Finish or abort it in a terminal in ~/.kumo/repo first, for example with git ",
                 $operation,
                 " --abort."
             )
@@ -1183,19 +1185,19 @@ mod tests {
 
     #[test]
     fn a_lock_file_on_this_mac_gets_how_to_clear_it() {
-        let index = "fatal: Unable to create '/h/.kumo/.git/index.lock': File exists.\n\nAnother \
-                     git process seems to be running in this repository";
+        let index = "fatal: Unable to create '/h/.kumo/repo/.git/index.lock': File exists.\n\n\
+                     Another git process seems to be running in this repository";
         let head = "error: update_ref failed for ref 'HEAD': cannot lock ref 'HEAD': Unable to \
-                    create '/h/.kumo/.git/HEAD.lock': File exists.";
+                    create '/h/.kumo/repo/.git/HEAD.lock': File exists.";
         let tracking = "remote: Enumerating objects: 3, done.\nerror: cannot lock ref \
                         'refs/remotes/origin/main': Unable to create \
-                        '/h/.kumo/.git/refs/remotes/origin/main.lock': File exists.";
+                        '/h/.kumo/repo/.git/refs/remotes/origin/main.lock': File exists.";
         let on_the_remote = "remote: error: cannot lock ref 'refs/heads/main': Unable to create \
                              '/srv/r.git/refs/heads/main.lock': File exists.";
         let name_taken = "error: cannot lock ref 'refs/remotes/origin/main/x': \
                           'refs/remotes/origin/main' exists; cannot create \
                           'refs/remotes/origin/main/x'";
-        let refused = "fatal: Unable to create '/h/.kumo/.git/index.lock': Permission denied";
+        let refused = "fatal: Unable to create '/h/.kumo/repo/.git/index.lock': Permission denied";
         let not_a_lock = "fatal: cannot create directory at 'store': File exists";
         for (command, stderr, expected) in [
             ("merge --abort", index, Some(LOCK_HINT)),
@@ -1327,7 +1329,7 @@ mod tests {
     fn the_command_line_tools_and_detached_heads_get_the_command_that_fixes_them() {
         let hint = |error| Report::from_error(&error).hint.unwrap();
         assert!(hint(Error::DeveloperToolsMissing).contains("xcode-select --install"));
-        assert!(hint(Error::DetachedHead).contains("git -C ~/.kumo switch <branch>"));
+        assert!(hint(Error::DetachedHead).contains("git -C ~/.kumo/repo switch <branch>"));
         assert!(
             hint(Error::RemoteDetachedHead).contains("git symbolic-ref HEAD refs/heads/<branch>")
         );
@@ -1553,7 +1555,7 @@ mod tests {
                 Report::from_sync(&outcome).details,
                 [
                     "Received ~/.b".to_owned(),
-                    format!("Backed up {files} to ~/.kumo/.git/kumo/backups/20231114T221320Z-2"),
+                    format!("Backed up {files} to ~/.kumo/backups/20231114T221320Z-2"),
                 ]
             );
         }
@@ -1570,7 +1572,7 @@ mod tests {
         assert_eq!(report.message, "the remote has new changes; sync again");
         assert_eq!(
             report.details,
-            ["Backed up 1 file to ~/.kumo/.git/kumo/backups/20231114T221320Z-2"]
+            ["Backed up 1 file to ~/.kumo/backups/20231114T221320Z-2"]
         );
         assert_eq!(report.hint, Report::from_error(&Error::PushRejected).hint);
         let without = Box::<SyncFailure>::from(Error::PushRejected);

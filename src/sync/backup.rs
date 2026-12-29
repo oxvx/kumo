@@ -1,4 +1,4 @@
-//! Copies of the home files a sync replaces, one folder per sync under `.git/kumo/backups/`, named
+//! Copies of the home files a sync replaces, one folder per sync under `~/.kumo/backups/`, named
 //! for the time the sync started in UTC (`YYYYMMDDTHHMMSSZ`, then `-2`, `-3`… when that name is
 //! taken), and deleted by a sync that starts more than 30 days later.
 
@@ -17,7 +17,7 @@ const KEEP_SECS: u64 = 30 * 24 * 60 * 60;
 /// The backups of one sync.
 #[derive(Debug)]
 pub(crate) struct Backups {
-    /// `.git/kumo/backups`.
+    /// `~/.kumo/backups`.
     dir: PathBuf,
     /// When the sync started, in seconds since the Unix epoch.
     start: u64,
@@ -217,8 +217,8 @@ mod tests {
         p.parse().unwrap()
     }
 
-    /// A temporary machine directory and its backups folder, which does not exist yet.
-    fn machine_dir() -> (tempfile::TempDir, PathBuf) {
+    /// A temporary folder and the backups folder in it, which does not exist yet.
+    fn backups_dir() -> (tempfile::TempDir, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let backups = root.path().join("backups");
         (root, backups)
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn copies_go_to_one_private_folder_per_sync() {
-        let (_root, dir) = machine_dir();
+        let (_root, dir) = backups_dir();
         let mut backups = Backups::new(&dir, at(START));
         assert_eq!(backups.report(), None);
         backups.save(&path("~/.zshrc"), b"z\n").unwrap();
@@ -296,7 +296,7 @@ mod tests {
 
     #[test]
     fn a_failed_later_copy_keeps_the_folder_and_its_count() {
-        let (_root, dir) = machine_dir();
+        let (_root, dir) = backups_dir();
         let mut backups = Backups::new(&dir, at(START));
         backups.save(&path("~/.a"), b"a\n").unwrap();
         assert!(
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn a_symlink_at_the_backups_folder_fails_without_being_followed() {
-        let (_root, dir) = machine_dir();
+        let (_root, dir) = backups_dir();
         let outside = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), &dir).unwrap();
         let mut backups = Backups::new(&dir, at(START));
@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn a_failed_first_copy_removes_the_folder_it_made() {
-        let (_root, dir) = machine_dir();
+        let (_root, dir) = backups_dir();
         std::fs::create_dir(&dir).unwrap();
         let mut backups = Backups::new(&dir, at(START));
         let long = format!("~/{}", "n".repeat(300));
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn folders_more_than_30_days_old_are_pruned() {
-        let (_root, dir) = machine_dir();
+        let (_root, dir) = backups_dir();
         std::fs::create_dir(&dir).unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("kept"), b"").unwrap();
@@ -376,7 +376,7 @@ mod tests {
 
     #[test]
     fn pruning_a_missing_or_linked_backups_folder_does_nothing() {
-        let (_root, dir) = machine_dir();
+        let (_root, dir) = backups_dir();
         Backups::new(&dir, at(START)).prune();
         assert!(!dir.exists());
 

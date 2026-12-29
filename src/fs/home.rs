@@ -9,13 +9,16 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::env::{DATA_REPO_NAME, Paths};
+use crate::env::{Paths, ROOT_NAME};
 use crate::error::printable;
 use crate::fs::{O_NOFOLLOW_ANY, Permissions, atomic};
 use crate::{Error, Result};
 
 /// Largest home file kumo reads, in bytes.
 pub const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Why a home path that leads into the folder of kumo or the data repository is refused.
+const INTO_ROOT: &str = "points into ~/.kumo";
 
 /// `O_NONBLOCK` from macOS `<fcntl.h>`. Opening a FIFO with it does not wait for a writer.
 const O_NONBLOCK: i32 = 0x0004;
@@ -64,9 +67,9 @@ impl FromStr for HomePath {
                 if rest
                     .split('/')
                     .next()
-                    .is_some_and(|s| s.to_lowercase() == DATA_REPO_NAME) =>
+                    .is_some_and(|s| s.to_lowercase() == ROOT_NAME) =>
             {
-                Some("is inside the data repository")
+                Some("is inside ~/.kumo")
             }
             Some(_) => None,
         };
@@ -137,7 +140,8 @@ impl fmt::Debug for HomeFile {
 }
 
 /// Reads the file `path` finally names, following symlinks in it and in its directories. Only a
-/// regular file of at most [`MAX_FILE_BYTES`] bytes outside the data repository is read.
+/// regular file of at most [`MAX_FILE_BYTES`] bytes outside the folder of kumo and the data
+/// repository is read.
 pub fn read_home_file(path: &HomePath, home: &Path, paths: &Paths) -> Result<HomeFile> {
     let expanded = path.expand(home);
     let real = match std::fs::canonicalize(&expanded) {
@@ -149,10 +153,10 @@ pub fn read_home_file(path: &HomePath, home: &Path, paths: &Paths) -> Result<Hom
         }
         Err(e) => return Err(unreadable(path)(e)),
     };
-    if is_inside(&real, &paths.repo)? {
+    if is_kumos(&real, paths)? {
         return Err(Error::InvalidHomePath {
             path: path.to_string(),
-            reason: "points into the data repository",
+            reason: INTO_ROOT,
         });
     }
     let metadata = std::fs::metadata(&real).map_err(unreadable(path))?;
@@ -222,10 +226,10 @@ pub fn write_home_file(
     atomic::write(&path.expand(home), bytes, permissions, &paths.tmp)
 }
 
-/// Checks that writing `path` would not write inside the data repository.
+/// Checks that writing `path` would not write inside the folder of kumo or the data repository.
 ///
 /// The file `path` finally names, or when that does not exist yet, its nearest existing directory,
-/// must be outside it. A `..` in the missing part after that directory is refused.
+/// must be outside both. A `..` in the missing part after that directory is refused.
 pub fn check_write_target(path: &HomePath, home: &Path, paths: &Paths) -> Result<()> {
     let refuse = |reason| Error::InvalidHomePath {
         path: path.to_string(),
@@ -241,8 +245,8 @@ pub fn check_write_target(path: &HomePath, home: &Path, paths: &Paths) -> Result
         return Err(refuse("links to '..' inside a missing directory"));
     }
     let real = std::fs::canonicalize(existing).map_err(Error::io("resolve", existing))?;
-    if is_inside(&real, &paths.repo)? {
-        return Err(refuse("points into the data repository"));
+    if is_kumos(&real, paths)? {
+        return Err(refuse(INTO_ROOT));
     }
     Ok(())
 }
@@ -265,6 +269,12 @@ pub fn file_id_of(path: &Path) -> Option<FileId> {
     std::fs::metadata(path)
         .ok()
         .map(|metadata| FileId::of(&metadata))
+}
+
+/// Whether `real` is in the folder of kumo or in the data repository, which a symlink may put
+/// elsewhere.
+fn is_kumos(real: &Path, paths: &Paths) -> Result<bool> {
+    Ok(is_inside(real, &paths.root)? || is_inside(real, &paths.repo)?)
 }
 
 /// Whether `dir` is `real` or one of its ancestors, compared by device and inode. `false` when
@@ -292,7 +302,7 @@ mod tests {
 
     use super::*;
 
-    /// A home directory with an empty machine directory.
+    /// A home directory with an empty `.kumo` directory.
     struct Home {
         dir: tempfile::TempDir,
     }
@@ -300,7 +310,7 @@ mod tests {
     impl Home {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            std::fs::create_dir_all(Paths::new(dir.path()).machine_dir).unwrap();
+            std::fs::create_dir(dir.path().join(ROOT_NAME)).unwrap();
             Self { dir }
         }
 
@@ -428,23 +438,26 @@ mod tests {
     }
 
     #[test]
-    fn links_into_the_data_repository_are_rejected() {
+    fn links_into_the_folder_of_kumo_are_rejected() {
         let home = Home::new();
-        home.write(".kumo/kumo.toml", b"format = 1\n", 0o600);
-        home.link("file", ".kumo/kumo.toml");
+        for rel in ["repo/kumo.toml", "config.toml", "backups/x/.zshrc"] {
+            home.write(&format!(".kumo/{rel}"), b"kumo's\n", 0o600);
+        }
+        home.link("file", ".kumo/repo/kumo.toml");
+        home.link("config", ".kumo/config.toml");
+        home.link("backup", ".kumo/backups/x/.zshrc");
         home.link("dir", ".kumo");
-        for rel in ["file", "dir/kumo.toml"] {
+        for rel in ["file", "config", "backup", "dir/config.toml"] {
             assert!(
                 matches!(
                     home.read(rel),
-                    Err(Error::InvalidHomePath { reason, .. })
-                        if reason == "points into the data repository"
+                    Err(Error::InvalidHomePath { reason, .. }) if reason == INTO_ROOT
                 ),
                 "{rel}"
             );
         }
 
-        home.link("cased", ".KUMO/kumo.toml");
+        home.link("cased", ".KUMO/config.toml");
         let case_insensitive = home.path().join(".KUMO").exists();
         let result = home.read("cased");
         if case_insensitive {
@@ -452,6 +465,29 @@ mod tests {
         } else {
             assert!(matches!(result, Err(Error::HomeFileMissing { .. })));
         }
+    }
+
+    #[test]
+    fn a_data_repository_linked_elsewhere_is_neither_read_nor_written() {
+        let home = Home::new();
+        home.write("data/kumo.toml", b"format = 1\n", 0o600);
+        home.link(".kumo/repo", "../data");
+        assert!(matches!(
+            home.read("data/kumo.toml"),
+            Err(Error::InvalidHomePath { .. })
+        ));
+        for rel in ["data/kumo.toml", "data/new"] {
+            assert!(
+                matches!(
+                    home.write_with_kumo(rel, b"x", 0o600),
+                    Err(Error::InvalidHomePath { .. })
+                ),
+                "{rel}"
+            );
+        }
+        let manifest = home.path().join("data/kumo.toml");
+        assert_eq!(std::fs::read(manifest).unwrap(), b"format = 1\n");
+        assert!(!home.path().join("data/new").exists());
     }
 
     #[test]
@@ -512,7 +548,7 @@ mod tests {
             assert!(bad.parse::<HomePath>().is_err(), "{bad:?}");
         }
         for (path, expected) in [
-            ("~/.KUMO/x", "is inside the data repository"),
+            ("~/.KUMO/x", "is inside ~/.kumo"),
             ("~/a/../b", "has an empty, '.' or '..' segment"),
             ("~/a\nb", "contains a control character"),
         ] {
@@ -585,16 +621,16 @@ mod tests {
     }
 
     #[test]
-    fn refuses_targets_in_the_data_repository() {
+    fn refuses_targets_in_the_folder_of_kumo() {
         let home = Home::new();
-        home.write(".kumo/kumo.toml", b"format = 1\n", 0o600);
-        home.link("file_link", ".kumo/kumo.toml");
+        home.write(".kumo/config.toml", b"machine = \"A\"\n", 0o600);
+        home.link("file_link", ".kumo/config.toml");
         home.link("new_link", ".kumo/new");
         home.link("dir_link", ".kumo");
         for rel in [
             "file_link",
             "new_link",
-            "dir_link/kumo.toml",
+            "dir_link/config.toml",
             "dir_link/sub/new",
         ] {
             assert!(
@@ -606,8 +642,8 @@ mod tests {
             );
         }
         assert_eq!(
-            std::fs::read(home.path().join(".kumo/kumo.toml")).unwrap(),
-            b"format = 1\n"
+            std::fs::read(home.path().join(".kumo/config.toml")).unwrap(),
+            b"machine = \"A\"\n"
         );
         assert!(!home.path().join(".kumo/new").exists());
         assert!(!home.path().join(".kumo/sub").exists());
@@ -674,7 +710,7 @@ mod tests {
         );
     }
 
-    /// A segment at the edges of the rules: empty, dots, the data repository in some case,
+    /// A segment at the edges of the rules: empty, dots, the folder of kumo in some case,
     /// printable text, or a control character.
     fn edge_segment() -> impl Strategy<Value = String> {
         prop_oneof![
@@ -709,11 +745,11 @@ mod tests {
         .prop_filter("'.' and '..' are refused", |s| s != "." && s != "..")
     }
 
-    /// One to four accepted segments, the first not the data repository in any case.
+    /// One to four accepted segments, the first not the folder of kumo in any case.
     fn accepted_segments() -> impl Strategy<Value = Vec<String>> {
         prop::collection::vec(accepted_segment(), 1..5)
-            .prop_filter("the first segment is not the data repository", |segments| {
-                segments[0].to_lowercase() != DATA_REPO_NAME
+            .prop_filter("the first segment is not the folder of kumo", |segments| {
+                segments[0].to_lowercase() != ROOT_NAME
             })
     }
 
@@ -723,7 +759,7 @@ mod tests {
     }
 
     /// An accepted path with exactly one defect: no `~/` at the start, a control character, an
-    /// empty, `.` or `..` segment, a `/` at the end, or the data repository as the first segment.
+    /// empty, `.` or `..` segment, a `/` at the end, or the folder of kumo as the first segment.
     fn refused_path() -> impl Strategy<Value = String> {
         prop_oneof![
             (
@@ -750,8 +786,8 @@ mod tests {
                 }),
             accepted_path().prop_map(|path| path + "/"),
             (accepted_segments(), "\\.[kK\u{212A}][uU][mM][oO]").prop_map(
-                |(mut segments, repo)| {
-                    segments.insert(0, repo);
+                |(mut segments, root)| {
+                    segments.insert(0, root);
                     format!("~/{}", segments.join("/"))
                 }
             ),
@@ -787,12 +823,12 @@ mod tests {
         }
 
         #[test]
-        fn an_accepted_home_path_expands_below_home_outside_the_data_repository(
+        fn an_accepted_home_path_expands_below_home_outside_the_folder_of_kumo(
             path in accepted_path(),
         ) {
             let parsed = accepted(&path)?;
             let first = parsed.relative_to_home().split('/').next().unwrap();
-            prop_assert_ne!(first.to_lowercase(), DATA_REPO_NAME, "{:?}", path);
+            prop_assert_ne!(first.to_lowercase(), ROOT_NAME, "{:?}", path);
             let home = Path::new("/home/user");
             let expanded = parsed.expand(home);
             let below = expanded.strip_prefix(home);

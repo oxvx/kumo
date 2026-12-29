@@ -36,9 +36,9 @@ use crate::data::MANIFEST_FILE;
 use crate::data::entry::{Encryption, Entry};
 use crate::data::manifest::Manifest;
 use crate::env::{Env, Paths};
-use crate::fs::Permissions;
 use crate::fs::home::HomePath;
 use crate::fs::lock::Lock;
+use crate::fs::{Permissions, root};
 use crate::git::{Divergence, Git};
 use crate::proc::Running;
 use crate::{Error, Result};
@@ -292,7 +292,7 @@ pub enum SyncOutcome {
 }
 
 /// Everything an operation needs that does not change during a run. Holding a `Ctx` means holding
-/// the lock on the data repository.
+/// the lock on `~/.kumo`.
 #[derive(Debug)]
 pub struct Ctx {
     env: Env,
@@ -306,15 +306,17 @@ pub struct Ctx {
 
 impl Ctx {
     /// Checks that the data repository in the home directory of `env` is one
-    /// ([`ensure_data_repo`]), locks it, undoes a merge an earlier run left unfinished and refuses
-    /// any other git operation in progress there, reads this machine's name and parses the local
-    /// `kumo.toml`, which must be in a format this build reads, in that order. `kdf` is used only
-    /// to create a new data key, and `running` stops the network git commands. [`Error::Locked`]
-    /// while another run holds the lock.
+    /// ([`ensure_data_repo`]), locks `~/.kumo`, creates what is missing there ([`root::create`]),
+    /// undoes a merge an earlier run left unfinished and refuses any other git operation in
+    /// progress in the data repository, reads this machine's name and parses the local `kumo.toml`,
+    /// which must be in a format this build reads, in that order. `kdf` is used only to create a
+    /// new data key, and `running` stops the network git commands. [`Error::Locked`] while another
+    /// run holds the lock.
     pub fn open(env: &Env, kdf: KdfParams, running: &Running) -> Result<Self> {
         let paths = env.paths();
         ensure_data_repo(&paths.repo)?;
         let lock = Lock::acquire(&paths.lock)?;
+        root::create(&paths)?;
         let git = Git::new(&paths.repo, &env.git_env);
         let merge_undone = merge::recover(&git, &paths.merge)?;
         let machine_name = Config::load(&paths.config)?
@@ -331,8 +333,7 @@ impl Ctx {
         self.merge_undone
     }
 
-    /// `lock` must be held on the lock file that is, or is about to be renamed to, the lock of the
-    /// data repository in the home directory of `env`.
+    /// `lock` must be the one of `env`, held.
     pub(crate) fn new(
         env: Env,
         kdf: KdfParams,
