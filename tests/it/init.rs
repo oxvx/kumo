@@ -640,6 +640,46 @@ fn a_second_first_run_at_the_same_time_is_refused() {
     assert!(matches!(result, Ok(Some(_))), "{result:?}");
 }
 
+/// Leaves in the folder of temporary files what a first run ended by force does: a clone.
+fn leave_a_clone(m: &Machine, remote: &Remote) {
+    let clone = m.env.paths().tmp.join("init-0123456789abcdef");
+    let clone = clone.to_str().unwrap();
+    let args = ["clone", "--quiet", remote.url(), clone];
+    run_git(m.home(), &m.env.git_env, &args);
+}
+
+#[test]
+fn a_first_run_ended_by_force_is_done_again() {
+    // Ended before the push, the remote is still empty.
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    leave_a_clone(&a, &remote);
+    drop(a.first_run(&remote));
+    assert_eq!(a.tmp_names(), Vec::<String>::new());
+    let head = remote.branch_tip("main");
+
+    // Ended after the push and the config, the remote is kumo's.
+    let b = Machine::new("Test B");
+    leave_a_clone(&b, &remote);
+    std::fs::write(b.env.paths().config, "machine = \"Old\"\n").unwrap();
+    let ctx = b.first_run(&remote);
+    assert_eq!(ctx.machine_name().as_str(), "Test B");
+    assert_eq!(b.tmp_names(), Vec::<String>::new());
+    assert_eq!(b.git().head().unwrap(), Some(head.clone()));
+    assert_eq!(remote.branch_tip("main"), head);
+}
+
+#[test]
+fn open_removes_what_a_run_ended_by_force_left() {
+    let remote = Remote::new();
+    let a = Machine::new("Test A");
+    drop(a.first_run(&remote));
+    leave_a_clone(&a, &remote);
+    std::fs::write(a.env.paths().tmp.join("mine"), b"x").unwrap();
+    drop(a.reopen().unwrap());
+    assert_eq!(a.tmp_names(), ["mine"]);
+}
+
 #[test]
 fn open_creates_what_is_missing_in_the_folder_of_kumo() {
     let remote = Remote::new();

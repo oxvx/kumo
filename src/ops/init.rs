@@ -61,6 +61,7 @@ pub fn first_run(
     let lock = Lock::acquire(&paths.lock)?;
     // Another kumo may have finished its first run before the lock was held.
     ensure_not_set_up(&paths)?;
+    root::clean_tmp(&paths, env.now());
     let visibility = visibility::check(env, url, running)?;
     if visibility == Visibility::Public {
         return Err(Error::PublicRemote);

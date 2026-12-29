@@ -1,5 +1,8 @@
 //! `~/.kumo`, the folder that holds everything kumo keeps on this machine.
 
+use std::fs::DirEntry;
+use std::time::{Duration, SystemTime};
+
 use crate::env::Paths;
 use crate::fs::{self, atomic, create_private_dir, create_private_dir_no_follow};
 use crate::{Error, Result};
@@ -19,6 +22,9 @@ const GITIGNORE: &str = "*\n";
 
 /// The clone of a first run in the folder of temporary files is named `<CLONE_PREFIX><16 hex>`.
 pub(crate) const CLONE_PREFIX: &str = "init-";
+
+/// How old an item written without the lock must be to be removed: more than writing it takes.
+const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Whether this machine is set up: something is at [`Paths::repo`]. [`Error::LocalNotADataRepo`]
 /// when nothing is there and `~/.kumo` is not a folder or holds a name kumo does not use.
@@ -57,8 +63,51 @@ pub(crate) fn create(paths: &Paths) -> Result<()> {
     atomic::write_private_following_links(&gitignore, GITIGNORE.as_bytes(), &paths.tmp)
 }
 
+/// Removes what kumo left in the folder of temporary files when it was ended by force: the clones
+/// of first runs, and what else kumo writes there once it is [`LEFTOVER_AGE`] old at `now`. Other
+/// names stay, and an item that cannot be removed does too. The caller must have called [`create`]
+/// and hold the lock, which every first run holds.
+pub(crate) fn clean_tmp(paths: &Paths, now: SystemTime) {
+    for entry in std::fs::read_dir(&paths.tmp)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        remove_leftover(&entry, now);
+    }
+}
+
+fn remove_leftover(entry: &DirEntry, now: SystemTime) {
+    let name = entry.file_name();
+    let Some(name) = name.to_str() else { return };
+    // The metadata of a symlink is its own, so one is neither a folder nor a file here.
+    let Ok(metadata) = entry.metadata() else {
+        return;
+    };
+    let old = metadata
+        .modified()
+        .ok()
+        .and_then(|modified| now.duration_since(modified).ok())
+        .is_some_and(|age| age >= LEFTOVER_AGE);
+    let clone = has_id(name, CLONE_PREFIX, "");
+    let file = has_id(name, atomic::TEMP_PREFIX, atomic::TEMP_SUFFIX);
+    if metadata.is_dir() && clone {
+        let _ = std::fs::remove_dir_all(entry.path());
+    } else if metadata.is_file() && file && old {
+        let _ = std::fs::remove_file(entry.path());
+    }
+}
+
+/// Whether `name` is `<prefix><16 hex><suffix>`.
+fn has_id(name: &str, prefix: &str, suffix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::io::ErrorKind;
     use std::os::unix::fs::symlink;
 
@@ -140,6 +189,59 @@ mod tests {
         std::fs::write(&gitignore, b"mine\n").unwrap();
         create(&paths).unwrap();
         assert_eq!(std::fs::read(&gitignore).unwrap(), b"mine\n");
+    }
+
+    /// Makes `<tmp>/<name>` a folder with a file in it, or a file, last changed `age` before `now`.
+    fn leave(paths: &Paths, name: &str, folder: bool, now: SystemTime, age: Duration) {
+        let path = paths.tmp.join(name);
+        if folder {
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("inside"), b"x").unwrap();
+        } else {
+            std::fs::write(&path, b"x").unwrap();
+        }
+        let file = File::open(&path).unwrap();
+        file.set_modified(now - age).unwrap();
+    }
+
+    #[test]
+    fn leftovers_are_removed_by_name_kind_and_age() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(&home);
+        create(&paths).unwrap();
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let old = LEFTOVER_AGE;
+        let new = old.checked_sub(Duration::from_secs(1)).unwrap();
+        let id = "0123456789abcdef";
+        let removed = [
+            (format!("init-{id}"), true, Duration::ZERO),
+            (format!(".kumo-{id}.tmp"), false, old),
+        ];
+        let kept = [
+            (format!("init-{id}.txt"), true, old),
+            ("init-0123".to_owned(), true, old),
+            ("init-0123456789abcdeg".to_owned(), true, old),
+            ("init-1123456789abcdef".to_owned(), false, old),
+            (".kumo-1123456789abcdef.tmp".to_owned(), false, new),
+            (".kumo-2123456789abcdef.tmp".to_owned(), true, old),
+            (".kumo-0123456789abcdef".to_owned(), false, old),
+            ("notes".to_owned(), true, old),
+        ];
+        for (name, folder, age) in removed.iter().chain(&kept) {
+            leave(&paths, name, *folder, now, *age);
+        }
+        let outside = home.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("f"), b"").unwrap();
+        let link = "init-3123456789abcdef";
+        symlink(&outside, paths.tmp.join(link)).unwrap();
+
+        clean_tmp(&paths, now);
+        let mut expected: Vec<String> = kept.iter().map(|(name, ..)| name.clone()).collect();
+        expected.push(link.to_owned());
+        expected.sort();
+        assert_eq!(names(&paths.tmp), expected);
+        assert_eq!(names(&outside), ["f"]);
     }
 
     #[test]

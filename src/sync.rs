@@ -307,16 +307,18 @@ pub struct Ctx {
 impl Ctx {
     /// Checks that the data repository in the home directory of `env` is one
     /// ([`ensure_data_repo`]), locks `~/.kumo`, creates what is missing there ([`root::create`]),
-    /// undoes a merge an earlier run left unfinished and refuses any other git operation in
-    /// progress in the data repository, reads this machine's name and parses the local `kumo.toml`,
-    /// which must be in a format this build reads, in that order. `kdf` is used only to create a
-    /// new data key, and `running` stops the network git commands. [`Error::Locked`] while another
-    /// run holds the lock.
+    /// removes temporary files that earlier runs left ([`root::clean_tmp`]), undoes a merge an
+    /// earlier run left unfinished and refuses any other git operation in progress in the data
+    /// repository, reads this machine's name and parses the local `kumo.toml`, which must be in a
+    /// format this build reads, in that order. `kdf` is used only to create a new data key, and
+    /// `running` stops the network git commands. [`Error::Locked`] while another run holds the
+    /// lock.
     pub fn open(env: &Env, kdf: KdfParams, running: &Running) -> Result<Self> {
         let paths = env.paths();
         ensure_data_repo(&paths.repo)?;
         let lock = Lock::acquire(&paths.lock)?;
         root::create(&paths)?;
+        root::clean_tmp(&paths, env.now());
         let git = Git::new(&paths.repo, &env.git_env);
         let merge_undone = merge::recover(&git, &paths.merge)?;
         let machine_name = Config::load(&paths.config)?
