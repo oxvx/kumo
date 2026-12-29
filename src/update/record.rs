@@ -1,4 +1,4 @@
-//! What the last check for a new version found: `update.json` in the user's Application Support.
+//! What the last check for a new version found: `~/.kumo/update.json`.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::env::Env;
-use crate::fs::{self, Permissions, atomic};
+use crate::fs::{self, atomic, root};
 use crate::update::{Newer, Version};
 
 /// Seconds from one check to the next.
@@ -31,7 +31,7 @@ pub struct Record {
 impl Record {
     /// Reads the file. One that is missing or cannot be read gives an empty record.
     pub fn load(env: &Env) -> Self {
-        fs::read_optional(&env.update_record())
+        fs::read_optional(&env.paths().update)
             .ok()
             .flatten()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -68,15 +68,17 @@ pub fn skip(env: &Env, version: Version) -> Result<()> {
     change(env, |record| record.skipped = Some(version))
 }
 
+/// Changes the file, creating `~/.kumo` when it is missing. Nothing is written when `~/.kumo` is
+/// not a folder of kumo ([`root::is_set_up`]).
 fn change(env: &Env, change: impl FnOnce(&mut Record)) -> Result<()> {
     let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+    let paths = env.paths();
+    root::create(&paths)?;
     let mut record = Record::load(env);
     change(&mut record);
     let mut text = serde_json::to_string_pretty(&record).expect("integers and strings serialize");
     text.push('\n');
-    let file = env.update_record();
-    let dir = file.parent().unwrap_or(&file);
-    atomic::write(&file, text.as_bytes(), Permissions::PRIVATE, dir)
+    atomic::write_private_following_links(&paths.update, text.as_bytes(), &paths.tmp)
 }
 
 fn seconds(time: SystemTime) -> u64 {

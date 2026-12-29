@@ -8,13 +8,14 @@ use crate::fs::{self, atomic, create_private_dir, create_private_dir_no_follow};
 use crate::{Error, Result};
 
 /// The names in the folder besides the data repository.
-const NAMES: [&str; 6] = [
+const NAMES: [&str; 7] = [
     ".gitignore",
     ".DS_Store",
     "backups",
     "config.toml",
     "lock",
     "tmp",
+    "update.json",
 ];
 
 /// Keeps the folder out of a git repository of the home directory.

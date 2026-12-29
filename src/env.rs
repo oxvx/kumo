@@ -39,12 +39,6 @@ impl Env {
     pub fn paths(&self) -> Paths {
         Paths::new(&self.home)
     }
-
-    /// The file with what the last check for a new version found.
-    pub fn update_record(&self) -> PathBuf {
-        self.home
-            .join("Library/Application Support/kumo/update.json")
-    }
 }
 
 /// The paths of everything kumo keeps on this machine.
@@ -58,6 +52,8 @@ pub struct Paths {
     pub lock: PathBuf,
     /// The folders that hold the home files each sync replaced.
     pub backups: PathBuf,
+    /// What the last check for a new version found.
+    pub update: PathBuf,
     /// The folder of temporary files and folders.
     pub tmp: PathBuf,
     /// What this machine last synced, inside the data repository's `.git`.
@@ -84,6 +80,7 @@ impl Paths {
             config: root.join("config.toml"),
             lock: root.join("lock"),
             backups: root.join("backups"),
+            update: root.join("update.json"),
             tmp: root.join("tmp"),
             state: repo.join(".git/kumo/state.json"),
             merge: repo.join(".git/kumo/merge"),
@@ -120,6 +117,7 @@ mod tests {
         assert_eq!(paths.config, Path::new("/h/.kumo/config.toml"));
         assert_eq!(paths.lock, Path::new("/h/.kumo/lock"));
         assert_eq!(paths.backups, Path::new("/h/.kumo/backups"));
+        assert_eq!(paths.update, Path::new("/h/.kumo/update.json"));
         assert_eq!(paths.tmp, Path::new("/h/.kumo/tmp"));
         assert_eq!(paths.state, Path::new("/h/.kumo/repo/.git/kumo/state.json"));
         assert_eq!(paths.merge, Path::new("/h/.kumo/repo/.git/kumo/merge"));

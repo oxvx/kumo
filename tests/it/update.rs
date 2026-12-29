@@ -516,6 +516,31 @@ fn only_old_folders_of_other_updates_are_removed() {
 }
 
 #[test]
+fn a_folder_that_is_not_kumos_stops_the_check_and_is_left_alone() {
+    let fake = Fake::new();
+    let root = fake.env.paths().root;
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("notes"), "mine").unwrap();
+    fake.check();
+    assert_eq!(fake.requests(), 0);
+    assert!(skip(&fake.env, NEW.parse().unwrap()).is_err());
+    assert_eq!(names_in(&root), ["notes"]);
+}
+
+#[test]
+fn a_check_is_recorded_through_a_link_at_the_folder_of_kumo() {
+    let fake = Fake::new();
+    let real = fake.path("real");
+    std::fs::create_dir(&real).unwrap();
+    symlink(&real, fake.env.paths().root).unwrap();
+    fake.check();
+    fake.check();
+    assert_eq!(fake.requests(), 1);
+    assert!(newer(&fake.env).is_some());
+    assert!(real.join("update.json").is_file());
+}
+
+#[test]
 fn a_check_is_made_once_a_day_and_used_later() {
     let mut fake = Fake::new();
     assert_eq!(newer(&fake.env), None);
@@ -572,14 +597,14 @@ fn a_stopped_check_is_not_recorded() {
     let running = Running::default();
     running.stop();
     check_if_due(&fake.env, &running);
-    assert!(!fake.env.update_record().exists());
+    assert!(!fake.env.paths().root.exists());
 }
 
 #[test]
 fn a_record_that_cannot_be_read_is_replaced_by_the_next_check() {
     let fake = Fake::new();
     fake.check();
-    let file = fake.env.update_record();
+    let file = fake.env.paths().update;
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     for broken in ["", "{", r#"{"unknown": 1}"#, r#"{"latest": "x"}"#] {
