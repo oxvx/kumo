@@ -1,14 +1,14 @@
 //! Reads the latest release from GitHub and downloads its files, with `curl`.
 
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde::Deserialize;
 
 use crate::crypto::ContentHash;
+use crate::curl::{self, Fetched, Request};
 use crate::env::Env;
 use crate::git::parse::sanitize_stderr;
-use crate::proc::{Limited, Limits, Running};
+use crate::proc::Running;
 use crate::update::Version;
 use crate::{Error, Result};
 
@@ -24,38 +24,20 @@ const ARCHIVE: &str = if cfg!(target_arch = "aarch64") {
     "kumo-x86_64-apple-darwin.tar.gz"
 };
 
-/// `curl` options of every request. `-q` must come first: it leaves out the user's `.curlrc`.
-/// `-w` writes the HTTP status on a line after the body.
-const CURL_ARGS: [&str; 15] = [
-    "-q",
-    "-sS",
+/// `curl` options of every request here. `curl` ends a transfer slower than 1 KiB/s for 30 seconds.
+const CURL_OPTIONS: [&str; 11] = [
     "-L",
-    "--proto",
-    "=https",
     "--proto-redir",
     "=https",
-    "--tlsv1.2",
     "--max-redirs",
     "5",
     "--connect-timeout",
     "10",
-    "-w",
-    "\n%{http_code}",
-    "--max-filesize",
+    "--speed-limit",
+    "1024",
+    "--speed-time",
+    "30",
 ];
-
-/// Bytes of the status line that [`CURL_ARGS`] adds.
-const STATUS_BYTES: u64 = 4;
-
-/// How long kumo waits for `curl` past the time limit it gives it.
-const CURL_GRACE: Duration = Duration::from_secs(5);
-
-/// What one request may take. `curl` ends a transfer slower than 1 KiB/s for 30 seconds.
-struct Request {
-    url: String,
-    max_bytes: u64,
-    max_time: Duration,
-}
 
 /// A release that has an archive for this Mac.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -83,7 +65,8 @@ struct Asset {
 /// Reads the latest release.
 pub(super) fn latest(env: &Env, running: &Running) -> Result<Release> {
     let request = Request {
-        url: LATEST_URL.to_owned(),
+        url: LATEST_URL,
+        options: &CURL_OPTIONS,
         max_bytes: 1024 * 1024,
         max_time: Duration::from_secs(15),
     };
@@ -94,7 +77,8 @@ impl Release {
     /// Downloads the archive for this Mac and checks its SHA-256.
     pub(super) fn archive(&self, env: &Env, running: &Running) -> Result<Vec<u8>> {
         let request = Request {
-            url: format!("{DOWNLOAD_URL}/v{}/{ARCHIVE}", self.version),
+            url: &format!("{DOWNLOAD_URL}/v{}/{ARCHIVE}", self.version),
+            options: &CURL_OPTIONS,
             max_bytes: 32 * 1024 * 1024,
             max_time: Duration::from_secs(30 * 60),
         };
@@ -139,45 +123,27 @@ fn parse(json: &[u8]) -> Result<Release> {
 
 /// The body of the answer to `request`, which must have the status 200.
 fn get(env: &Env, running: &Running, request: &Request) -> Result<Vec<u8>> {
-    let mut cmd = Command::new("curl");
-    cmd.args(CURL_ARGS)
-        .arg(request.max_bytes.to_string())
-        .args(["--speed-limit", "1024", "--speed-time", "30", "--max-time"])
-        .arg(request.max_time.as_secs().to_string())
-        .arg(&request.url)
-        .envs(env.curl_env.iter().map(|(key, value)| (key, value)))
-        .stdin(Stdio::null());
-    let limits = Limits {
-        time: request.max_time + CURL_GRACE,
-        stdout_bytes: request.max_bytes + STATUS_BYTES,
-    };
     let failed = |reason: String| Err(Error::DownloadFailed { reason });
-    let limited = running
-        .output_within(&mut cmd, limits)
-        .map_err(|source| Error::ToolSpawn {
-            program: "curl",
-            source,
-        })?;
-    let out = match limited {
-        Limited::Ended(out) => out,
-        Limited::Stopped => return Err(Error::Quitting),
-        Limited::TimedOut => return failed("it took too long".to_owned()),
-        Limited::TooMuchOutput => return failed("the file is too large".to_owned()),
+    let fetched = curl::get(env, running, request).map_err(|source| Error::ToolSpawn {
+        program: "curl",
+        source,
+    })?;
+    let answer = match fetched {
+        Fetched::Answer(answer) => answer,
+        Fetched::Failed { stderr } => return failed(sanitize_stderr(&stderr)),
+        Fetched::Stopped => return Err(Error::Quitting),
+        Fetched::TimedOut => return failed("it took too long".to_owned()),
+        Fetched::TooLarge => return failed("the file is too large".to_owned()),
     };
-    if !out.status.success() {
-        return failed(sanitize_stderr(&out.stderr));
-    }
-    let mut body = out.stdout;
-    let status = body
-        .iter()
-        .rposition(|&b| b == b'\n')
-        .map(|end| body.split_off(end));
-    match status.as_deref() {
-        Some(b"\n200") => Ok(body),
-        Some(b"\n403" | b"\n429") => Err(Error::RateLimited),
-        Some(b"\n404") => Err(Error::ReleaseNotFound),
-        Some(status) => failed(format!("HTTP status {}", sanitize_stderr(status))),
-        None => failed("curl gave no HTTP status".to_owned()),
+    match answer.status.as_str() {
+        "200" => Ok(answer.body),
+        "403" | "429" => Err(Error::RateLimited),
+        "404" => Err(Error::ReleaseNotFound),
+        "" => failed("curl gave no HTTP status".to_owned()),
+        status => failed(format!(
+            "HTTP status {}",
+            sanitize_stderr(status.as_bytes())
+        )),
     }
 }
 

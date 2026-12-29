@@ -205,6 +205,12 @@ pub fn run_git(cwd: &Path, env: &[(OsString, OsString)], args: &[&str]) -> Vec<u
     succeeded(git_output(cwd, env, args, None), args)
 }
 
+/// Writes `text` to `path` as a program anyone may run.
+pub fn write_script(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// Makes `# <comment>` the first line of `kumo.toml` in the work tree `work`, in place of the
 /// comment lines it starts with. Two such edits with different comments conflict in a merge, and
 /// the file stays a valid `kumo.toml`.

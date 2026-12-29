@@ -6,6 +6,7 @@ compile_error!("kumo supports macOS only");
 
 pub mod config;
 pub mod crypto;
+mod curl;
 pub mod data;
 pub mod env;
 mod error;

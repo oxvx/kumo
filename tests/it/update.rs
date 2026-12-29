@@ -14,6 +14,8 @@ use kumo::update::record::Record;
 use kumo::update::{Newer, VERSION, check_if_due, newer, skip};
 use tempfile::TempDir;
 
+use crate::support::write_script;
+
 /// The version of the new release.
 const NEW: &str = "99.1.2701010";
 
@@ -148,11 +150,6 @@ impl Fake {
     }
 }
 
-fn write_script(path: &Path, text: &str) {
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
@@ -242,19 +239,48 @@ fn each_request_stays_on_https_and_gives_up_on_a_stalled_download() {
     fake.install().unwrap();
     let args = std::fs::read_to_string(fake.path("github/args")).unwrap();
     let args: Vec<&str> = args.lines().collect();
-    let requests: Vec<_> = args.split(|&arg| arg == "-q").skip(1).collect();
-    assert_eq!(requests.len(), 2);
-    for request in requests {
-        let value = |option| {
-            let at = request.iter().position(|&arg| arg == option).unwrap();
-            request[at + 1]
-        };
-        assert_eq!(value("--proto"), "=https");
-        assert_eq!(value("--proto-redir"), "=https");
-        for option in ["--speed-limit", "--speed-time"] {
-            assert!(value(option).parse::<u32>().unwrap() > 0, "{option}");
-        }
-    }
+    let requests: Vec<_> = args.chunk_by(|_, &next| next != "-q").collect();
+    let archive = format!(
+        "https://github.com/oxvx/kumo/releases/download/v{NEW}/kumo-{}-apple-darwin.tar.gz",
+        std::env::consts::ARCH
+    );
+    let expected = |max_bytes, max_time, url| {
+        [
+            "-q",
+            "-sS",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            // The value of `-w` starts with a line break.
+            "-w",
+            "",
+            "%{http_code} %{content_type}",
+            "--max-filesize",
+            max_bytes,
+            "--max-time",
+            max_time,
+            "-L",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "5",
+            "--connect-timeout",
+            "10",
+            "--speed-limit",
+            "1024",
+            "--speed-time",
+            "30",
+            url,
+        ]
+    };
+    let latest = "https://api.github.com/repos/oxvx/kumo/releases/latest";
+    assert_eq!(
+        requests,
+        [
+            expected("1048576", "15", latest),
+            expected("33554432", "1800", &archive),
+        ]
+    );
 }
 
 /// The `curl` of macOS, with a proxy on this Mac that nothing listens at, so that no request leaves
@@ -368,11 +394,16 @@ fn an_archive_without_the_program_as_a_file_is_refused() {
 #[test]
 fn a_download_past_its_limit_is_refused() {
     let fake = Fake::new();
-    fake.answer("latest", &vec![b' '; 1024 * 1024 + 1], "200");
-    assert!(matches!(
-        fake.refused(),
-        Error::DownloadFailed { reason } if reason == "the file is too large"
-    ));
+    for excess in [1, 1024] {
+        fake.answer("latest", &vec![b' '; 1024 * 1024 + excess], "200");
+        assert!(
+            matches!(
+                fake.refused(),
+                Error::DownloadFailed { reason } if reason == "the file is too large"
+            ),
+            "{excess}"
+        );
+    }
 }
 
 #[test]
