@@ -297,6 +297,26 @@ impl Git {
         Ok(Self::new(dest, git_env).with_running(running))
     }
 
+    /// The URL [`Git::clone_repo`] connects to for `url`: `url` after the `url.<base>.insteadOf`
+    /// settings of git, except those that an `includeIf` with `gitdir:` or `hasconfig:` includes
+    /// for the clone. Uses no network.
+    pub fn url_in_use(url: &str, git_env: &[(OsString, OsString)]) -> Result<String> {
+        const COMMAND: &str = "ls-remote --get-url";
+        let mut cmd = base_command(git_env);
+        // A clone does not read the config of a repository that it is run in.
+        cmd.args(["-C", "/", "ls-remote", "--get-url", "--", url]);
+        let out = output(&mut cmd)?;
+        if !out.status.success() {
+            return Err(failure(COMMAND, &out));
+        }
+        let mut used =
+            String::from_utf8(out.stdout).map_err(|_| Error::GitOutput { command: COMMAND })?;
+        if used.ends_with('\n') {
+            used.pop();
+        }
+        Ok(used)
+    }
+
     pub fn work_tree(&self) -> &Path {
         &self.work_tree
     }

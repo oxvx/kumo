@@ -9,7 +9,7 @@ use kumo::git::{
 };
 use kumo::proc::Running;
 
-use crate::support::{Machine, Remote, run_git};
+use crate::support::{Machine, Remote, run_git, write_script};
 
 /// Writes, stages and commits one file.
 fn commit_file(machine: &Machine, git: &Git, rel: &str, bytes: &[u8], message: &str) -> CommitId {
@@ -982,6 +982,23 @@ fn a_path_only_the_second_parent_of_a_merge_had_is_found_in_history() {
     assert!(!git.path_in_history("entries/never.toml").unwrap());
 }
 
+/// A `git` that prints its arguments shows that the configuration of a repository in the current
+/// folder is not read.
+#[test]
+fn the_url_in_use_is_read_outside_any_repository_and_never_as_an_option() {
+    let dir = tempfile::tempdir().unwrap();
+    write_script(&dir.path().join("git"), "#!/bin/sh\necho \"$*\"\n");
+    let env = [(
+        "PATH".into(),
+        format!("{}:/bin", dir.path().display()).into(),
+    )];
+    let args = Git::url_in_use("--upload-pack=x", &env).unwrap();
+    assert!(
+        args.ends_with(" -C / ls-remote --get-url -- --upload-pack=x"),
+        "{args}"
+    );
+}
+
 #[test]
 fn git_without_the_command_line_tools_is_reported_even_where_exit_1_means_no() {
     let messages = [
@@ -1005,6 +1022,13 @@ fn git_without_the_command_line_tools_is_reported_even_where_exit_1_means_no() {
         );
         assert!(
             matches!(git.branch(), Err(Error::DeveloperToolsMissing)),
+            "{message}"
+        );
+        assert!(
+            matches!(
+                Git::url_in_use("/r.git", &env),
+                Err(Error::DeveloperToolsMissing)
+            ),
             "{message}"
         );
         assert!(

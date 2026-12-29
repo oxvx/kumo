@@ -498,6 +498,58 @@ fn ctrl_c_on_the_question_about_the_files_declines_and_quits() {
 }
 
 #[test]
+fn an_unknown_visibility_is_a_warning_during_the_first_run() {
+    let mut app = submitted_first_run("git@work:me/dots.git");
+    app.take_notes();
+    assert!(
+        app.update(Event::from(FromWorker::VisibilityUnknown))
+            .is_none()
+    );
+    assert!(matches!(app.screen(), Screen::Busy(_)));
+    assert_eq!(
+        app.take_notes(),
+        [Note::Warning(
+            "kumo could not check whether the remote is private. Make sure that it is.".to_owned()
+        )]
+    );
+    app.update(done(Outcome::Opened {
+        merge_undone: false,
+    }));
+    assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+}
+
+#[test]
+fn a_remote_that_cannot_be_used_keeps_the_form_and_gets_a_hint() {
+    for (error, focus, message, hint) in [
+        (
+            Error::PublicRemote,
+            FirstRunField::MachineName,
+            "the remote repository can be read without signing in",
+            "File paths, variable names, Mac names and commit emails in it are not encrypted. \
+             Make it private, then try again.",
+        ),
+        (
+            Error::NotADataRepo,
+            FirstRunField::Url,
+            "the repository is not a kumo data repository; use an empty repository",
+            "Use a repository with no commits, or a new one with one branch, no tags and only \
+             README.md, LICENSE or .gitignore in its history.",
+        ),
+    ] {
+        let mut app = submitted_first_run("/tmp/remote.git");
+        app.take_notes();
+        app.update(done(Outcome::Failed(error)));
+        assert_eq!(first_run_form(&app).url.text(), "/tmp/remote.git");
+        assert_eq!(first_run_form(&app).focus, focus);
+        assert_eq!(
+            app.take_notes(),
+            [Note::Failed(message.to_owned()), Note::Hint(hint)]
+        );
+    }
+    assert_eq!(Report::from_error(&Error::NotADataRepo).hint, None);
+}
+
+#[test]
 fn a_failed_open_stops_until_r() {
     let mut app = testing::app("Mac");
     app.start();

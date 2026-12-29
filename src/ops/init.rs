@@ -11,6 +11,7 @@ use crate::env::{Env, Paths};
 use crate::fs::lock::Lock;
 use crate::fs::{self, PendingDir, atomic};
 use crate::git::{CommitId, Git, ItemMode, TreeItem, parse};
+use crate::ops::visibility::{self, Visibility};
 use crate::proc::Running;
 use crate::state::State;
 use crate::sync::commit::{INIT_SUBJECT, commit_message};
@@ -28,9 +29,9 @@ const STARTER_FILES: [&str; 6] = [
 ];
 
 /// Clones `url` into the data repository, names this machine `machine_name` and saves `theme`.
-/// The returned [`Ctx`] holds the lock. `running` stops the network git commands.
-/// Returns [`Error::CredentialsInUrl`] before making anything when an `http` or `https` URL has a
-/// user name or token in it.
+/// The returned [`Ctx`] holds the lock. `running` stops the commands that use the network.
+/// Returns, before making anything, [`Error::CredentialsInUrl`] when an `http` or `https` URL has a
+/// user name or token in it, and [`Error::PublicRemote`] when anyone can read the remote.
 ///
 /// Everything happens in a temporary directory next to the data repository, which is renamed into
 /// place only at the end: when this returns an error or `None` before the rename, nothing is left
@@ -53,8 +54,15 @@ pub fn first_run(
     }
     let paths = env.paths();
     ensure_absent(&paths.data_repo)?;
+    let visibility = visibility::check(env, url, running)?;
+    if visibility == Visibility::Public {
+        return Err(Error::PublicRemote);
+    }
     let pending = PendingDir::create(&env.home, ".kumo-init-")?;
     let git = Git::clone_repo(url, pending.path(), &env.git_env, running)?;
+    if visibility == Visibility::Unknown {
+        prompts.visibility_unknown();
+    }
     let pending_paths = Paths::of_repo(pending.path());
     let lock = Lock::acquire(&pending_paths.lock)?;
     match git.branch() {

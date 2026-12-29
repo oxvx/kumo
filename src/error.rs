@@ -207,6 +207,9 @@ pub enum Error {
     #[error("the remote URL holds a user name or token")]
     CredentialsInUrl,
 
+    #[error("the remote repository can be read without signing in")]
+    PublicRemote,
+
     #[error("~/.kumo is not a kumo data repository")]
     LocalNotADataRepo,
 

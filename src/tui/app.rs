@@ -480,6 +480,10 @@ impl App {
             }
             Event::Worker(event) => match *event {
                 FromWorker::Ask(question) => self.on_question(&question),
+                FromWorker::VisibilityUnknown => {
+                    self.note(Note::Warning(report::VISIBILITY_UNKNOWN.to_owned()));
+                    None
+                }
                 FromWorker::Done(done) => self.on_done(done),
             },
             Event::Resize => None,

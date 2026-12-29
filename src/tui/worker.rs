@@ -80,6 +80,8 @@ pub(crate) enum Answer {
 #[derive(Debug)]
 pub(crate) enum FromWorker {
     Ask(Question),
+    /// Whether the remote of the first run is public could not be checked. The job goes on.
+    VisibilityUnknown,
     Done(Done),
 }
 
@@ -406,6 +408,10 @@ impl Prompts for ChannelPrompts {
             Some(Answer::RemoveFiles(true))
         )
     }
+
+    fn visibility_unknown(&mut self) {
+        let _ = self.events.send(Event::from(FromWorker::VisibilityUnknown));
+    }
 }
 
 #[cfg(test)]
@@ -436,7 +442,7 @@ mod tests {
         match events.recv().unwrap() {
             Event::Worker(event) => match *event {
                 FromWorker::Ask(question) => question,
-                other @ FromWorker::Done(_) => panic!("expected a question, got {other:?}"),
+                other => panic!("expected a question, got {other:?}"),
             },
             other => panic!("expected a question, got {other:?}"),
         }
@@ -543,7 +549,7 @@ mod tests {
         match events.recv().unwrap() {
             Event::Worker(event) => match *event {
                 FromWorker::Done(done) => done,
-                other @ FromWorker::Ask(_) => panic!("expected a result, got {other:?}"),
+                other => panic!("expected a result, got {other:?}"),
             },
             other => panic!("expected a result, got {other:?}"),
         }
@@ -712,6 +718,16 @@ mod tests {
             }
         }
         worker.shut_down();
+    }
+
+    #[test]
+    fn an_unknown_visibility_is_sent_without_waiting_for_an_answer() {
+        let (mut prompts, events, _answers) = prompts();
+        prompts.visibility_unknown();
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::Worker(event)) if matches!(*event, FromWorker::VisibilityUnknown)
+        ));
     }
 
     #[test]

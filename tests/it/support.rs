@@ -66,6 +66,8 @@ pub enum Answer {
     RemoveFiles(&'static [&'static str], bool),
     /// Runs the closure while asked to remove any files, then agrees.
     RemoveAfter(Box<dyn FnOnce()>),
+    /// Expects to be told that the visibility of the remote is unknown.
+    VisibilityUnknown,
 }
 
 /// Answers questions from a script. Panics on a question that is not the next one in the script,
@@ -150,6 +152,13 @@ impl Prompts for ScriptedPrompts {
                 true
             }
             _ => panic!("asked to remove {files:?}"),
+        }
+    }
+
+    fn visibility_unknown(&mut self) {
+        match self.next("visibility unknown") {
+            Answer::VisibilityUnknown => {}
+            _ => panic!("told that the visibility is unknown"),
         }
     }
 }

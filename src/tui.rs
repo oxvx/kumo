@@ -51,8 +51,8 @@ pub(crate) enum Event {
     Paste(Zeroizing<String>),
     Resize,
     Worker(Box<FromWorker>),
-    /// The worker started (`true`) or finished (`false`) running a network git command or a
-    /// command of an update.
+    /// The worker started (`true`) or finished (`false`) running a command that uses the network or
+    /// a command of an update.
     Network(bool),
 }
 

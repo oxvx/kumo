@@ -168,6 +168,10 @@ const NEW_REPOSITORY_HINT: &str = "Use a repository with no commits, or a new on
                                    branch, no tags and only README.md, LICENSE or .gitignore in \
                                    its history.";
 
+/// The warning when whether the remote is public could not be checked.
+pub(super) const VISIBILITY_UNKNOWN: &str =
+    "kumo could not check whether the remote is private. Make sure that it is.";
+
 /// The command that installs the latest kumo without the running one.
 pub(super) const INSTALL_COMMAND: &str =
     "curl -fsSL https://raw.githubusercontent.com/oxvx/kumo/main/install.sh | sh";
@@ -906,6 +910,10 @@ fn hint(error: &Error) -> Option<&'static str> {
         Error::CredentialsInUrl => Some(
             "Remove them from the URL; git uses your stored credentials, such as from gh auth \
              login and gh auth setup-git.",
+        ),
+        Error::PublicRemote => Some(
+            "File paths, variable names, Mac names and commit emails in it are not encrypted. Make \
+             it private, then try again.",
         ),
         Error::LocalNotADataRepo => Some("Move ~/.kumo somewhere else, then start kumo again."),
         Error::SealedKeyConflict { .. } => Some(

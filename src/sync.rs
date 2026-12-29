@@ -66,6 +66,9 @@ pub trait Prompts {
     fn choose(&mut self, conflict: &Conflict) -> Option<Choice>;
     /// Whether to remove `files`, the only files of a remote without kumo data, and set it up.
     fn remove_files(&mut self, files: &[String]) -> bool;
+    /// Tells the user, without a question, that the remote may be public: whether it is could not
+    /// be checked.
+    fn visibility_unknown(&mut self);
 }
 
 /// The version of a conflicting entry to keep.
