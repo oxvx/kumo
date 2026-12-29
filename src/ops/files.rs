@@ -236,7 +236,7 @@ fn catalog_group(path: &HomePath) -> Group {
 /// judge them, and a problem with one of them is kept in its row.
 pub fn list_files(ctx: &Ctx, typed: &[HomePath]) -> Result<Vec<FileRow>> {
     let home = &ctx.env().home;
-    let data_repo = &ctx.paths().data_repo;
+    let data_repo = &ctx.paths().repo;
     let entries = tracked_entries(ctx)?;
     let tracked: Vec<(&Entry, Option<FileId>)> = entries
         .values()
@@ -321,7 +321,7 @@ pub fn apply(
         return Err(Error::NothingToCommit);
     }
     let start = StartingHead::read(ctx)?;
-    let data_repo = &ctx.paths().data_repo;
+    let data_repo = &ctx.paths().repo;
     let home = &ctx.env().home;
     let Tracked {
         sealed_key,

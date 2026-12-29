@@ -89,7 +89,7 @@ impl StartingHead {
     /// and a detached `HEAD`, then reads `HEAD`.
     pub fn read(ctx: &Ctx) -> Result<Self> {
         let git = ctx.git();
-        merge::recover(git, &ctx.paths().merge_marker)?;
+        merge::recover(git, &ctx.paths().merge)?;
         Ok(Self {
             branch: git.branch()?,
             commit: git.head()?,
@@ -170,7 +170,7 @@ impl<'a> RepoWrite<'a> {
 
     /// Writes `repo_path`, relative to the work tree.
     fn write(&mut self, repo_path: String, bytes: &[u8]) -> Result<()> {
-        let path = self.ctx.paths().data_repo.join(&repo_path);
+        let path = self.ctx.paths().repo.join(&repo_path);
         atomic::write_private_replacing_links(&path, bytes)?;
         self.written.push(repo_path);
         Ok(())

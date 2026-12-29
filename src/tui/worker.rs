@@ -311,7 +311,7 @@ impl Worker {
     }
 
     fn open(&mut self) -> Outcome {
-        match fs::exists_no_follow(&self.env.paths().data_repo) {
+        match fs::exists_no_follow(&self.env.paths().repo) {
             Ok(true) => {}
             Ok(false) => return Outcome::NoDataRepo,
             Err(e) => return Outcome::Failed(e),

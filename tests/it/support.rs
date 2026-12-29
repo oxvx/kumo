@@ -808,7 +808,7 @@ impl UserGit {
 /// Checks that no merge is in progress on `m` and that kumo's merge marker is gone.
 pub fn assert_no_merge(m: &Machine) {
     assert_eq!(m.git().merge_head().unwrap(), None);
-    assert!(!m.env.paths().merge_marker.exists(), "merge marker");
+    assert!(!m.env.paths().merge.exists(), "merge marker");
 }
 
 /// Answers the passphrase question and confirms.
@@ -1125,7 +1125,7 @@ impl Machine {
 
     /// The data repository, `~/.kumo`.
     pub fn repo(&self) -> PathBuf {
-        self.env.paths().data_repo
+        self.env.paths().repo
     }
 
     pub fn git(&self) -> Git {

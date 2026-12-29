@@ -286,7 +286,7 @@ fn unfinished_merge(w: &World, marked: Option<&str>) -> String {
     w.b.run_git(&["fetch", "--quiet", "origin"]);
     w.b.run_git(&["merge", "--quiet", "--no-commit", "--no-ff", "origin/main"]);
     let merge_head = w.b.run_git(&["rev-parse", "MERGE_HEAD"]);
-    let path = &w.b_ctx.paths().merge_marker;
+    let path = &w.b_ctx.paths().merge;
     match marked {
         Some("MERGE_HEAD") => std::fs::write(path, &merge_head).unwrap(),
         Some(other) => std::fs::write(path, format!("{other}\n")).unwrap(),
@@ -334,7 +334,7 @@ fn an_unfinished_merge_is_undone_once_the_lock_file_git_left_is_deleted() {
         unfinished_merge(&w, Some("MERGE_HEAD"));
         let World { b, b_ctx, .. } = w;
         let head = b.git().head().unwrap();
-        let marker = b_ctx.paths().merge_marker.clone();
+        let marker = b_ctx.paths().merge.clone();
         drop(b_ctx);
         let lock = b.repo().join(".git").join(lock);
         std::fs::write(&lock, "").unwrap();
@@ -397,7 +397,7 @@ fn a_merge_without_kumos_marker_is_left_to_the_user() {
             Err(Error::OperationInProgress("merge"))
         ));
         assert_eq!(w.b.run_git(&["rev-parse", "MERGE_HEAD"]), merge_head);
-        assert!(!w.b_ctx.paths().merge_marker.exists());
+        assert!(!w.b_ctx.paths().merge.exists());
     }
 }
 
@@ -469,7 +469,7 @@ fn operation_started_while_confirming(
     assert_eq!(w.b.read_home(".zshrc"), home);
     assert_eq!(w.b.state(), state);
     assert_eq!(w.remote.branch_tip("main"), tip);
-    assert!(!w.b_ctx.paths().merge_marker.exists());
+    assert!(!w.b_ctx.paths().merge.exists());
 
     assert!(user.run(abort));
     let plan = sync_confirming(&w.b_ctx);
@@ -661,7 +661,7 @@ fn a_merge_started_while_adding_a_file_is_left_to_the_user() {
     );
     assert_eq!(Some(user.snapshot()), left.take());
     assert_eq!(w.b.state(), state);
-    assert!(!w.b_ctx.paths().merge_marker.exists());
+    assert!(!w.b_ctx.paths().merge.exists());
 }
 
 #[test]
@@ -680,7 +680,7 @@ fn a_merge_started_while_converting_is_left_to_the_user() {
     );
     assert_eq!(Some(user.snapshot()), left.take());
     assert_eq!(w.b.state(), state);
-    assert!(!w.b_ctx.paths().merge_marker.exists());
+    assert!(!w.b_ctx.paths().merge.exists());
 }
 
 #[test]
@@ -717,7 +717,7 @@ fn a_conflict_outside_the_entries_merged_by_hand_is_pushed_by_the_next_sync() {
 #[test]
 fn a_marker_without_a_merge_is_removed() {
     let w = World::new();
-    let marker = &w.b_ctx.paths().merge_marker;
+    let marker = &w.b_ctx.paths().merge;
     std::fs::write(marker, "x\n").unwrap();
     assert_eq!(try_sync(&w.b_ctx, []).unwrap(), SyncOutcome::UpToDate);
     assert!(!marker.exists());

@@ -64,7 +64,7 @@ pub fn run_sync(
     let sides = Sides::read(git, start.commit().ok_or(Error::NotADataRepo)?)?;
 
     let home = &ctx.env().home;
-    let data_repo = &ctx.paths().data_repo;
+    let data_repo = &ctx.paths().repo;
     let predicted = Part::read(git, sides.predicted_tree.clone(), home, data_repo)?;
     detect::check_duplicates(predicted.pairs())?;
     let conflicting = |tree| detect::subtree(tree, &sides.conflict_ids);

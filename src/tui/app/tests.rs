@@ -3146,7 +3146,7 @@ fn the_settings_heading_is_noted_once_each_time_settings_is_chosen() {
 #[test]
 fn the_settings_info_is_kept() {
     let app = testing::app("Mac");
-    assert_eq!(app.info().data_repo, PathBuf::from("/h/.kumo"));
+    assert_eq!(app.info().repo, PathBuf::from("/h/.kumo"));
     assert!(app.info().exe.is_none());
 }
 

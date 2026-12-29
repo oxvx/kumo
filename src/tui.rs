@@ -109,7 +109,7 @@ pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> 
     let appearance = settings::stored_theme(env).unwrap_or(theme::DEFAULT);
     let paths = env.paths();
     let info = SettingsInfo {
-        data_repo: paths.data_repo,
+        repo: paths.repo,
         config: paths.config,
         exe: env.current_exe.clone(),
     };

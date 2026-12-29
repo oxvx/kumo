@@ -313,14 +313,14 @@ impl Ctx {
     /// while another run holds the lock.
     pub fn open(env: &Env, kdf: KdfParams, running: &Running) -> Result<Self> {
         let paths = env.paths();
-        ensure_data_repo(&paths.data_repo)?;
+        ensure_data_repo(&paths.repo)?;
         let lock = Lock::acquire(&paths.lock)?;
-        let git = Git::new(&paths.data_repo, &env.git_env);
-        let merge_undone = merge::recover(&git, &paths.merge_marker)?;
+        let git = Git::new(&paths.repo, &env.git_env);
+        let merge_undone = merge::recover(&git, &paths.merge)?;
         let machine_name = Config::load(&paths.config)?
             .ok_or(Error::MachineNotSet)?
             .machine;
-        Manifest::load(&paths.data_repo.join(MANIFEST_FILE))?;
+        Manifest::load(&paths.repo.join(MANIFEST_FILE))?;
         let mut ctx = Self::new(env.clone(), kdf, machine_name, lock, running);
         ctx.merge_undone = merge_undone;
         Ok(ctx)
@@ -342,7 +342,7 @@ impl Ctx {
     ) -> Self {
         let paths = env.paths();
         Self {
-            git: Git::new(&paths.data_repo, &env.git_env).with_running(running),
+            git: Git::new(&paths.repo, &env.git_env).with_running(running),
             paths,
             env,
             machine_name,
@@ -412,9 +412,9 @@ impl Session {
     }
 }
 
-/// [`Error::LocalNotADataRepo`] unless `data_repo` holds both `.git` and `kumo.toml`. Writes nothing.
-pub(crate) fn ensure_data_repo(data_repo: &Path) -> Result<()> {
-    if data_repo.join(".git").is_dir() && data_repo.join(MANIFEST_FILE).is_file() {
+/// [`Error::LocalNotADataRepo`] unless `repo` holds both `.git` and `kumo.toml`. Writes nothing.
+pub(crate) fn ensure_data_repo(repo: &Path) -> Result<()> {
+    if repo.join(".git").is_dir() && repo.join(MANIFEST_FILE).is_file() {
         Ok(())
     } else {
         Err(Error::LocalNotADataRepo)

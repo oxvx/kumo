@@ -54,7 +54,7 @@ impl<'a> MergeSession<'a> {
     pub(crate) fn start(ctx: &'a Ctx, upstream: &CommitId) -> Result<Self> {
         let git = ctx.git();
         git.refuse_operation_in_progress()?;
-        let marker = ctx.paths().merge_marker.as_path();
+        let marker = ctx.paths().merge.as_path();
         atomic::write_private_following_links(marker, format!("{upstream}\n").as_bytes())?;
         let session = Self {
             git,

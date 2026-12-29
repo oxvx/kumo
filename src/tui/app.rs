@@ -343,7 +343,8 @@ pub(crate) enum Screen {
 /// Where this machine keeps kumo's files, shown in Settings.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct SettingsInfo {
-    pub(crate) data_repo: PathBuf,
+    /// The data repository.
+    pub(crate) repo: PathBuf,
     pub(crate) config: PathBuf,
     /// The running kumo program, when it could be found.
     pub(crate) exe: Option<PathBuf>,

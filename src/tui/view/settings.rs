@@ -98,7 +98,7 @@ fn rows_after_the_name(page: &mut Page, app: &App, on_theme: bool, theme: &Theme
         None => ("unknown", REMOTE_URL_HINT),
     };
     for (label, value) in [
-        (LONGEST_SETTINGS_LABEL, shown(&info.data_repo)),
+        (LONGEST_SETTINGS_LABEL, shown(&info.repo)),
         ("Config file", shown(&info.config)),
         ("kumo program", exe),
         ("Remote URL", url.to_owned()),

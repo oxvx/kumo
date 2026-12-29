@@ -53,7 +53,7 @@ pub fn first_run(
         return Err(Error::CredentialsInUrl);
     }
     let paths = env.paths();
-    ensure_absent(&paths.data_repo)?;
+    ensure_absent(&paths.repo)?;
     let visibility = visibility::check(env, url, running)?;
     if visibility == Visibility::Public {
         return Err(Error::PublicRemote);
@@ -96,8 +96,8 @@ pub fn first_run(
     if initialized {
         git.push()?;
     }
-    ensure_absent(&paths.data_repo)?;
-    pending.rename_to(&paths.data_repo)?;
+    ensure_absent(&paths.repo)?;
+    pending.rename_to(&paths.repo)?;
     Ok(Some(Ctx::new(
         env.clone(),
         kdf,
@@ -139,7 +139,7 @@ fn starter_files(git: &Git, head: &CommitId) -> Result<Option<Vec<String>>> {
 /// `config.toml` that loads; a file that does not load is replaced without a theme.
 pub fn name_machine(env: &Env, machine_name: MachineName) -> Result<()> {
     let paths = env.paths();
-    ensure_data_repo(&paths.data_repo)?;
+    ensure_data_repo(&paths.repo)?;
     let _lock = Lock::acquire(&paths.lock)?;
     let theme = Config::load(&paths.config)
         .ok()

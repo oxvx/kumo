@@ -50,14 +50,15 @@ impl Env {
 /// Paths of the data repository and its machine-local files.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Paths {
-    pub data_repo: PathBuf,
+    /// The data repository.
+    pub repo: PathBuf,
     /// Directory of the machine-local files.
     pub machine_dir: PathBuf,
     pub config: PathBuf,
     pub state: PathBuf,
     pub lock: PathBuf,
     /// The commit a merge kumo started is merging, while that merge is in progress.
-    pub merge_marker: PathBuf,
+    pub merge: PathBuf,
     /// The folders that hold the home files each sync replaced.
     pub backups: PathBuf,
 }
@@ -67,16 +68,16 @@ impl Paths {
         Self::of_repo(&home.join(DATA_REPO_NAME))
     }
 
-    /// The same layout for a data repository at `data_repo`.
-    pub fn of_repo(data_repo: &Path) -> Self {
-        let machine_dir = data_repo.join(".git").join("kumo");
+    /// The same layout for a data repository at `repo`.
+    pub fn of_repo(repo: &Path) -> Self {
+        let machine_dir = repo.join(".git").join("kumo");
         Self {
             config: machine_dir.join("config.toml"),
             state: machine_dir.join("state.json"),
             lock: machine_dir.join("lock"),
-            merge_marker: machine_dir.join("merge"),
+            merge: machine_dir.join("merge"),
             backups: machine_dir.join("backups"),
-            data_repo: data_repo.to_path_buf(),
+            repo: repo.to_path_buf(),
             machine_dir,
         }
     }
@@ -104,12 +105,12 @@ mod tests {
     #[test]
     fn paths_are_inside_the_data_repository() {
         let paths = Paths::new(Path::new("/h"));
-        assert_eq!(paths.data_repo, Path::new("/h/.kumo"));
+        assert_eq!(paths.repo, Path::new("/h/.kumo"));
         assert_eq!(paths.machine_dir, Path::new("/h/.kumo/.git/kumo"));
         assert_eq!(paths.config, Path::new("/h/.kumo/.git/kumo/config.toml"));
         assert_eq!(paths.state, Path::new("/h/.kumo/.git/kumo/state.json"));
         assert_eq!(paths.lock, Path::new("/h/.kumo/.git/kumo/lock"));
-        assert_eq!(paths.merge_marker, Path::new("/h/.kumo/.git/kumo/merge"));
+        assert_eq!(paths.merge, Path::new("/h/.kumo/.git/kumo/merge"));
         assert_eq!(paths.backups, Path::new("/h/.kumo/.git/kumo/backups"));
         assert_eq!(Paths::of_repo(Path::new("/h/.kumo")), paths);
         assert_eq!(

@@ -18,7 +18,7 @@ fn machine_files_round_trip_under_the_lock() {
         current_exe: None,
     };
     let paths = env.paths();
-    std::fs::create_dir_all(paths.data_repo.join(".git")).unwrap();
+    std::fs::create_dir_all(paths.repo.join(".git")).unwrap();
 
     let _lock = Lock::acquire(&paths.lock).unwrap();
     assert!(matches!(
@@ -51,7 +51,7 @@ fn machine_files_round_trip_under_the_lock() {
 fn machine_files_need_the_machine_dir() {
     let home = tempfile::tempdir().unwrap();
     let paths = kumo::env::Paths::new(home.path());
-    std::fs::create_dir_all(paths.data_repo.join(".git")).unwrap();
+    std::fs::create_dir_all(paths.repo.join(".git")).unwrap();
 
     let config = Config {
         machine: "Test Machine".parse().unwrap(),

@@ -1453,7 +1453,7 @@ fn a_warning_is_marked_in_the_warning_color() {
 /// An app on Settings of a Mac named `Work Mac` whose kumo program is `exe`.
 fn in_settings_with(exe: Option<&str>) -> App {
     let info = SettingsInfo {
-        data_repo: "/h/.kumo".into(),
+        repo: "/h/.kumo".into(),
         config: "/h/.kumo/.git/kumo/config.toml".into(),
         exe: exe.map(Into::into),
     };

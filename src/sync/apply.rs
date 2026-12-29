@@ -69,7 +69,7 @@ fn write_homes(
     backups: &mut Backups,
 ) -> Result<()> {
     let home = &ctx.env().home;
-    let data_repo = &ctx.paths().data_repo;
+    let data_repo = &ctx.paths().repo;
     for write in to_write {
         let now = read_home_file_if_present(&write.path, home, data_repo)?;
         if now.as_ref().map(|file| ContentHash::of(&file.bytes)) != write.judged_hash {
