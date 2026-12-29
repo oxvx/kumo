@@ -17,8 +17,13 @@ const MAX_STDERR_BYTES: u64 = 64 * 1024;
 /// the terminal's stop signals, then writes a line, after which the command may start. Once its
 /// standard input, a pipe from kumo, reaches end of file, it sends SIGTERM to the group, which lets
 /// git remove its lock files, then SIGCONT, so that a process the terminal stopped, as it stops a
-/// background group that reads from it, receives the SIGTERM.
-const WATCHDOG_SCRIPT: &str = "trap '' TERM TTIN TTOU; echo; read -r _; kill 0; kill -CONT 0";
+/// background group that reads from it, can run its SIGTERM handler.
+///
+/// macOS does not send a group's signal to a process that is being forked at that moment, so the
+/// watchdog sends both signals again after 0.1 seconds. The wait must be at least 0.03 seconds: a
+/// second SIGTERM that follows sooner can end git before it has removed its files.
+const WATCHDOG_SCRIPT: &str = "trap '' TERM TTIN TTOU; echo; read -r _; \
+     kill 0; kill -CONT 0; /bin/sleep 0.1; kill 0; kill -CONT 0";
 
 /// Stops the commands that run under it, from any thread. Clones share one state.
 #[derive(Clone, Debug, Default)]
@@ -152,7 +157,8 @@ struct Watchdog {
 impl Watchdog {
     /// Ends the watchdog once its command has ended. Unless [`Running::stop`] has already closed
     /// its pipe, the watchdog is killed before the pipe closes, so processes the command left
-    /// running, such as a credential cache, are left alone.
+    /// running, such as a credential cache, are left alone. After a stop, waits until the watchdog
+    /// has sent its last signals.
     fn finish(mut self) {
         let pipe = self.running.take_pipe(self.id);
         if pipe.is_some() {
@@ -292,23 +298,35 @@ mod tests {
         }
     }
 
-    /// Runs `script`, stops it once `ready` holds, and returns what the command returned. Fails
-    /// when the command has not ended 10 seconds after the stop.
-    fn stop_once(script: &str, mut ready: impl FnMut() -> bool) -> Option<Output> {
+    /// Runs `script` with [`Running::output`], stops it once `ready` holds, and returns what the
+    /// command returned. Fails when that takes more than 10 seconds after the stop, or less than
+    /// the time between the signals of the watchdog.
+    fn stop_once(script: &str, ready: impl FnMut() -> bool) -> Option<Output> {
+        stop_once_in(Running::output, script, ready)
+    }
+
+    /// [`stop_once`] of `script` run with `run`.
+    fn stop_once_in<T: Send + 'static>(
+        run: impl FnOnce(&Running, &mut Command) -> io::Result<T> + Send + 'static,
+        script: &str,
+        mut ready: impl FnMut() -> bool,
+    ) -> T {
         let running = Running::default();
         let (result_tx, result) = std::sync::mpsc::channel();
         let command = {
             let running = running.clone();
             let mut cmd = sh(script);
             std::thread::spawn(move || {
-                let _ = result_tx.send(running.output(&mut cmd));
+                let _ = result_tx.send(run(&running, &mut cmd));
             })
         };
         wait_for("the command to start", || running.is_active() && ready());
+        let stopped_at = Instant::now();
         running.stop();
         let out = result
             .recv_timeout(Duration::from_secs(10))
             .expect("the stopped command ended");
+        assert!(stopped_at.elapsed() >= Duration::from_millis(100));
         command.join().unwrap();
         assert!(!running.is_active());
         out.unwrap()
@@ -324,13 +342,45 @@ mod tests {
         assert!(result.is_none(), "{result:?}");
     }
 
+    /// A script that creates `ready`, then starts a process once it gets SIGTERM. That process
+    /// misses the SIGTERM, as one being forked at that moment does, and keeps the output open.
+    fn starts_a_process_on_sigterm(ready: &std::path::Path) -> String {
+        format!(
+            "trap 'trap - TERM; sleep 30 & exit 1' TERM; sleep 30 & touch '{}'; wait",
+            ready.display()
+        )
+    }
+
+    #[test]
+    fn stop_ends_a_process_that_missed_the_first_signal() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let script = starts_a_process_on_sigterm(&ready);
+        let result = stop_once(&script, || ready.exists());
+        assert!(result.is_none(), "{result:?}");
+    }
+
+    #[test]
+    fn stop_within_limits_ends_a_process_that_missed_the_first_signal() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let script = starts_a_process_on_sigterm(&ready);
+        let run = |running: &Running, cmd: &mut Command| running.output_within(cmd, LIMITS);
+        let limited = stop_once_in(run, &script, || ready.exists());
+        assert!(matches!(limited, Limited::Stopped), "{limited:?}");
+    }
+
     #[test]
     fn stop_ends_a_command_the_terminal_stopped() {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("pid");
         // SIGTTIN to the whole group, as the terminal sends when a process of a background group
-        // reads from it.
-        let script = format!("echo $$ > '{}'; kill -TTIN 0; sleep 30", pid_file.display());
+        // reads from it. SIGTERM alone ends a stopped process that has no handler for it. The
+        // process the handler starts ends only if the first SIGCONT comes before the second SIGTERM.
+        let script = format!(
+            "trap 'trap - TERM; sleep 30 & exit 1' TERM; echo $$ > '{}'; kill -TTIN 0; sleep 30",
+            pid_file.display()
+        );
         let stopped = || {
             let Ok(pid) = std::fs::read_to_string(&pid_file) else {
                 return false;
@@ -342,6 +392,18 @@ mod tests {
             state.stdout.starts_with(b"T")
         };
         let result = stop_once(&script, stopped);
+        assert!(result.is_none(), "{result:?}");
+    }
+
+    #[test]
+    fn stop_ends_a_command_stopped_after_the_first_signals() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let script = format!(
+            "trap 'kill -TTIN $$; exit 1' TERM; sleep 30 & touch '{}'; wait",
+            ready.display()
+        );
+        let result = stop_once(&script, || ready.exists());
         assert!(result.is_none(), "{result:?}");
     }
 
