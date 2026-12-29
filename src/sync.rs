@@ -195,7 +195,7 @@ pub struct Incoming {
 /// What a sync is about to do.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct SyncPlan {
-    /// Home files whose changes are committed and pushed.
+    /// Home files whose content is pushed: committed by this sync, or already in `HEAD`.
     pub send: Vec<HomePath>,
     /// Home files written with content from the remote.
     pub receive: Vec<HomePath>,

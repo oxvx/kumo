@@ -9,7 +9,9 @@ use kumo::data::{ATTRIBUTES_CONTENTS, MAX_ENTRIES, MAX_STORE_BYTES, MAX_TEXT_BYT
 use kumo::fs::home::HomePath;
 use kumo::git::{CommitId, MAX_BLOB_BYTES};
 use kumo::ops::files::{Changes, NewFile, apply, list_files};
-use kumo::sync::{Choice, ConflictKind, Resolved, Session, SyncOutcome, status, tracked_entries};
+use kumo::sync::{
+    Choice, ConflictKind, Ctx, Resolved, Session, SyncOutcome, status, tracked_entries,
+};
 use kumo::{Error, Source};
 
 use crate::support::{
@@ -453,6 +455,99 @@ fn a_different_file_on_the_first_sync_is_asked_about() {
             }
         }
         assert_no_merge(&b);
+    }
+}
+
+/// C, a machine that cloned the remote when `~/.bashrc` was `bash 1` and `~/.zshrc` was `zsh 1` and
+/// has not synced since, with `~/.zshrc` as in its `HEAD`; A then sent `bash 2` and `zsh 2`.
+fn cloned_before_a_change() -> (World, Machine, Ctx) {
+    let w = World::new();
+    w.a.add(&w.a_ctx, ".bashrc", b"bash 1\n", 0o600, pass());
+    sync_confirming(&w.a_ctx);
+    let c = Machine::new("Test C");
+    let c_ctx = c.first_run(&w.remote);
+    c.write_home(".zshrc", b"zsh 1\n", 0o640);
+    w.a.write_home(".bashrc", b"bash 2\n", 0o600);
+    w.a.write_home(".zshrc", b"zsh 2\n", 0o640);
+    sync_confirming(&w.a_ctx);
+    (w, c, c_ctx)
+}
+
+/// Answers the passphrase question, keeps `~/.bashrc` and `~/.zshrc` of this Mac and confirms.
+fn keep_both() -> [Answer; 4] {
+    [
+        pass(),
+        Answer::Choose(".bashrc", Some(Choice::Mine)),
+        Answer::Choose(".zshrc", Some(Choice::Mine)),
+        Answer::Confirm(true),
+    ]
+}
+
+#[test]
+fn a_kept_file_that_head_already_has_needs_only_the_merge() {
+    let (w, c, c_ctx) = cloned_before_a_change();
+    let head = c.git().head().unwrap().unwrap();
+    let upstream = w.remote.branch_tip("main");
+
+    let answers = resolving(".zshrc", Choice::Mine);
+    let plan = sync_counting(&c, &c_ctx, &w.remote, commits(1, 1), answers);
+    assert_eq!(
+        plan.resolved,
+        [kept(".zshrc", ConflictKind::Home, Choice::Mine, false)]
+    );
+    assert_eq!(c.last_subject(), "Merge origin/main");
+    let parents = c.run_git(&["log", "-1", "--format=%P"]);
+    assert_eq!(
+        parents.trim_end(),
+        format!("{} {}", head.as_str(), upstream.as_str())
+    );
+    assert_eq!(c.read_home(".zshrc").unwrap(), b"zsh 1\n");
+    assert_eq!(c.read_home(".bashrc").unwrap(), b"bash 2\n");
+    assert_eq!(c.recorded_hash(w.zshrc), ContentHash::of(b"zsh 1\n"));
+    c.assert_no_backups();
+    assert_no_merge(&c);
+    assert_eq!(try_sync(&c_ctx, []).unwrap(), SyncOutcome::UpToDate);
+
+    let plan = sync_confirming(&w.a_ctx);
+    assert_eq!(plan.receive, [home_path(".zshrc")]);
+    assert_eq!(w.a.read_home(".zshrc").unwrap(), b"zsh 1\n");
+}
+
+#[test]
+fn a_kept_file_that_head_already_has_is_not_in_the_commit_of_the_others() {
+    // The edited file is asked about first, then second.
+    for (bashrc, zshrc, sent) in [
+        ("bash from c\n", "zsh 1\n", "Update ~/.bashrc"),
+        ("bash 1\n", "zsh from c\n", "Update ~/.zshrc"),
+    ] {
+        let (w, c, c_ctx) = cloned_before_a_change();
+        c.write_home(".bashrc", bashrc.as_bytes(), 0o600);
+        c.write_home(".zshrc", zshrc.as_bytes(), 0o640);
+        sync_counting(&c, &c_ctx, &w.remote, commits(2, 1), keep_both());
+        let subject = c.run_git(&["log", "-1", "--format=%s", "HEAD^1"]);
+        assert_eq!(subject.trim_end(), sent);
+        sync_confirming(&w.a_ctx);
+        assert_eq!(w.a.read_home(".bashrc").unwrap(), bashrc.as_bytes());
+        assert_eq!(w.a.read_home(".zshrc").unwrap(), zshrc.as_bytes());
+    }
+}
+
+#[test]
+fn a_kept_file_that_head_already_has_is_asked_about_again_when_the_merge_stops() {
+    let (w, c, c_ctx) = cloned_before_a_change();
+    c.write_home(".bashrc", b"bash c\n", 0o600);
+    w.remote.edit(|work| comment_manifest(work, "theirs"));
+    comment_manifest(&c.repo(), "mine");
+    c.run_git(&["commit", "--quiet", "-am", "Comment"]);
+    for _ in 0..2 {
+        assert_eq!(
+            try_sync(&c_ctx, keep_both()).unwrap(),
+            SyncOutcome::NonEntryConflict
+        );
+        assert_eq!(c.last_subject(), "Update ~/.bashrc");
+        assert!(!c.state().recorded.contains_key(&w.zshrc));
+        assert_eq!(c.read_home(".zshrc").unwrap(), b"zsh 1\n");
+        assert_no_merge(&c);
     }
 }
 

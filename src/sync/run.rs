@@ -14,7 +14,7 @@ use crate::data::entry::{Entry, EntryId};
 use crate::data::{self, codec};
 use crate::env::Paths;
 use crate::fs::home::{HomeFile, HomePath, check_write_target, read_home_file_if_present};
-use crate::git::{CommitId, Divergence, Fetched, Git, MergeOutcome};
+use crate::git::{CommitId, Divergence, Fetched, Git, MergeOutcome, ObjectId};
 use crate::state::State;
 use crate::sync::apply::{self, HashRecord, HomeActions, HomeWrite};
 use crate::sync::backup::Backups;
@@ -110,11 +110,15 @@ pub fn run_sync(
         None => Vec::new(),
     };
     check_send_limits(&sides, &actions, &stores)?;
+    let stores = skip_committed(git, &sides, &mut actions, stores)?;
     if let Some(upstream) = &sides.upstream
         && !remote_empty
     {
-        let sends = !actions.to_send.is_empty();
-        actions.plan.divergence = Some(planned_divergence(git.divergence(upstream)?, sends));
+        actions.plan.divergence = Some(planned_divergence(
+            git.divergence(upstream)?,
+            !actions.to_send.is_empty(),
+            !actions.choices.is_empty(),
+        ));
     }
     let head_entries = detect::read_entries(git, &sides.head_tree)?;
     actions.plan.weakened = exposure::weakened(&head_entries, &parts.at_upstream.entries, &kept);
@@ -481,9 +485,10 @@ struct HomeSend<'a> {
     id: EntryId,
     entry: &'a Entry,
     bytes: Cow<'a, [u8]>,
-    /// The hash recorded for the entry when the commit is made: of `bytes`, or for a merge, of the
-    /// home file as judged, or of the committed content when the home file is missing, until the
-    /// merge is written to the home file.
+    /// The hash recorded for the entry when the commit is made, or after the merge when `HEAD`
+    /// already has the store: of `bytes`, or for a merge, of the home file as judged, or of the
+    /// committed content when the home file is missing, until the merge is written to the home
+    /// file.
     recorded: ContentHash,
     /// Whether to commit the entry file too, because `HEAD` has another one.
     with_entry_file: bool,
@@ -499,10 +504,10 @@ struct Actions<'a> {
     /// unchanged since the last sync.
     home_conflicts: Vec<EntryId>,
     /// The version the merge keeps of each repository conflict, and [`Choice::Mine`] for each home
-    /// conflict whose home file or merge is sent. A merged repository conflict has
-    /// [`Choice::Theirs`] when the merge is the upstream's content, else [`Choice::Mine`].
-    /// [`merge_upstream`] returns [`Error::UnexpectedMerge`] when an entry that conflicts in the
-    /// merge has no choice here.
+    /// conflict whose home file or merge is sent or is what `HEAD` has. A merged repository
+    /// conflict has [`Choice::Theirs`] when the merge is the upstream's content, else
+    /// [`Choice::Mine`]. [`merge_upstream`] returns [`Error::UnexpectedMerge`] when an entry that
+    /// conflicts in the merge has no choice here.
     choices: BTreeMap<EntryId, Choice>,
 }
 
@@ -754,12 +759,13 @@ fn mark_edited_forgets(
 }
 
 /// The commits the sync pushes and pulls, from `current`, `HEAD...<upstream>` before anything is
-/// committed, and whether it commits home files to send. Sending makes one commit, and a merge
-/// commit follows when both sides then have commits the other lacks; otherwise [`merge_upstream`]
-/// fast-forwards or does nothing.
-fn planned_divergence(current: Divergence, sends: bool) -> Divergence {
+/// committed, whether it commits home files to send, and whether the merge has `choices`. Sending
+/// makes one commit, and a merge commit follows when the upstream has commits `HEAD` lacks and
+/// either `HEAD` then has commits the upstream lacks or there are choices; otherwise
+/// [`merge_upstream`] fast-forwards or does nothing.
+fn planned_divergence(current: Divergence, sends: bool, choices: bool) -> Divergence {
     let ahead = current.ahead + u32::from(sends);
-    let merge = u32::from(ahead > 0 && current.behind > 0);
+    let merge = u32::from(current.behind > 0 && (ahead > 0 || choices));
     Divergence {
         ahead: ahead + merge,
         behind: current.behind,
@@ -802,6 +808,40 @@ fn check_send_limits(sides: &Sides, actions: &Actions<'_>, stores: &[Vec<u8>]) -
     layout::check_store_total(merged.into_values(), Source::Change)
 }
 
+/// Takes out of `actions.to_send` each send that would commit what `HEAD` has, to be recorded once
+/// the merge is made. `stores` are those of `actions.to_send`, in the same order; returns those of
+/// the sends that stay.
+fn skip_committed(
+    git: &Git,
+    sides: &Sides,
+    actions: &mut Actions<'_>,
+    stores: Vec<Vec<u8>>,
+) -> Result<Vec<Vec<u8>>> {
+    let (ids, blobs): (Vec<EntryId>, Vec<ObjectId>) = actions
+        .to_send
+        .iter()
+        .zip(&stores)
+        .filter(|(send, _)| !send.with_entry_file)
+        .filter_map(|(send, stored)| {
+            let blobs = sides.head_tree.get(&send.id)?;
+            (blobs.store_size == layout::byte_size(stored))
+                .then(|| (send.id, blobs.store_blob.clone()))
+        })
+        .unzip();
+    let at_head: BTreeMap<EntryId, Vec<u8>> =
+        ids.into_iter().zip(git.read_blobs(&blobs)?).collect();
+    let mut kept = Vec::new();
+    for (send, stored) in std::mem::take(&mut actions.to_send).into_iter().zip(stores) {
+        if at_head.get(&send.id) == Some(&stored) {
+            actions.record(send.id, send.entry, send.recorded);
+        } else {
+            actions.to_send.push(send);
+            kept.push(stored);
+        }
+    }
+    Ok(kept)
+}
+
 /// Commits `sends` with their `stores`, in the same order, with `repo_write`, recording them in
 /// `state`.
 fn commit_sends(
@@ -825,7 +865,8 @@ fn commit_sends(
 /// version it names, even when `HEAD` has that entry as at the merge base, and for every other
 /// entry the version of the side that changed it; then checks that the merge gave the expected
 /// entries and sealed key; when it did not, or the check failed, `HEAD` goes back to the commit
-/// before the merge. `false` when files that are not entries conflict; the merge is aborted then.
+/// before the merge. Fast-forwards only without `choices`. `false` when files that are not entries
+/// conflict; the merge is aborted then.
 fn merge_upstream(
     ctx: &Ctx,
     git: &Git,
@@ -859,7 +900,7 @@ fn merge_upstream(
     )
     .ok_or(Error::UnexpectedMerge)?;
     let message = commit_message(&merge_subject(&git.branch()?), ctx.machine_name());
-    if git.is_ancestor(&head_before_merge, upstream)? {
+    if choices.is_empty() && git.is_ancestor(&head_before_merge, upstream)? {
         if git.merge(upstream, &message)? == MergeOutcome::Conflicted {
             git.merge_abort()?;
             return Ok(false);
@@ -979,20 +1020,23 @@ mod tests {
     #[test]
     fn the_planned_commits_count_the_send_and_the_merge() {
         let commits = |ahead, behind| Divergence { ahead, behind };
-        for (current, sends, planned) in [
-            (commits(0, 0), false, commits(0, 0)),
-            (commits(0, 0), true, commits(1, 0)),
-            (commits(0, 2), false, commits(0, 2)),
-            (commits(0, 1), true, commits(2, 1)),
-            (commits(3, 0), false, commits(3, 0)),
-            (commits(3, 0), true, commits(4, 0)),
-            (commits(1, 2), false, commits(2, 2)),
-            (commits(1, 2), true, commits(3, 2)),
+        for (current, sends, choices, planned) in [
+            (commits(0, 0), false, false, commits(0, 0)),
+            (commits(0, 0), true, false, commits(1, 0)),
+            (commits(0, 0), true, true, commits(1, 0)),
+            (commits(0, 2), false, false, commits(0, 2)),
+            (commits(0, 2), false, true, commits(1, 2)),
+            (commits(0, 1), true, false, commits(2, 1)),
+            (commits(0, 1), true, true, commits(2, 1)),
+            (commits(3, 0), false, false, commits(3, 0)),
+            (commits(3, 0), true, false, commits(4, 0)),
+            (commits(1, 2), false, false, commits(2, 2)),
+            (commits(1, 2), true, true, commits(3, 2)),
         ] {
             assert_eq!(
-                planned_divergence(current, sends),
+                planned_divergence(current, sends, choices),
                 planned,
-                "{current:?}, sends: {sends}"
+                "{current:?}, sends: {sends}, choices: {choices}"
             );
         }
     }
