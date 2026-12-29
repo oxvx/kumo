@@ -960,6 +960,11 @@ fn hint(error: &Error) -> Option<&'static str> {
             "Quit kumo, move ~/.kumo away with mv ~/.kumo ~/.kumo-old, set up this Mac again, then \
              add the files above again.",
         ),
+        Error::UnrelatedHistories => Some(
+            "Nothing was changed. Check the remote URL. If the remote was set up again, quit kumo, \
+             run mv ~/.kumo ~/.kumo-old, set up this Mac again, then add the files that the remote \
+             does not track.",
+        ),
         Error::UnsupportedFormat { .. } => Some(UNSUPPORTED_FORMAT_HINT),
         Error::RateLimited => Some("Try again in an hour."),
         Error::DownloadFailed { .. } => Some("Check your network, or try again later."),
@@ -1348,6 +1353,13 @@ mod tests {
         });
         assert_eq!(report.details, ["Add again: ~/.a", "Add again: ~/.b"]);
         assert!(report.hint.unwrap().contains("mv ~/.kumo ~/.kumo-old"));
+    }
+
+    #[test]
+    fn unrelated_histories_get_the_hint_to_check_the_url_or_set_up_again() {
+        let hint = Report::from_error(&Error::UnrelatedHistories).hint.unwrap();
+        assert!(hint.contains("Check the remote URL."), "{hint}");
+        assert!(hint.contains("mv ~/.kumo ~/.kumo-old"), "{hint}");
     }
 
     #[test]
