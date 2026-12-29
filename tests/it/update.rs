@@ -1,7 +1,7 @@
 //! Updates of the running program from releases that a `curl` in a temporary folder answers with.
 
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -14,7 +14,7 @@ use kumo::update::record::Record;
 use kumo::update::{Newer, VERSION, check_if_due, newer, skip};
 use tempfile::TempDir;
 
-use crate::support::write_script;
+use crate::support::{names_in, write_script};
 
 /// The version of the new release.
 const NEW: &str = "99.1.2701010";
@@ -132,7 +132,7 @@ impl Fake {
 
     fn assert_not_replaced(&self) {
         assert_eq!(std::fs::read(self.path("bin/kumo")).unwrap(), OLD_PROGRAM);
-        assert_eq!(names(&self.path("bin")), ["kumo"]);
+        assert_eq!(names_in(&self.path("bin")), ["kumo"]);
     }
 
     fn check(&self) {
@@ -148,15 +148,6 @@ impl Fake {
         let now = self.env.now();
         self.env.clock = Clock::Fixed(now + by);
     }
-}
-
-fn names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
 }
 
 fn bad_release(error: &Error) -> &'static str {
@@ -177,7 +168,7 @@ fn an_update_replaces_the_program() {
             program: program.clone(),
         }
     );
-    assert_eq!(names(&fake.path("bin")), ["kumo"]);
+    assert_eq!(names_in(&fake.path("bin")), ["kumo"]);
     let mode = std::fs::metadata(&program).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o755);
     let out = Command::new(&program).arg("--version").output().unwrap();
@@ -518,10 +509,10 @@ fn only_old_folders_of_other_updates_are_removed() {
         std::fs::write(fake.path("bin").join(name).join("file"), "").unwrap();
     }
     fake.install().unwrap();
-    assert_eq!(names(&fake.path("bin")).len(), 5);
+    assert_eq!(names_in(&fake.path("bin")).len(), 5);
     fake.later(Duration::from_secs(25 * 60 * 60));
     fake.install().unwrap();
-    assert_eq!(names(&fake.path("bin")), kept);
+    assert_eq!(names_in(&fake.path("bin")), kept);
 }
 
 #[test]

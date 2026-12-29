@@ -205,7 +205,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::fs::file_mode;
+    use crate::fs::{file_mode, names};
 
     const START: u64 = 1_700_000_000;
 
@@ -222,15 +222,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let backups = root.path().join("backups");
         (root, backups)
-    }
-
-    fn names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
     }
 
     #[test]

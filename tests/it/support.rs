@@ -869,6 +869,18 @@ pub fn new_pass() -> Answer {
     Answer::NewPassphrase(Some(PASSPHRASE))
 }
 
+/// The names in the folder `dir`, sorted; empty when there is no such folder.
+pub fn names_in(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
 /// `HEAD`, the state and `kumo.toml` of `m`.
 pub fn snapshot(m: &Machine, ctx: &Ctx) -> (Option<CommitId>, State, Vec<u8>) {
     (
@@ -1212,15 +1224,7 @@ impl Machine {
 
     /// The names in the backups folder, sorted; empty when there is no backups folder.
     pub fn backup_folders(&self) -> Vec<String> {
-        let dir = self.env.paths().backups;
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Vec::new();
-        };
-        let mut names: Vec<String> = entries
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
+        names_in(&self.env.paths().backups)
     }
 
     /// The copy of `~/<rel>` in the backup folder, which must be the only one.

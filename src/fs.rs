@@ -242,6 +242,17 @@ pub(crate) fn file_mode(path: &Path) -> u16 {
     u16::try_from(bits).unwrap()
 }
 
+/// The names in the folder `dir`, sorted.
+#[cfg(test)]
+pub(crate) fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -139,23 +139,13 @@ impl Drop for TempFile {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
     use std::os::unix::fs::symlink;
 
     use super::*;
-    use crate::fs::file_mode;
+    use crate::fs::{file_mode, names};
 
     fn perms(mode: u16) -> Permissions {
         Permissions::new(mode).unwrap()
-    }
-
-    fn names(dir: &Path) -> Vec<OsString> {
-        let mut names: Vec<_> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        names.sort();
-        names
     }
 
     fn read(path: &Path) -> Vec<u8> {
@@ -183,7 +173,7 @@ mod tests {
         );
         assert_eq!(file_mode(&temp.path), 0o600);
         drop(temp);
-        assert_eq!(names(dir.path()), Vec::<OsString>::new());
+        assert_eq!(names(dir.path()), Vec::<String>::new());
     }
 
     #[test]
@@ -276,7 +266,7 @@ mod tests {
                 "{bad}"
             );
         }
-        assert_eq!(names(&root.join("real")), Vec::<OsString>::new());
+        assert_eq!(names(&root.join("real")), Vec::<String>::new());
 
         write_private_replacing_links(&root.join("new/f"), b"x").unwrap();
         assert_eq!(file_mode(&root.join("new")), 0o700);
@@ -410,7 +400,7 @@ mod tests {
                 Err(Error::NotAFile { .. })
             ));
         }
-        assert_eq!(names(&root.join("dir")), Vec::<OsString>::new());
+        assert_eq!(names(&root.join("dir")), Vec::<String>::new());
         assert_eq!(names(root), ["a", "b", "dir", "self", "to_dir"]);
     }
 }
