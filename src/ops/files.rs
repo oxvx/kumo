@@ -16,7 +16,7 @@ use crate::fs::home::{FileId, HomeFile, HomePath, file_id_of, read_home_file};
 use crate::git::Git;
 use crate::state::State;
 use crate::sync::commit::{RepoWrite, StartingHead, encode_store, files_subject};
-use crate::sync::safety::{self, SecretWarning};
+use crate::sync::safety::{self, Commented, SecretWarning};
 use crate::sync::{
     Ctx, Prompts, Session, Tracked, byte_size, check_encoded, check_entry_count, check_entry_file,
     check_store_total, new_sealed_key, read_upstream, tracked_at, tracked_entries,
@@ -165,6 +165,8 @@ impl Variables {
 pub struct Scan {
     /// Applies when the content is stored without encryption.
     pub warning: SecretWarning,
+    /// Every commented-out assignment, which values encryption leaves readable.
+    pub commented: Commented,
     /// The variables values encryption can offer.
     pub variables: Variables,
 }
@@ -172,9 +174,13 @@ pub struct Scan {
 impl Scan {
     /// The scan of the content `bytes`.
     pub fn of(bytes: &[u8]) -> Self {
-        let warning = safety::scan(bytes);
+        let (warning, commented) = safety::scan_all(bytes);
         let variables = variables(bytes, &warning);
-        Self { warning, variables }
+        Self {
+            warning,
+            commented,
+            variables,
+        }
     }
 }
 

@@ -133,6 +133,17 @@ pub(crate) fn lines(text: &str) -> impl Iterator<Item = Line<'_>> {
     })
 }
 
+/// The name and the value of the assignment that remains when the `#`s, spaces and tabs at the
+/// start of the comment `line` are removed. `line` holds no line break.
+pub(crate) fn commented_out(line: &str) -> Option<(&str, &str)> {
+    let comment = line.trim_start_matches([' ', '\t']).strip_prefix('#')?;
+    let rest = comment.trim_start_matches(['#', ' ', '\t']);
+    match classify(rest, 0) {
+        LineKind::Assignment { var, value } => Some((var, &rest[value])),
+        _ => None,
+    }
+}
+
 /// The number of the first line that is not blank, a comment or an assignment.
 fn first_unparseable_line(text: &str) -> Option<usize> {
     lines(text)
@@ -410,6 +421,31 @@ mod tests {
     fn finds_first_unparseable_line() {
         assert_eq!(first_unparseable_line("A=1\n# c\nbad\nworse\n"), Some(3));
         assert_eq!(first_unparseable_line("A=1\n"), None);
+    }
+
+    #[test]
+    fn finds_commented_out_assignments() {
+        for (line, name, value) in [
+            ("#A=1", "A", "1"),
+            ("##A=1", "A", "1"),
+            ("# # A=1", "A", "1"),
+            (" \t#\texport A=1", "A", "1"),
+            ("# A = 1 # note", "A", " 1 # note"),
+            ("#A=", "A", ""),
+        ] {
+            assert_eq!(commented_out(line), Some((name, value)), "{line}");
+        }
+        for line in [
+            "A=1",
+            "A=1 # B=2",
+            "# set token=x",
+            "# token: x",
+            "#",
+            "",
+            "#1=2",
+        ] {
+            assert_eq!(commented_out(line), None, "{line}");
+        }
     }
 
     #[test]

@@ -1033,6 +1033,24 @@ fn a_private_key_left_by_values_marks_secrets() {
 }
 
 #[test]
+fn a_commented_out_value_of_an_encrypted_name_marks_secrets() {
+    for (text_of_file, marked) in [
+        (&b"PORT=1\n#PORT=2\n"[..], true),
+        (b"PORT=1\n#HOST=2\n", false),
+    ] {
+        let state = FileState::Addable(crate::ops::files::Scan::of(text_of_file));
+        let mut app = listing(vec![file_row(".env", Group::Other, state)]);
+        press(&mut app, KeyCode::Char(' '));
+        open_picker(&mut app);
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Enter);
+        let lines = text(drawn_rows(&app, FILES_LIVE_ROWS).backend().buffer());
+        assert!(lines[3].contains("+ add  1 value encrypted"), "{lines:#?}");
+        assert_eq!(lines[3].ends_with("! secrets"), marked, "{lines:#?}");
+    }
+}
+
+#[test]
 fn a_path_in_the_list_shows_direction_marks_as_question_marks() {
     let app = listing(vec![file_row(
         "a\u{202e}b",

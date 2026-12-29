@@ -309,7 +309,9 @@ fn item_line(item: &Item, pointer: &'static str, column: usize, theme: &Theme) -
                         format!("  {}", values_encrypted(n)),
                         theme.text,
                     ));
-                    item.private_key_unencrypted() || !item.unencrypted_secrets().is_empty()
+                    item.private_key_unencrypted()
+                        || !item.unencrypted_secrets().is_empty()
+                        || !item.commented_secrets().is_empty()
                 }
                 Encryption::File => false,
             };

@@ -12,7 +12,7 @@ use crate::error::printable;
 use crate::fs::home::HomePath;
 use crate::ops::convert::{Converted, Inspection};
 use crate::ops::files::{Applied, FileState, Scan, Variable, Variables};
-use crate::sync::safety::SecretWarning;
+use crate::sync::safety::{Commented, SecretWarning};
 use crate::sync::{
     BackupReport, Choice, Conflict, ConflictKind, Exposed, Incoming, Merged, Resolved, SyncFailure,
     SyncOutcome, SyncPlan, Weakened,
@@ -506,7 +506,8 @@ fn weakened_sentence(weakened: &Weakened) -> String {
 }
 
 /// The warnings for a file a sync plan sends that leaves secrets readable on the remote `when`: a
-/// private key, and names that look like secrets, at most three of them named.
+/// private key, names that look like secrets, and names of commented-out values, at most three of
+/// each named.
 fn exposed_warnings(exposed: &Exposed, when: &str) -> Vec<String> {
     let Exposed { path, warning } = exposed;
     let mut warnings = Vec::new();
@@ -523,12 +524,19 @@ fn exposed_warnings(exposed: &Exposed, when: &str) -> Vec<String> {
             named(&warning.names)
         ));
     }
+    if !warning.commented.is_empty() {
+        warnings.push(format!(
+            "{path} has commented-out values of {}. Comments are not encrypted, so anyone who can \
+             read the remote can read them {when}.",
+            named(&warning.commented.names())
+        ));
+    }
     warnings
 }
 
 /// The counts of the marked `items`, a line for each, a warning for each file added without
 /// encryption that looks like it holds secrets and for each added with values encryption that
-/// leaves names that look like secrets not encrypted, and hints.
+/// leaves something that looks secret not encrypted, and hints.
 pub(super) fn changes_notes(items: &[Item]) -> Vec<Note> {
     let adding = items.iter().filter(|item| item.adding()).count();
     let untracking = items.iter().filter(|item| item.untracking()).count();
@@ -592,17 +600,21 @@ pub(super) fn changes_notes(items: &[Item]) -> Vec<Note> {
     notes
 }
 
-/// The line for changing the encryption of `inspection`'s file to `to`, then the warnings for
-/// what `to` leaves not encrypted that its encryption encrypted, the warnings for values of names
-/// that look like secrets `to` leaves not encrypted, and hints: that earlier commits keep the file
-/// as stored before when `to` encrypts more, and to sync the other Macs first. For a change to no
-/// encryption the warnings are those for secrets in the file, or one that the file will not be
-/// encrypted when it has none. Each name is warned about at most once.
+/// The line for changing the encryption of `inspection`'s file to `to`, then the warnings, then
+/// hints: that earlier commits keep the file as stored before when `to` encrypts more, and to sync
+/// the other Macs first. The warnings are for what `to` leaves not encrypted that its encryption
+/// encrypted, for values of names that look like secrets, and for commented-out values. For a
+/// change to no encryption they are those for secrets in the file, or one that the file will not
+/// be encrypted when it has none. Each name is warned about at most once.
 pub(super) fn convert_notes(inspection: &Inspection, to: &Encryption) -> Vec<Note> {
     let Inspection {
         path,
         encryption: from,
-        scan: Scan { warning, variables },
+        scan: Scan {
+            warning,
+            commented,
+            variables,
+        },
         ..
     } = inspection;
     let offered = variables.offered();
@@ -616,8 +628,14 @@ pub(super) fn convert_notes(inspection: &Inspection, to: &Encryption) -> Vec<Not
     let mut warnings = weakened_warnings(path, from, to, warning, &dropped);
     if let Encryption::Values(chosen) = to {
         let mut left = unencrypted_secrets(offered, chosen);
+        let commented = commented.to_warn_about(&chosen.identifiers(), &left);
         left.retain(|name| !dropped.contains(name));
-        warnings.extend(values_left_warnings(path, warning.private_key, &left));
+        warnings.extend(values_left_warnings(
+            path,
+            warning.private_key,
+            &left,
+            &commented,
+        ));
     }
     notes.extend(warnings.into_iter().map(Note::Warning));
     if to.encrypts_beyond(from) {
@@ -772,8 +790,8 @@ pub(super) fn typed_path_note(shown: &HomePath, state: &FileState) -> Note {
     }
 }
 
-/// The warnings for `path` added without encryption: a private key, and names that look like
-/// secrets, at most three of them named.
+/// The warnings for `path` added without encryption: a private key, names that look like secrets,
+/// and those of commented-out values, at most three of each named.
 fn secrets(path: &HomePath, warning: &SecretWarning) -> Vec<String> {
     let mut warnings = Vec::new();
     if warning.private_key {
@@ -785,23 +803,35 @@ fn secrets(path: &HomePath, warning: &SecretWarning) -> Vec<String> {
             named(&warning.names)
         ));
     }
+    if !warning.commented.is_empty() {
+        warnings.push(format!(
+            "{path} is not encrypted and has commented-out values of names that look like \
+             secrets: {}.",
+            named(&warning.commented.names())
+        ));
+    }
     warnings
 }
 
-/// The warnings for `item` added with values encryption: a private key, and the values of names
-/// that look like secrets, at most three of them named, that stay not encrypted.
+/// The warnings for `item` added with values encryption, as for [`values_left_warnings`].
 fn values_left(item: &Item) -> Vec<String> {
     values_left_warnings(
         &item.row.path,
         item.private_key_unencrypted(),
         &item.unencrypted_secrets(),
+        &item.commented_secrets(),
     )
 }
 
-/// The warnings for `path` with values encryption: a private key when `private_key`, and the
-/// values of `left`, names that look like secrets, at most three of them named, that stay not
-/// encrypted.
-fn values_left_warnings(path: &HomePath, private_key: bool, left: &[&str]) -> Vec<String> {
+/// The warnings for `path` with values encryption: for a private key when `private_key`, for the
+/// secret-looking names `left` whose values stay not encrypted, and for `commented`. Each names at
+/// most three.
+fn values_left_warnings(
+    path: &HomePath,
+    private_key: bool,
+    left: &[&str],
+    commented: &Commented,
+) -> Vec<String> {
     let mut warnings = Vec::new();
     if private_key {
         warnings.push(format!(
@@ -812,6 +842,13 @@ fn values_left_warnings(path: &HomePath, private_key: bool, left: &[&str]) -> Ve
         warnings.push(format!(
             "{path}: the values of {} look secret but stay not encrypted.",
             named(left)
+        ));
+    }
+    if !commented.is_empty() {
+        warnings.push(format!(
+            "{path} has commented-out values of {}, and values encryption leaves comments not \
+             encrypted.",
+            named(&commented.names())
         ));
     }
     warnings
@@ -1033,7 +1070,7 @@ mod tests {
     use crate::config::Config;
     use crate::data::entry::Entry;
     use crate::data::manifest::Manifest;
-    use crate::ops::files::AddedFile;
+    use crate::ops::files::{AddedFile, Group};
     use crate::tui::testing::{self, path, resolving_plan, values};
 
     fn git(command: &'static str, stderr: &str) -> Error {
@@ -1593,10 +1630,7 @@ mod tests {
             }],
             exposed: vec![crate::sync::Exposed {
                 path: path("~/.a"),
-                warning: SecretWarning {
-                    names: vec!["API_KEY".to_owned()],
-                    private_key: false,
-                },
+                warning: crate::sync::safety::scan(b"API_KEY=1\n"),
             }],
             ..Default::default()
         };
@@ -1839,12 +1873,15 @@ mod tests {
         let warning = SecretWarning {
             names: ["A", "B", "C", "D", "E"].map(str::to_owned).to_vec(),
             private_key: true,
+            ..crate::sync::safety::scan(b"#A_KEY=1\n#B_KEY=1\n#C_KEY=1\n#D_KEY=1\n")
         };
         assert_eq!(
             secrets(&path("~/.k"), &warning),
             [
                 "~/.k is not encrypted and holds a private key.",
                 "~/.k is not encrypted and has names that look like secrets: A, B, C and 2 more.",
+                "~/.k is not encrypted and has commented-out values of names that look like \
+                 secrets: A_KEY, B_KEY, C_KEY and 1 more.",
             ]
         );
         assert_eq!(
@@ -1854,12 +1891,54 @@ mod tests {
     }
 
     #[test]
+    fn a_change_to_values_warns_about_commented_out_values_of_names_not_warned_about() {
+        let mut inspection = testing::env_inspection(values(&["A", "PORT"]));
+        inspection.scan =
+            Scan::of(b"A=1\nPORT=1\nDB_KEY=1\n#A=0\n#PORT=0\n#DB_KEY=0\n#OLD_KEY=0\n#HOST=0\n");
+        let warnings: Vec<_> = convert_notes(&inspection, &values(&["A"]))
+            .into_iter()
+            .filter_map(|note| match note {
+                Note::Warning(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            warnings,
+            [
+                "The values of PORT in ~/.env will not be encrypted. Anyone who can read the \
+                 remote can read them after Sync.",
+                "~/.env: the values of DB_KEY look secret but stay not encrypted.",
+                "~/.env has commented-out values of A, OLD_KEY, and values encryption leaves \
+                 comments not encrypted.",
+            ]
+        );
+    }
+
+    #[test]
+    fn adding_with_values_warns_about_commented_out_values_of_names_not_warned_about() {
+        let scan = Scan::of(b"PORT=1\nDB_KEY=1\n#PORT=0\n#DB_KEY=0\n#OLD_KEY=0\n#HOST=0\n");
+        let item = Item {
+            row: testing::file_row(".env", Group::Other, FileState::Addable(scan)),
+            marked: true,
+            encryption: values(&["PORT"]),
+        };
+        assert_eq!(
+            values_left(&item),
+            [
+                "~/.env: the values of DB_KEY look secret but stay not encrypted.",
+                "~/.env has commented-out values of OLD_KEY, PORT, and values encryption leaves \
+                 comments not encrypted.",
+            ]
+        );
+    }
+
+    #[test]
     fn a_change_to_no_encryption_warns_about_secrets_or_else_that_it_is_not_encrypted() {
         let warnings = |names: &[&str]| {
             let mut inspection = testing::env_inspection(Encryption::File);
             inspection.scan.warning = SecretWarning {
                 names: names.iter().map(|&name| name.to_owned()).collect(),
-                private_key: false,
+                ..SecretWarning::default()
             };
             convert_notes(&inspection, &Encryption::None)
                 .into_iter()

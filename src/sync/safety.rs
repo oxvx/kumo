@@ -1,9 +1,10 @@
 //! Signs that a file holds secrets, to warn before it is added without encryption or sent where
-//! the remote can read them. A warning names variables but never holds their values, and never
-//! decides the encryption.
+//! the remote can read them. A warning names variables, holds commented-out values only as their
+//! SHA-256, and never decides the encryption.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use crate::crypto::ContentHash;
 use crate::data::entry::Encryption;
 use crate::data::syntax::dotenv::{self, LineKind};
 
@@ -49,22 +50,80 @@ const CONNECTION_FORMS: [&str; 2] = ["str", "uri"];
 pub struct SecretWarning {
     /// Assigned names that look like they hold secrets, sorted, each once.
     pub names: Vec<String>,
+    /// Commented-out values of names that are not in `names`.
+    pub commented: Commented,
     /// A line opens a PEM private key.
     pub private_key: bool,
 }
 
 impl SecretWarning {
     pub fn is_empty(&self) -> bool {
-        self.names.is_empty() && !self.private_key
+        self.names.is_empty() && self.commented.is_empty() && !self.private_key
     }
 }
 
-/// The secret-looking names assigned in `NAME=value` or `name = value` lines of `bytes`, and
-/// whether a line opens a PEM private key. Lines from `-----BEGIN ` to the next `-----END `, both
-/// included, are never names. Bytes that are not UTF-8 are read as replacement characters.
+/// The names of commented-out assignments, each with the hashes of its values. A value is hashed
+/// without the whitespace and quotes around it; one that is then empty, only `=` or a comment after
+/// a space is left out.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Commented(BTreeMap<String, BTreeSet<ContentHash>>);
+
+impl Commented {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The names, sorted, each once.
+    pub fn names(&self) -> Vec<&str> {
+        self.0.keys().map(String::as_str).collect()
+    }
+
+    /// The names to warn about: those that look like they hold secrets or are in `encrypted`,
+    /// except those in `warned`.
+    #[must_use]
+    pub fn to_warn_about<S: AsRef<str>>(&self, encrypted: &[&str], warned: &[S]) -> Self {
+        let to_warn_about = self.0.iter().filter(|(name, _)| {
+            (is_secret_name(name) || encrypted.contains(&name.as_str()))
+                && !warned.iter().any(|warned| warned.as_ref() == *name)
+        });
+        Self(
+            to_warn_about
+                .map(|(name, hashes)| (name.clone(), hashes.clone()))
+                .collect(),
+        )
+    }
+
+    fn insert(&mut self, name: &str, value: &str) {
+        const AROUND: [char; 5] = [' ', '\t', '\r', '"', '\''];
+        let trimmed = value.trim_start_matches(AROUND);
+        let before = &value[..value.len() - trimmed.len()];
+        let comment = trimmed.starts_with('#') && before.ends_with([' ', '\t']);
+        let trimmed = trimmed.trim_end_matches(AROUND);
+        if comment || trimmed.trim_matches('=').is_empty() {
+            return;
+        }
+        let hash = ContentHash::of(trimmed.as_bytes());
+        self.0.entry(name.to_owned()).or_default().insert(hash);
+    }
+
+    fn contains(&self, name: &str, hash: &ContentHash) -> bool {
+        self.0.get(name).is_some_and(|hashes| hashes.contains(hash))
+    }
+}
+
+/// What looks secret in `bytes` stored without encryption: the secret-looking names assigned in
+/// `NAME=value` or `name = value` lines, those assigned only in comments, and whether a line opens
+/// a PEM private key. Lines from `-----BEGIN ` to the next `-----END `, both included, are never
+/// names. Bytes that are not UTF-8 are read as replacement characters.
 pub fn scan(bytes: &[u8]) -> SecretWarning {
+    scan_all(bytes).0
+}
+
+/// [`scan`] of `bytes`, and every commented-out assignment of them, whatever its name.
+pub fn scan_all(bytes: &[u8]) -> (SecretWarning, Commented) {
     let text = String::from_utf8_lossy(bytes);
     let mut names = BTreeSet::new();
+    let mut commented = Commented::default();
     let mut in_block = false;
     for (raw, line) in text.lines().zip(dotenv::lines(&text)) {
         let trimmed = raw.trim();
@@ -76,30 +135,40 @@ pub fn scan(bytes: &[u8]) -> SecretWarning {
             in_block = true;
             continue;
         }
-        if let LineKind::Assignment { var, .. } = line.kind
-            && is_secret_name(var)
-        {
-            names.insert(var);
+        match line.kind {
+            LineKind::Assignment { var, .. } if is_secret_name(var) => {
+                names.insert(var);
+            }
+            LineKind::Comment => {
+                if let Some((name, value)) = dotenv::commented_out(raw) {
+                    commented.insert(name, value);
+                }
+            }
+            _ => {}
         }
     }
-    SecretWarning {
-        names: names.into_iter().map(str::to_owned).collect(),
+    let names: Vec<String> = names.into_iter().map(str::to_owned).collect();
+    let warning = SecretWarning {
+        commented: commented.to_warn_about(&[], &names),
+        names,
         private_key: text.lines().any(opens_private_key),
-    }
+    };
+    (warning, commented)
 }
 
-/// What of [`scan`] the store of `bytes` under `encryption` leaves readable: nothing for file
-/// encryption, everything for none, and for values encryption the names whose values it does not
-/// encrypt.
+/// What of `bytes` the store under `encryption` leaves readable: nothing for file encryption,
+/// [`scan`] for none, and for values encryption the names whose values it does not encrypt and the
+/// commented-out values of names that look like they hold secrets or that it encrypts.
 pub fn readable(encryption: &Encryption, bytes: &[u8]) -> SecretWarning {
     match encryption {
         Encryption::File => SecretWarning::default(),
         Encryption::None => scan(bytes),
         Encryption::Values(secrets) => {
             let encrypted = secrets.identifiers();
-            let mut names = scan(bytes).names;
+            let (SecretWarning { mut names, .. }, commented) = scan_all(bytes);
             names.retain(|name| !encrypted.contains(&name.as_str()));
             SecretWarning {
+                commented: commented.to_warn_about(&encrypted, &names),
                 names,
                 private_key: false,
             }
@@ -108,9 +177,19 @@ pub fn readable(encryption: &Encryption, bytes: &[u8]) -> SecretWarning {
 }
 
 /// What `sent` leaves readable that some of `baselines` did not: its names missing from any
-/// baseline, and its private key when a baseline has none. All of `sent` without baselines.
+/// baseline, its commented-out values that a baseline has neither in `commented` nor under a name
+/// in `names`, and its private key when a baseline has none. All of `sent` without baselines.
 pub fn newly_readable(baselines: &[SecretWarning], sent: &SecretWarning) -> SecretWarning {
     let all = baselines.is_empty();
+    let mut commented = sent.commented.clone();
+    commented.0.retain(|name, hashes| {
+        hashes.retain(|hash| {
+            all || baselines
+                .iter()
+                .any(|b| !b.names.contains(name) && !b.commented.contains(name, hash))
+        });
+        !hashes.is_empty()
+    });
     let names = sent
         .names
         .iter()
@@ -120,6 +199,7 @@ pub fn newly_readable(baselines: &[SecretWarning], sent: &SecretWarning) -> Secr
     let new_key = all || baselines.iter().any(|b| !b.private_key);
     SecretWarning {
         names,
+        commented,
         private_key: sent.private_key && new_key,
     }
 }
@@ -167,7 +247,67 @@ mod tests {
         SecretWarning {
             names: names.iter().map(|name| (*name).to_owned()).collect(),
             private_key,
+            ..SecretWarning::default()
         }
+    }
+
+    #[test]
+    fn commented_out_values_are_secret_by_their_name_or_when_it_is_encrypted() {
+        let text = b"#API_KEY=1\n# PORT=80\n#HOST=h\n#TOKEN=\n# TOKEN = ''\n#QUFBtoken==\n\
+            API_KEY=2\nPORT=81\nDB_PASS=3\n#DB_PASS=4\n";
+        let commented = |encryption| {
+            let warning = readable(&encryption, text);
+            let names: Vec<String> = warning
+                .commented
+                .names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            (warning.names, names)
+        };
+        let owned = |names: &[&str]| names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            commented(Encryption::None),
+            (owned(&["API_KEY", "DB_PASS"]), owned(&[])),
+            "the names are warned about already"
+        );
+        assert_eq!(
+            commented(values(&["API_KEY", "PORT"])),
+            (owned(&["DB_PASS"]), owned(&["API_KEY", "PORT"]))
+        );
+        assert_eq!(commented(Encryption::File), (owned(&[]), owned(&[])));
+
+        let only_comments = scan(b"#API_KEY=1\n#PORT=80\n");
+        assert_eq!(only_comments.commented.names(), ["API_KEY"]);
+        assert!(!only_comments.is_empty());
+        for empty in ["", " # note", "\"\" # note", "\t#", "=="] {
+            let text = format!("#API_KEY={empty}\n");
+            assert!(scan(text.as_bytes()).is_empty(), "{text}");
+        }
+        assert!(
+            !scan(b"#API_KEY=#1\n").is_empty(),
+            "a value starting with #"
+        );
+        let block = b"-----BEGIN X-----\n#API_KEY=1\n-----END X-----\n";
+        assert!(scan(block).is_empty(), "lines of a PEM block");
+    }
+
+    #[test]
+    fn a_commented_out_value_is_new_when_a_baseline_did_not_leave_it_readable() {
+        let sent = scan(b"#API_KEY=1\n#API_KEY=2\n");
+        let new = |baselines: &[&[u8]]| {
+            let baselines: Vec<_> = baselines.iter().map(|bytes| scan(bytes)).collect();
+            newly_readable(&baselines, &sent)
+        };
+        assert_eq!(new(&[]), sent, "no baseline");
+        assert!(new(&[b"## API_KEY = '2'\n#API_KEY=\"1\"\n"]).is_empty());
+        assert_eq!(new(&[b"#API_KEY=1\n"]), scan(b"#API_KEY=2\n"));
+        assert!(new(&[b"API_KEY=0\n"]).is_empty(), "the name was readable");
+        assert_eq!(
+            new(&[b"API_KEY=0\n", b"#API_KEY=2\n"]),
+            scan(b"#API_KEY=1\n"),
+            "missing from one of several baselines"
+        );
     }
 
     #[test]
@@ -240,7 +380,8 @@ mod tests {
                 readable(&values(&encrypted), &bytes),
             ];
             for warning in &warnings {
-                prop_assert!(!warning.names.iter().any(|name| name.contains("MARK")));
+                let shown = format!("{warning:?}");
+                prop_assert!(!shown.contains("MARK"), "{}", shown);
             }
             let new = newly_readable(&warnings[1..], &warnings[0]);
             prop_assert!(new.names.iter().all(|name| warnings[0].names.contains(name)));

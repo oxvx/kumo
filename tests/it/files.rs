@@ -76,7 +76,10 @@ fn only_existing_catalog_files_and_the_tracked_files_are_listed_by_group() {
         }
     );
     assert_eq!(*rows[1].2, FileState::Refused(Refusal::NotAFile));
-    let FileState::Addable(Scan { warning, variables }) = rows[2].2 else {
+    let FileState::Addable(Scan {
+        warning, variables, ..
+    }) = rows[2].2
+    else {
         panic!("{:?}", rows[2]);
     };
     assert_eq!(warning.names, ["token"]);

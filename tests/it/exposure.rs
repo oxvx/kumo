@@ -41,6 +41,7 @@ fn exposed(rel: &str, names: &[&str], private_key: bool) -> Exposed {
         warning: SecretWarning {
             names: names.iter().map(|name| (*name).to_owned()).collect(),
             private_key,
+            ..SecretWarning::default()
         },
     }
 }
@@ -138,6 +139,32 @@ fn a_secret_added_to_a_file_without_encryption_is_exposed_once() {
     let plan = sync_confirming(&w.b_ctx);
     assert_eq!(plan.send, [home_path(".env")]);
     assert!(plan.exposed.is_empty(), "already readable: {plan:?}");
+}
+
+#[test]
+fn each_commented_out_value_of_an_encrypted_name_is_exposed_once() {
+    let (w, _id) = env_on_both(dotenv_values(&["API_TOKEN", "DB_PASSWORD"]));
+    let commented = |env: &[u8]| {
+        w.b.write_home(".env", env, 0o600);
+        let plan = sync_confirming(&w.b_ctx);
+        assert_eq!(plan.send, [home_path(".env")]);
+        assert!(!format!("{plan:?}").contains("s3cr3t"), "{plan:?}");
+        plan.exposed
+            .iter()
+            .flat_map(|exposed| exposed.warning.commented.names())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let none: [&str; 0] = [];
+
+    let edit = b"#API_TOKEN=s3cr3t\nAPI_TOKEN=two\nDB_PASSWORD=p\n";
+    assert_eq!(commented(edit), ["API_TOKEN"]);
+    let edit = b"# API_TOKEN = s3cr3t\nAPI_TOKEN=two\nDB_PASSWORD=q\n";
+    assert_eq!(commented(edit), none, "the same value");
+    let edit = b"#API_TOKEN=s3cr3t\n#API_TOKEN=two\nAPI_TOKEN=three\nDB_PASSWORD=q\n";
+    assert_eq!(commented(edit), ["API_TOKEN"], "another value");
+    let edit = b"#API_TOKEN=two\nAPI_TOKEN=three\nDB_PASSWORD=q\n";
+    assert_eq!(commented(edit), none, "a value removed");
 }
 
 #[test]

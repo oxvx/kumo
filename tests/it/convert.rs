@@ -366,7 +366,9 @@ fn inspecting_then_converting_asks_for_the_passphrase_once() {
         id: inspected,
         path,
         encryption,
-        scan: Scan { warning, variables },
+        scan: Scan {
+            warning, variables, ..
+        },
     } = inspection;
     assert_eq!(inspected, id);
     assert_eq!(path, home_path(".env"));

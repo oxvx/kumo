@@ -9,7 +9,7 @@ use crate::data::syntax::{Secrets, Syntax};
 use crate::fs::home::HomePath;
 use crate::ops::convert::{Converted, Inspection};
 use crate::ops::files::{FileRow, FileState, Group, Scan, Variable, Variables};
-use crate::sync::safety::SecretWarning;
+use crate::sync::safety::{Commented, SecretWarning};
 use crate::sync::{Choice, Conflict, ConflictKind, RepoStatus, Resolved, SyncPlan, Version};
 use crate::tui::Event;
 use crate::tui::app::{App, Note, SettingsInfo};
@@ -51,8 +51,9 @@ pub(crate) fn addable(names: &[&str]) -> FileState {
     FileState::Addable(Scan {
         warning: SecretWarning {
             names: names.iter().map(|name| (*name).to_owned()).collect(),
-            private_key: false,
+            ..SecretWarning::default()
         },
+        commented: Commented::default(),
         variables: Variables::Offered(Vec::new()),
     })
 }
@@ -91,8 +92,9 @@ fn dotenv_scan(variables: &[(&str, bool, bool)]) -> Scan {
                 .filter(|(_, suggested, _)| *suggested)
                 .map(|(name, ..)| (*name).to_owned())
                 .collect(),
-            private_key: false,
+            ..SecretWarning::default()
         },
+        commented: Commented::default(),
         variables: Variables::Offered(
             variables
                 .iter()

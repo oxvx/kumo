@@ -941,10 +941,7 @@ fn values_that_now_end_with_a_backslash_are_replaced_with_file_encryption() {
 
 #[test]
 fn values_whose_file_can_no_longer_offer_any_are_replaced_saying_why() {
-    let not_dotenv = FileState::Addable(crate::ops::files::Scan {
-        warning: crate::sync::safety::SecretWarning::default(),
-        variables: crate::ops::files::Variables::Unparseable { line: 2 },
-    });
+    let not_dotenv = FileState::Addable(crate::ops::files::Scan::of(b"A=1\nnot dotenv\n"));
     let mut app = reread_with_env(not_dotenv);
     assert_eq!(files_list(&app).items()[1].encryption, Encryption::File);
     assert_eq!(
@@ -2419,6 +2416,7 @@ fn a_plan_warns_of_exposed_secrets_after_its_files_and_before_the_commits() {
                     .map(str::to_owned)
                     .into(),
                 private_key: true,
+                ..crate::sync::safety::scan(b"#OLD_KEY=1\n")
             },
         }],
         ..SyncPlan::default()
@@ -2439,6 +2437,11 @@ fn a_plan_warns_of_exposed_secrets_after_its_files_and_before_the_commits() {
             Note::Warning(
                 "The values of A_KEY, B_KEY, C_KEY and 1 more in ~/.b look secret and are not \
                  encrypted. Anyone who can read the remote can read them after Sync."
+                    .to_owned()
+            ),
+            Note::Warning(
+                "~/.b has commented-out values of OLD_KEY. Comments are not encrypted, so anyone \
+                 who can read the remote can read them after Sync."
                     .to_owned()
             ),
             Note::Info("2 commits to push · 1 commit to pull".to_owned()),

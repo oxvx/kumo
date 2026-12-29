@@ -5,6 +5,7 @@ use crate::data::entry::{Encryption, EntryId};
 use crate::data::syntax::{Secrets, Syntax};
 use crate::fs::home::HomePath;
 use crate::ops::files::{Changes, FileRow, FileState, Group, NewFile, Scan, Variable, Variables};
+use crate::sync::safety::Commented;
 use crate::tui::input::TextInput;
 
 /// Lines of the list the Files screen shows at most, with the add-path line.
@@ -282,6 +283,17 @@ impl Item {
             return Vec::new();
         };
         unencrypted_secrets(variables, secrets)
+    }
+
+    /// The commented-out values to warn about when the file is added with values encryption, without
+    /// the names of [`Self::unencrypted_secrets`]. Empty under any other encryption.
+    pub(crate) fn commented_secrets(&self) -> Commented {
+        match (&self.encryption, &self.row.state) {
+            (Encryption::Values(secrets), FileState::Addable(scan)) => scan
+                .commented
+                .to_warn_about(&secrets.identifiers(), &self.unencrypted_secrets()),
+            _ => Commented::default(),
+        }
     }
 }
 
@@ -734,7 +746,6 @@ pub(crate) fn window(top: usize, first: usize, last: usize, visible: usize) -> u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::safety::SecretWarning;
     use crate::tui::testing::{
         addable, dotenv, env_file, file_row, file_rows, numbered_dotenv, path, private_key_dotenv,
         values as secrets,
@@ -902,14 +913,8 @@ mod tests {
         let cases = [
             addable(&["token"]),
             dotenv(&[("NOTE", true, true)]),
-            FileState::Addable(Scan {
-                warning: SecretWarning::default(),
-                variables: Variables::NotUtf8,
-            }),
-            FileState::Addable(Scan {
-                warning: SecretWarning::default(),
-                variables: Variables::Unparseable { line: 2 },
-            }),
+            FileState::Addable(Scan::of(b"\xff\n")),
+            FileState::Addable(Scan::of(b"A=1\nnot dotenv\n")),
         ];
         for state in cases {
             let mut list = FileList::new(vec![file_row(".a", Group::Other, state)]);
