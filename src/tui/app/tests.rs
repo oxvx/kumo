@@ -933,6 +933,13 @@ fn values_whose_file_changed_are_replaced_with_file_encryption_and_noted() {
 }
 
 #[test]
+fn values_that_now_end_with_a_backslash_are_replaced_with_file_encryption() {
+    let changed = crate::ops::files::Scan::of(b"API_TOKEN=x\\\nDB_URL=y\n");
+    let app = reread_with_env(FileState::Addable(changed));
+    assert_eq!(files_list(&app).items()[1].encryption, Encryption::File);
+}
+
+#[test]
 fn values_whose_file_can_no_longer_offer_any_are_replaced_saying_why() {
     let not_dotenv = FileState::Addable(crate::ops::files::Scan {
         warning: crate::sync::safety::SecretWarning::default(),
@@ -1790,7 +1797,7 @@ fn values_without_a_variable_to_check_fail_back_to_the_list_saying_why() {
             crate::ops::files::Variables::Offered(vec![crate::ops::files::Variable {
                 name: "NOTE".to_owned(),
                 suggested: false,
-                open_quote: true,
+                open_end: Some(crate::data::syntax::dotenv::OpenEnd::Quote),
             }]),
             no_values,
         ),

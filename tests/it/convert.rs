@@ -226,7 +226,7 @@ fn an_unknown_entry_or_the_same_encryption_is_refused_before_any_question() {
 #[test]
 fn content_values_encryption_cannot_encode_is_refused() {
     // Each content with its error, in `Debug` form.
-    let cases: [(&str, &[u8], &str); 3] = [
+    let cases: [(&str, &[u8], &str); 4] = [
         (
             ".a",
             b"API_TOKEN=\"s3cr3t\nPORT=8080\n",
@@ -241,6 +241,11 @@ fn content_values_encryption_cannot_encode_is_refused() {
             ".c",
             b"API_TOKEN=s3cr3t\xff\n",
             r#"CannotEncode { path: "~/.c", source: NotUtf8 }"#,
+        ),
+        (
+            ".d",
+            b"API_TOKEN=s3cr3t\\\nMORE==\n",
+            r#"CannotEncode { path: "~/.d", source: TrailingBackslash { identifier: "API_TOKEN", line: 1 } }"#,
         ),
     ];
     let (_remote, m, ctx) = started();
@@ -355,7 +360,7 @@ fn inspecting_then_converting_asks_for_the_passphrase_once() {
     let variable = |name: &str, suggested| Variable {
         name: name.to_owned(),
         suggested,
-        open_quote: false,
+        open_end: None,
     };
     let Inspection {
         id: inspected,

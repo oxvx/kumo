@@ -38,8 +38,8 @@ pub fn encode(id: EntryId, entry: &Entry, keys: &StoreKeys, plaintext: &[u8]) ->
 }
 
 /// Fails with the error that [`encode`] returns for `entry` and `plaintext` with any keys: for
-/// values, [`Error::CannotEncode`] whose source is [`Error::NotUtf8`], [`Error::UnparseableLine`]
-/// or [`Error::UnclosedQuote`].
+/// values, [`Error::CannotEncode`] whose source is [`Error::NotUtf8`], [`Error::UnparseableLine`],
+/// [`Error::UnclosedQuote`] or [`Error::TrailingBackslash`].
 pub(crate) fn check_encodable(entry: &Entry, plaintext: &[u8]) -> Result<()> {
     match &entry.encryption {
         Encryption::None | Encryption::File => Ok(()),
@@ -58,12 +58,13 @@ pub(crate) fn check_encodable(entry: &Entry, plaintext: &[u8]) -> Result<()> {
 /// error is returned unchanged.
 fn in_content(entry: &Entry, error: Error) -> Error {
     match error {
-        Error::NotUtf8 | Error::UnparseableLine { .. } | Error::UnclosedQuote { .. } => {
-            Error::CannotEncode {
-                path: entry.path.to_string(),
-                source: Box::new(error),
-            }
-        }
+        Error::NotUtf8
+        | Error::UnparseableLine { .. }
+        | Error::UnclosedQuote { .. }
+        | Error::TrailingBackslash { .. } => Error::CannotEncode {
+            path: entry.path.to_string(),
+            source: Box::new(error),
+        },
         other => other,
     }
 }
@@ -441,6 +442,7 @@ mod tests {
             b"not an assignment\n",
             b"A=\"open\n",
             b"export A='open\n",
+            b"A=open\\\nMORE==\n",
             "\u{feff}A=1\n".as_bytes(),
         ] {
             let checked = check_encodable(&values, plaintext).unwrap_err();
@@ -458,6 +460,22 @@ mod tests {
         }
         for encryption in [Encryption::None, Encryption::File] {
             check_encodable(&entry(encryption), b"\xff not an assignment").unwrap();
+        }
+    }
+
+    #[test]
+    fn values_with_an_open_end_decode() {
+        let keys = keys();
+        let values = values_entry(&["A"]);
+        let aad = token_aad(&entry_context(id(), &values), "A");
+        for value in ["\"open", "open\\"] {
+            let token = values::encrypt_token(&keys, &aad, value).unwrap();
+            let text = format!("A={token}\nMORE==\n");
+            let stored = with_header_and_mac(&values, &keys, text.as_bytes());
+            assert_eq!(
+                decode(id(), &values, &keys, &stored).unwrap(),
+                format!("A={value}\nMORE==\n").as_bytes()
+            );
         }
     }
 
@@ -485,7 +503,7 @@ mod tests {
             prop::sample::select(VARS.to_vec()),
             "[ \t]{0,2}",
             prop_oneof![
-                "[a-zA-Z0-9 #=_.:/\\\\-]{0,16}",
+                "([a-zA-Z0-9 #=_.:/-]|\\\\[a-zA-Z0-9\\\\]){0,16}",
                 "\"[a-z #']{0,8}\"[ #a-z]{0,6}",
                 "'[a-z #\"]{0,8}'",
                 "[a-z]{0,4}\r[a-z]{0,4}",

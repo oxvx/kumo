@@ -1,6 +1,7 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 use kumo::data::entry::{Encryption, EntryId};
+use kumo::data::syntax::dotenv::OpenEnd;
 use kumo::data::{MAX_ENTRIES, MAX_STORE_BYTES, MAX_TEXT_BYTES};
 use kumo::git::MAX_BLOB_BYTES;
 use kumo::ops::files::{
@@ -106,10 +107,10 @@ fn addable_files_offer_their_variables() {
             state => panic!("{path}: {state:?}"),
         })
         .collect();
-    let variable = |name: &str, suggested, open_quote| Variable {
+    let variable = |name: &str, suggested, open_end| Variable {
         name: name.to_owned(),
         suggested,
-        open_quote,
+        open_end,
     };
     assert_eq!(
         variables,
@@ -119,9 +120,9 @@ fn addable_files_offer_their_variables() {
             (
                 ".env".to_owned(),
                 &Variables::Offered(vec![
-                    variable("PORT", false, false),
-                    variable("API_KEY", true, false),
-                    variable("NOTE", false, true),
+                    variable("PORT", false, None),
+                    variable("API_KEY", true, None),
+                    variable("NOTE", false, Some(OpenEnd::Quote)),
                 ])
             ),
         ]
@@ -522,10 +523,14 @@ fn a_file_added_with_values_encryption_reaches_another_machine() {
 #[test]
 fn a_file_values_encryption_cannot_encode_is_refused_before_any_question() {
     // Each content with its error, in `Debug` form.
-    let cases: [(&[u8], &str); 3] = [
+    let cases: [(&[u8], &str); 4] = [
         (
             b"API_TOKEN=\"s3cr3t\nPORT=8080\n",
             r#"CannotEncode { path: "~/.env", source: UnclosedQuote { identifier: "API_TOKEN", line: 1 } }"#,
+        ),
+        (
+            b"API_TOKEN=s3cr3t\\\nMORE==\n",
+            r#"CannotEncode { path: "~/.env", source: TrailingBackslash { identifier: "API_TOKEN", line: 1 } }"#,
         ),
         (
             b"API_TOKEN=x\nnot an s3cr3t assignment\n",

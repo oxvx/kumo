@@ -9,7 +9,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 use super::*;
 use crate::Error;
 use crate::data::entry::Encryption;
-use crate::ops::files::{FileState, Group, Refusal};
+use crate::ops::files::{FileState, Group, Refusal, Scan};
 use crate::sync::{Conflict, ConflictKind, RepoStatus};
 use crate::tui::Event;
 use crate::tui::app::{DiffKind, DiffLine, MenuItem, Note, SettingsInfo};
@@ -925,6 +925,27 @@ fn the_value_picker_marks_names_that_look_secret_and_dims_unclosed_quotes() {
     assert_eq!(
         lines[15], "↑/↓ move · Space mark · Esc back",
         "nothing checked"
+    );
+}
+
+#[test]
+fn the_value_picker_names_a_trailing_backslash() {
+    let scan = Scan::of(b"API_TOKEN=x\\\nPORT=1\n");
+    let mut app = listing(vec![file_row(
+        ".env",
+        Group::Other,
+        FileState::Addable(scan),
+    )]);
+    press(&mut app, KeyCode::Char(' '));
+    open_picker(&mut app);
+    press(&mut app, KeyCode::Char(' '));
+    let terminal = drawn_rows(&app, FILES_LIVE_ROWS);
+    let buffer = terminal.backend().buffer();
+    let lines = text(buffer);
+    assert_eq!(lines[3], " › [ ] API_TOKEN  ends with a backslash");
+    assert_eq!(
+        buffer[(cell_x(&lines[3], "ends"), 3)].style().fg,
+        THEME.dimmed.fg
     );
 }
 

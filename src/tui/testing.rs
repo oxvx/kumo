@@ -4,6 +4,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use zeroize::Zeroizing;
 
 use crate::data::entry::{Encryption, Entry, EntryId};
+use crate::data::syntax::dotenv::OpenEnd;
 use crate::data::syntax::{Secrets, Syntax};
 use crate::fs::home::HomePath;
 use crate::ops::convert::{Converted, Inspection};
@@ -98,7 +99,7 @@ fn dotenv_scan(variables: &[(&str, bool, bool)]) -> Scan {
                 .map(|&(name, suggested, open_quote)| Variable {
                     name: name.to_owned(),
                     suggested,
-                    open_quote,
+                    open_end: open_quote.then_some(OpenEnd::Quote),
                 })
                 .collect(),
         ),

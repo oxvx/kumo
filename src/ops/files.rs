@@ -7,7 +7,7 @@ use crate::crypto::sealed::SealedKey;
 use crate::crypto::{ContentHash, StoreKeys};
 use crate::data::entry::{Encryption, Entry, EntryId};
 use crate::data::manifest::Manifest;
-use crate::data::syntax::dotenv::Assigned;
+use crate::data::syntax::dotenv::{Assigned, OpenEnd};
 use crate::data::syntax::{Syntax, Unreadable};
 use crate::data::{codec, entry_file, store_file};
 use crate::env::Paths;
@@ -126,9 +126,8 @@ pub struct Variable {
     pub name: String,
     /// The name looks like it holds a secret: it is one of [`SecretWarning::names`].
     pub suggested: bool,
-    /// An assignment of the variable has a value that ends inside a quote, so its values cannot
-    /// be encrypted.
-    pub open_quote: bool,
+    /// The open end of one of the variable's values, which prevents encrypting them.
+    pub open_end: Option<OpenEnd>,
 }
 
 /// The variables of a home file read as a dotenv file.
@@ -153,9 +152,11 @@ impl Variables {
         }
     }
 
-    /// An offered variable has no open quote, so values encryption can be chosen.
+    /// Whether values encryption can be chosen: some offered variable has no open end.
     pub fn choosable(&self) -> bool {
-        self.offered().iter().any(|variable| !variable.open_quote)
+        self.offered()
+            .iter()
+            .any(|variable| variable.open_end.is_none())
     }
 }
 
@@ -184,10 +185,10 @@ fn variables(bytes: &[u8], warning: &SecretWarning) -> Variables {
         Ok(assigned) => Variables::Offered(
             assigned
                 .into_iter()
-                .map(|Assigned { name, open_quote }| Variable {
+                .map(|Assigned { name, open_end }| Variable {
                     suggested: warning.names.contains(&name),
                     name,
-                    open_quote,
+                    open_end,
                 })
                 .collect(),
         ),
@@ -575,24 +576,24 @@ mod tests {
         }
     }
 
-    fn variable(name: &str, suggested: bool, open_quote: bool) -> Variable {
+    fn variable(name: &str, suggested: bool, open_end: Option<OpenEnd>) -> Variable {
         Variable {
             name: name.to_owned(),
             suggested,
-            open_quote,
+            open_end,
         }
     }
 
     #[test]
     fn variables_are_suggested_from_the_warning() {
-        let bytes = b"PORT=8080\nAPI_TOKEN=x\nNOTE=\"open\nAPI_TOKEN=y\napi_token=z\n";
+        let bytes = b"PORT=8080\nAPI_TOKEN=x\nNOTE=\"open\nAPI_TOKEN=y\napi_token=z\\\n";
         assert_eq!(
             variables(bytes, &safety::scan(bytes)),
             Variables::Offered(vec![
-                variable("PORT", false, false),
-                variable("API_TOKEN", true, false),
-                variable("NOTE", false, true),
-                variable("api_token", true, false),
+                variable("PORT", false, None),
+                variable("API_TOKEN", true, None),
+                variable("NOTE", false, Some(OpenEnd::Quote)),
+                variable("api_token", true, Some(OpenEnd::Backslash)),
             ])
         );
         assert_eq!(
@@ -613,14 +614,15 @@ mod tests {
     }
 
     #[test]
-    fn only_offered_variables_without_an_open_quote_are_choosable() {
-        let open = Variables::Offered(vec![variable("NOTE", false, true)]);
-        assert_eq!(open.offered(), [variable("NOTE", false, true)]);
-        assert!(!open.choosable());
-        let closed = Variables::Offered(vec![
-            variable("NOTE", false, true),
-            variable("PORT", false, false),
-        ]);
+    fn only_offered_variables_without_an_open_end_are_choosable() {
+        let open = [
+            variable("NOTE", false, Some(OpenEnd::Quote)),
+            variable("PATHS", false, Some(OpenEnd::Backslash)),
+        ];
+        let offered = Variables::Offered(open.to_vec());
+        assert_eq!(offered.offered(), open);
+        assert!(!offered.choosable());
+        let closed = Variables::Offered([&open[..], &[variable("PORT", false, None)]].concat());
         assert!(closed.choosable());
         for variables in [
             Variables::Offered(Vec::new()),

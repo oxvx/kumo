@@ -86,6 +86,12 @@ pub enum Error {
     #[error("value of '{identifier}' on line {line} ends inside an open quote")]
     UnclosedQuote { identifier: String, line: usize },
 
+    #[error(
+        "value of '{identifier}' on line {line} ends with a backslash, which can join the next \
+         line to it"
+    )]
+    TrailingBackslash { identifier: String, line: usize },
+
     #[error("cannot encrypt the values of '{}'", shown(path))]
     CannotEncode {
         path: String,

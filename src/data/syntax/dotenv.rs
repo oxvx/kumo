@@ -140,30 +140,57 @@ fn first_unparseable_line(text: &str) -> Option<usize> {
         .map(|line| line.number)
 }
 
-/// Whether a value leaves a quote open at its end. Inside `"`, a backslash escapes the next
-/// character; inside `'` nothing is escaped. Quotes may open anywhere in the value.
-fn ends_inside_quote(value: &str) -> bool {
+/// How a value ends when a shell can read the next line as part of it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OpenEnd {
+    /// Inside a quote.
+    Quote,
+    /// With a backslash that is outside quotes and not escaped.
+    Backslash,
+}
+
+#[derive(Clone, Copy)]
+enum Quote {
+    /// `"…"`
+    Double,
+    /// `'…'`
+    Single,
+    /// `$'…'`
+    DollarSingle,
+}
+
+/// How a value is left open at its end. A backslash escapes the next character, except inside
+/// `'…'`. Quotes may open anywhere in the value.
+fn open_end(value: &str) -> Option<OpenEnd> {
     let mut quote = None;
+    let mut after_dollar = false;
     let mut bytes = value.bytes();
     while let Some(b) = bytes.next() {
         match (quote, b) {
-            (Some(b'"'), b'\\') => {
-                bytes.next();
+            (None | Some(Quote::Double | Quote::DollarSingle), b'\\') => {
+                if bytes.next().is_none() && quote.is_none() {
+                    return Some(OpenEnd::Backslash);
+                }
             }
-            (Some(q), _) if b == q => quote = None,
-            (None, b'"' | b'\'') => quote = Some(b),
+            (Some(Quote::Double), b'"') | (Some(Quote::Single | Quote::DollarSingle), b'\'') => {
+                quote = None;
+            }
+            (None, b'"') => quote = Some(Quote::Double),
+            (None, b'\'') if after_dollar => quote = Some(Quote::DollarSingle),
+            (None, b'\'') => quote = Some(Quote::Single),
             _ => {}
         }
+        after_dollar = quote.is_none() && b == b'$';
     }
-    quote.is_some()
+    quote.map(|_| OpenEnd::Quote)
 }
 
 /// A variable that a dotenv file assigns.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Assigned {
     pub(crate) name: String,
-    /// Whether any assignment of the variable has a value that ends inside a quote.
-    pub(crate) open_quote: bool,
+    /// The open end of the first of the variable's values that has one.
+    pub(crate) open_end: Option<OpenEnd>,
 }
 
 /// The assigned variables, each once, in the order of their first assignment.
@@ -178,12 +205,12 @@ pub(crate) fn variables(text: &str) -> std::result::Result<Vec<Assigned>, Unread
             }
             LineKind::Blank | LineKind::Comment => continue,
         };
-        let open_quote = ends_inside_quote(&text[value]);
+        let open_end = open_end(&text[value]);
         match assigned.iter_mut().find(|a| a.name == var) {
-            Some(existing) => existing.open_quote |= open_quote,
+            Some(existing) => existing.open_end = existing.open_end.or(open_end),
             None => assigned.push(Assigned {
                 name: var.to_owned(),
-                open_quote,
+                open_end,
             }),
         }
     }
@@ -192,7 +219,7 @@ pub(crate) fn variables(text: &str) -> std::result::Result<Vec<Assigned>, Unread
 
 /// Replaces every value of a secret variable with `encrypt(var, value)`. Every other byte is kept.
 /// [`Error::UnparseableLine`] for a line that is not an assignment, comment or blank line, and
-/// [`Error::UnclosedQuote`] for a secret value that ends inside a quote.
+/// [`Error::UnclosedQuote`] or [`Error::TrailingBackslash`] for a secret value with an open end.
 pub(crate) fn encrypt_values(
     text: &str,
     vars: &SecretVars,
@@ -201,14 +228,16 @@ pub(crate) fn encrypt_values(
     if let Some(line) = first_unparseable_line(text) {
         return Err(Error::UnparseableLine { line });
     }
-    rewrite(text, vars, |var, value, line| {
-        if ends_inside_quote(value) {
-            return Err(Error::UnclosedQuote {
-                identifier: var.to_owned(),
-                line,
-            });
-        }
-        encrypt(var, value).map(Some)
+    rewrite(text, vars, |var, value, line| match open_end(value) {
+        None => encrypt(var, value).map(Some),
+        Some(OpenEnd::Quote) => Err(Error::UnclosedQuote {
+            identifier: var.to_owned(),
+            line,
+        }),
+        Some(OpenEnd::Backslash) => Err(Error::TrailingBackslash {
+            identifier: var.to_owned(),
+            line,
+        }),
     })
 }
 
@@ -384,28 +413,52 @@ mod tests {
     }
 
     #[test]
-    fn detects_open_quotes() {
-        for open in ["\"abc", "'abc", "O'Brien", "\"a\\\"", "'a\\'b'", "x \"y"] {
-            assert!(ends_inside_quote(open), "{open}");
-        }
-        for closed in [
-            "abc",
-            "\"a b\"",
-            "'a'",
-            "\"a\\\"b\"",
-            "'a\\'",
-            "\"a\" 'b'",
-            "\"\\\\\"",
-            "\"it's\"",
+    fn detects_open_ends() {
+        for value in [
+            r#""abc"#,
+            "'abc",
+            "O'Brien",
+            r#""a\""#,
+            r"'a\'b'",
+            r#"x "y"#,
+            r#"\"x""#,
+            r#""a\"#,
+            r"$'a\'",
+            r"x$'\\\'",
+            r"\$'a\'b'",
         ] {
-            assert!(!ends_inside_quote(closed), "{closed}");
+            assert_eq!(open_end(value), Some(OpenEnd::Quote), "{value}");
+        }
+        for value in [r"\", r"a\", r"a\\\", r#""a"\"#, r"'a'\", r"C:\dir\", r"é\"] {
+            assert_eq!(open_end(value), Some(OpenEnd::Backslash), "{value}");
+        }
+        for value in [
+            "",
+            "abc",
+            r#""a b""#,
+            "'a'",
+            r#""a\"b""#,
+            r"'a\'",
+            r#""a" 'b'"#,
+            r#""\\""#,
+            r#""it's""#,
+            r"it\'s",
+            r"a\\",
+            r"a\é",
+            r"'C:\dir\'",
+            r"$'a\'b'",
+            r"\$'a\'",
+            r"$a'b\'",
+            r#""$"'a\'"#,
+        ] {
+            assert_eq!(open_end(value), None, "{value}");
         }
     }
 
-    fn assigned(name: &str, open_quote: bool) -> Assigned {
+    fn assigned(name: &str, open_end: Option<OpenEnd>) -> Assigned {
         Assigned {
             name: name.to_owned(),
-            open_quote,
+            open_end,
         }
     }
 
@@ -415,9 +468,9 @@ mod tests {
         assert_eq!(
             variables(text).unwrap(),
             [
-                assigned("B", false),
-                assigned("A", false),
-                assigned("C", false)
+                assigned("B", None),
+                assigned("A", None),
+                assigned("C", None)
             ]
         );
         assert_eq!(variables("").unwrap(), Vec::<Assigned>::new());
@@ -425,27 +478,31 @@ mod tests {
     }
 
     #[test]
-    fn marks_variables_with_an_open_quote() {
-        let text = "A=\"open\nB=\"closed\"\nC='x'\nC='y\nD=\"a\\\"\"\nE='y\nE='x'\n";
+    fn marks_variables_with_an_open_end() {
+        let (quote, backslash) = (Some(OpenEnd::Quote), Some(OpenEnd::Backslash));
+        let text = "A=\"open\nB=\"closed\"\nC='x'\nC='y\nD=\"a\\\"\"\nE='y\nE='x'\nF=a\\\nF='y\n";
         assert_eq!(
             variables(text).unwrap(),
             [
-                assigned("A", true),
-                assigned("B", false),
-                assigned("C", true),
-                assigned("D", false),
-                assigned("E", true)
+                assigned("A", quote),
+                assigned("B", None),
+                assigned("C", quote),
+                assigned("D", None),
+                assigned("E", quote),
+                assigned("F", backslash)
             ]
         );
-        assert_eq!(variables("A=\"x\r\n").unwrap(), [assigned("A", true)]);
-        assert_eq!(variables("A=\"x\"\r\n").unwrap(), [assigned("A", false)]);
+        assert_eq!(variables("A=\"x\r\n").unwrap(), [assigned("A", quote)]);
+        assert_eq!(variables("A=\"x\"\r\n").unwrap(), [assigned("A", None)]);
+        assert_eq!(variables("A=x\\\r\n").unwrap(), [assigned("A", backslash)]);
+        assert_eq!(variables("A=x\\").unwrap(), [assigned("A", backslash)]);
     }
 
     #[test]
     fn lists_export_as_a_variable_name() {
         assert_eq!(
             variables("export=1\nexport A=2\n").unwrap(),
-            [assigned("export", false), assigned("A", false)]
+            [assigned("export", None), assigned("A", None)]
         );
     }
 
@@ -480,7 +537,21 @@ mod tests {
         assert!(matches!(err, Error::UnclosedQuote { line: 1, .. }));
         assert!(!err.to_string().contains("sec"));
 
-        assert!(encrypt_values("B='open\n", &vars(&["A"]), fake_encrypt()).is_ok());
+        for next in ["MORE==", "#more"] {
+            let text = format!("B=1\nA=sec\\\n{next}\n");
+            let err = encrypt_values(&text, &vars(&["A"]), fake_encrypt()).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "value of 'A' on line 2 ends with a backslash, which can join the next line to it"
+            );
+        }
+        let err =
+            encrypt_values("A=\\\"sec\"\nB=more\"\n", &vars(&["A"]), fake_encrypt()).unwrap_err();
+        assert!(matches!(err, Error::UnclosedQuote { line: 1, .. }));
+
+        for other in ["B='open\n", "B=open\\\n"] {
+            assert!(encrypt_values(other, &vars(&["A"]), fake_encrypt()).is_ok());
+        }
 
         assert!(matches!(
             encrypt_values("\u{feff}A=1", &vars(&["A"]), fake_encrypt()),

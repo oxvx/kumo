@@ -5,6 +5,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::data::entry::Encryption;
+use crate::data::syntax::dotenv::OpenEnd;
 use crate::ops::files::{FileState, Group};
 use crate::tui::app::{EncryptionChoice, FileList, Item, ListLine, Panel, ValuePicker, window};
 use crate::tui::theme::Theme;
@@ -164,8 +165,8 @@ fn encryption_menu(item: &Item, cursor: EncryptionChoice, theme: &Theme) -> Vec<
 }
 
 /// The title of `picker` of `item`, then its variables around the cursor, `visible` rows in all:
-/// each with its mark and name, then `looks secret` for a suggested one or `unclosed quote`,
-/// dimmed, for one that cannot be checked.
+/// each with its mark and name, then `looks secret` for a suggested one or, dimmed, the
+/// [`open_end_label`] of one that cannot be checked.
 fn value_picker(
     item: &Item,
     picker: &ValuePicker,
@@ -202,8 +203,8 @@ fn value_picker(
             Span::raw(mark),
             Span::raw(format!("{}  ", fit_end(&variable.name, column))),
         ];
-        let line = if variable.open_quote {
-            spans.push(Span::raw("unclosed quote"));
+        let line = if let Some(open_end) = variable.open_end {
+            spans.push(Span::raw(open_end_label(open_end)));
             Line::from(spans).style(theme.dimmed)
         } else {
             if variable.suggested {
@@ -214,6 +215,13 @@ fn value_picker(
         rows.push(line);
     }
     rows
+}
+
+fn open_end_label(open_end: OpenEnd) -> &'static str {
+    match open_end {
+        OpenEnd::Quote => "unclosed quote",
+        OpenEnd::Backslash => "ends with a backslash",
+    }
 }
 
 /// The keys that do something with the cursor where it is.

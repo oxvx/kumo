@@ -63,7 +63,7 @@ pub(crate) enum Panel {
 #[derive(Debug)]
 pub(crate) struct ValuePicker {
     variables: Vec<Variable>,
-    /// Whether each of `variables` is checked; one with an unclosed quote never is.
+    /// Whether each of `variables` is checked; one with an open end never is.
     checked: Vec<bool>,
     cursor: usize,
     /// The first variable shown when [`PICKER_LINES`] show.
@@ -72,7 +72,7 @@ pub(crate) struct ValuePicker {
 
 impl ValuePicker {
     /// The offered `variables`, checked as `encryption` has them when it is values encryption, or
-    /// else the suggested ones; one with an unclosed quote is never checked. `None` unless
+    /// else the suggested ones; one with an open end is never checked. `None` unless
     /// `variables` are [`Variables::choosable`].
     pub(crate) fn new(variables: &Variables, encryption: &Encryption) -> Option<Self> {
         if !variables.choosable() {
@@ -82,7 +82,7 @@ impl ValuePicker {
         let checked = variables
             .iter()
             .map(|variable| {
-                !variable.open_quote
+                variable.open_end.is_none()
                     && match encryption {
                         Encryption::Values(secrets) => {
                             secrets.identifiers().contains(&variable.name.as_str())
@@ -135,9 +135,9 @@ impl ValuePicker {
         self.point_at((self.cursor + 1).min(self.variables.len() - 1));
     }
 
-    /// Checks or unchecks the variable under the cursor unless it has an unclosed quote.
+    /// Checks or unchecks the variable under the cursor unless it has an open end.
     fn toggle(&mut self) {
-        if !self.variables[self.cursor].open_quote {
+        if self.variables[self.cursor].open_end.is_none() {
             self.checked[self.cursor] = !self.checked[self.cursor];
         }
     }
@@ -227,8 +227,8 @@ impl Item {
         )
     }
 
-    /// Whether the file can be added with values encryption: it offers a variable without an
-    /// unclosed quote.
+    /// Whether the file can be added with values encryption: it offers a variable without an open
+    /// end.
     pub(crate) fn values_choosable(&self) -> bool {
         matches!(&self.row.state, FileState::Addable(scan) if scan.variables.choosable())
     }
@@ -236,8 +236,8 @@ impl Item {
     /// Takes over from `before`, the item at the same path in the list before a refresh: its mark
     /// while the file is still tracked or still addable and, while it stays addable, its
     /// encryption. A values encryption is kept only while the file still offers each of its
-    /// variables without an unclosed quote; otherwise the file gets file encryption. Returns the
-    /// variables the file now offers when the values encryption of a marked file was replaced.
+    /// variables without an open end; otherwise the file gets file encryption. Returns the variables
+    /// the file now offers when the values encryption of a marked file was replaced.
     fn carry_over(&mut self, before: &Item) -> Option<Variables> {
         let (tracked, addable) = match (&before.row.state, &self.row.state) {
             (FileState::Tracked { .. }, FileState::Tracked { .. }) => (true, false),
@@ -259,8 +259,8 @@ impl Item {
         }
     }
 
-    /// Whether the file offers each variable of its values encryption without an unclosed quote;
-    /// `true` under any other encryption.
+    /// Whether the file offers each variable of its values encryption without an open end; `true`
+    /// under any other encryption.
     fn values_offered(&self) -> bool {
         let Encryption::Values(secrets) = &self.encryption else {
             return true;
@@ -269,7 +269,7 @@ impl Item {
         secrets.identifiers().iter().all(|name| {
             offered
                 .iter()
-                .any(|variable| variable.name == *name && !variable.open_quote)
+                .any(|variable| variable.name == *name && variable.open_end.is_none())
         })
     }
 
