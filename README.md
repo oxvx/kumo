@@ -9,10 +9,10 @@
 
 Sync your dotfiles between your Macs, encrypted, through your own private git repository.
 
-<picture>
+<p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/menu-dark.svg">
   <img src="assets/menu-light.svg" alt="The menu of kumo: Sync, Files, Settings, Update and Quit">
-</picture>
+</picture></p>
 
 </div>
 
@@ -61,10 +61,10 @@ In Files, press `e` on a marked or tracked file to choose how it is stored:
 | Values encrypted | the values you choose in a file of `NAME=value` lines, such as `.env` |
 | Not encrypted | nothing |
 
-<picture>
+<p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/values-dark.svg">
   <img src="assets/values-light.svg" alt="kumo asks which values of ~/.env to encrypt; the ones that look secret are checked">
-</picture>
+</picture></p>
 
 Files are encrypted with AES-256-GCM-SIV. The key is random and is stored in the repository,
 encrypted with a key that scrypt derives from your passphrase.
