@@ -170,9 +170,16 @@ enum Quote {
     DollarSingle,
 }
 
-/// How a value is left open at its end. A backslash escapes the next character, except inside
-/// `'…'`. Quotes may open anywhere in the value.
+/// How a value is left open at its end, in bash or in zsh. In `$$'…'`, bash reads `$$` and then
+/// `'…'`, and zsh reads a `$'…'` after the first `$`.
 fn open_end(value: &str) -> Option<OpenEnd> {
+    open_end_in(value, true).or_else(|| open_end_in(value, false))
+}
+
+/// How a value is left open at its end. A backslash escapes the next character, except inside
+/// `'…'`. Quotes may open anywhere in the value. `pairs_dollars` is whether the second `$` of `$$`
+/// cannot start a `$'…'`.
+fn open_end_in(value: &str, pairs_dollars: bool) -> Option<OpenEnd> {
     let mut quote = None;
     let mut after_dollar = false;
     let mut bytes = value.bytes();
@@ -191,7 +198,7 @@ fn open_end(value: &str) -> Option<OpenEnd> {
             (None, b'\'') => quote = Some(Quote::Single),
             _ => {}
         }
-        after_dollar = quote.is_none() && b == b'$';
+        after_dollar = quote.is_none() && b == b'$' && !(pairs_dollars && after_dollar);
     }
     quote.map(|_| OpenEnd::Quote)
 }
@@ -462,6 +469,10 @@ mod tests {
             r"$'a\'",
             r"x$'\\\'",
             r"\$'a\'b'",
+            r"$$'a\'b'",
+            r"$$'a\'",
+            r"$$$'a\'",
+            r"$$$$'a\'b'",
         ] {
             assert_eq!(open_end(value), Some(OpenEnd::Quote), "{value}");
         }
@@ -483,6 +494,8 @@ mod tests {
             r"a\é",
             r"'C:\dir\'",
             r"$'a\'b'",
+            r"$$$'a\'b'",
+            r"$$'a'",
             r"\$'a\'",
             r"$a'b\'",
             r#""$"'a\'"#,
