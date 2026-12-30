@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="240" viewBox="0 0 720 240" role="img" aria-label="The menu of kumo: Sync, Files, Settings, Update and Quit">
+<rect x="0.5" y="0.5" width="719" height="239" rx="10" fill="#ffffff" stroke="#d4d4d4"/>
+<g shape-rendering="crispEdges">
+<rect x="54" y="20" width="51" height="20" fill="#f97316"/>
+<rect x="113.5" y="20" width="42.5" height="20" fill="#f97316"/>
+<rect x="37" y="40" width="42.5" height="20" fill="#f97316"/>
+<rect x="88" y="40" width="34" height="20" fill="#f97316"/>
+<rect x="130.5" y="40" width="42.5" height="20" fill="#f97316"/>
+<rect x="28.5" y="60" width="153" height="20" fill="#f97316"/>
+<rect x="20" y="110" width="680" height="1" fill="#d4d4d4"/>
+<rect x="37" y="120" width="51" height="20" fill="#fcd34d"/>
+<rect x="20" y="150" width="680" height="1" fill="#d4d4d4"/>
+</g>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14">
+<text x="224 232.5 241 249.5" y="35" fill="#ea580c" font-weight="bold">kumo</text>
+<text x="266.5 275 283.5 292 300.5 309 317.5 326 334.5 343 351.5" y="35" fill="#737373">0.1.2612300</text>
+<text x="224 241 249.5 258 266.5 283.5 292 300.5 309 317.5 334.5 343 360 368.5 377 385.5 402.5 411 419.5" y="55" fill="#737373">Asoftcloudofyourown</text>
+<text x="224 232.5 241 249.5 258 266.5 275" y="75" fill="#7c3aed">~/.kumo</text>
+<text x="20" y="135" fill="#171717">›</text>
+<text x="45.5 54 62.5 71" y="135" fill="#171717">Sync</text>
+<text x="113.5 122 130.5 139 147.5 190 198.5 207 215.5 224 232.5 241 249.5 292 300.5 309 317.5 326 334.5 377 385.5 394 402.5" y="135" fill="#171717">FilesSettingsUpdateQuit</text>
+<text x="20 28.5 37 45.5 62.5 71 79.5 96.5 105 113.5 122 130.5 139 147.5 164.5 173 181.5 190 198.5 215.5 224 232.5 241 258 266.5 275 283.5 300.5 309 317.5 326 334.5 351.5 360 368.5 377" y="175" fill="#737373">SendandreceivefileswithyourotherMacs</text>
+<text x="20 28.5 37" y="195" fill="#ea580c">←/→</text>
+<text x="54 62.5 71 79.5" y="195" fill="#737373">move</text>
+<text x="96.5" y="195" fill="#d4d4d4">·</text>
+<text x="113.5 122 130.5 139 147.5" y="195" fill="#ea580c">Enter</text>
+<text x="164.5 173 181.5 190 198.5 207" y="195" fill="#737373">choose</text>
+<text x="224" y="195" fill="#d4d4d4">·</text>
+<text x="241" y="195" fill="#ea580c">s</text>
+<text x="258 266.5 275 283.5" y="195" fill="#737373">Sync</text>
+<text x="300.5" y="195" fill="#d4d4d4">·</text>
+<text x="317.5" y="195" fill="#ea580c">f</text>
+<text x="334.5 343 351.5 360 368.5" y="195" fill="#737373">Files</text>
+<text x="385.5" y="195" fill="#d4d4d4">·</text>
+<text x="402.5" y="195" fill="#ea580c">o</text>
+<text x="419.5 428 436.5 445 453.5 462 470.5 479" y="195" fill="#737373">Settings</text>
+<text x="496" y="195" fill="#d4d4d4">·</text>
+<text x="513" y="195" fill="#ea580c">u</text>
+<text x="530 538.5 547 555.5 564 572.5" y="195" fill="#737373">Update</text>
+<text x="589.5" y="195" fill="#d4d4d4">·</text>
+<text x="606.5" y="195" fill="#ea580c">q</text>
+<text x="623.5 632 640.5 649" y="195" fill="#737373">Quit</text>
+<text x="20 28.5 37 45.5 62.5 71 79.5 88 96.5 105 113.5 122 130.5 139 147.5" y="215" fill="#737373">kumo0.1.2612300</text>
+<text x="164.5" y="215" fill="#d4d4d4">·</text>
+<text x="181.5 190 198.5 207 215.5 224 232.5" y="215" fill="#7c3aed">MacBook</text>
+<text x="249.5" y="215" fill="#d4d4d4">·</text>
+<text x="266.5 283.5 292 300.5 309 317.5" y="215" fill="#d97706">4files</text>
+<text x="334.5" y="215" fill="#d4d4d4">·</text>
+<text x="351.5 360 368.5 377 394 402.5 411 419.5 436.5 445 453.5 462 479 487.5 496" y="215" fill="#737373">lastsyncjustnow</text>
+</g>
+</svg>

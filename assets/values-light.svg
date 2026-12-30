@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="360" viewBox="0 0 720 360" role="img" aria-label="kumo asks which values of ~/.env to encrypt; the ones that look secret are checked">
+<rect x="0.5" y="0.5" width="719" height="359" rx="10" fill="#ffffff" stroke="#d4d4d4"/>
+<g shape-rendering="crispEdges">
+<rect x="20" y="30" width="680" height="1" fill="#d4d4d4"/>
+<rect x="20" y="290" width="680" height="1" fill="#d4d4d4"/>
+</g>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14">
+<text x="20 28.5 37 45.5 54 62.5 79.5 88 105 113.5 122 130.5 139 147.5 156 173 181.5 198.5 207 215.5 224 232.5 241" y="55" fill="#171717" font-weight="bold">Valuestoencryptin~/.env</text>
+<text x="28.5" y="75" fill="#ea580c">›</text>
+<text x="45.5 62.5 79.5 88 96.5 105 113.5 122 130.5" y="75" fill="#171717">[]APP_ENV</text>
+<text x="45.5 62.5 79.5 88 96.5 105" y="95" fill="#171717">[]PORT</text>
+<text x="45.5 62.5 79.5 88 96.5 105 113.5 122 130.5 139 147.5 156 164.5 173 181.5" y="115" fill="#171717">[]DATABASE_HOST</text>
+<text x="45.5 54 62.5 79.5 88 96.5 105 113.5 122 130.5 139 147.5 156 164.5 173 181.5 190 198.5 207 215.5" y="135" fill="#171717">[x]DATABASE_PASSWORD</text>
+<text x="241 249.5 258 266.5 275 292 300.5 309 317.5 326 334.5" y="135" fill="#d97706">lookssecret</text>
+<text x="45.5 54 62.5 79.5 88 96.5 105 113.5 122 130.5 139 147.5" y="155" fill="#171717">[x]API_TOKEN</text>
+<text x="241 249.5 258 266.5 275 292 300.5 309 317.5 326 334.5" y="155" fill="#d97706">lookssecret</text>
+<text x="45.5 54 62.5 79.5 88 96.5 105 113.5 122 130.5 139 147.5 156 164.5 173 181.5 190" y="175" fill="#171717">[x]SESSION_SECRET</text>
+<text x="241 249.5 258 266.5 275 292 300.5 309 317.5 326 334.5" y="175" fill="#d97706">lookssecret</text>
+<text x="45.5 62.5 79.5 88 96.5 105 113.5 122 130.5 139 147.5" y="195" fill="#171717">[]SMTP_HOST</text>
+<text x="45.5 54 62.5 79.5 88 96.5 105 113.5 122 130.5 139 147.5 156 164.5 173 181.5" y="215" fill="#171717">[x]SMTP_PASSWORD</text>
+<text x="241 249.5 258 266.5 275 292 300.5 309 317.5 326 334.5" y="215" fill="#d97706">lookssecret</text>
+<text x="45.5 62.5 79.5 88 96.5 105 113.5 122 130.5 139 147.5" y="235" fill="#171717">[]LOG_LEVEL</text>
+<text x="45.5 62.5 79.5 88 96.5 105 113.5 122 130.5 139 147.5" y="255" fill="#171717">[]CACHE_TTL</text>
+<text x="45.5 62.5 79.5 88 96.5 105 113.5 122 130.5 139" y="275" fill="#171717">[]TIMEZONE</text>
+<text x="20 28.5 37" y="315" fill="#ea580c">↑/↓</text>
+<text x="54 62.5 71 79.5" y="315" fill="#737373">move</text>
+<text x="96.5" y="315" fill="#d4d4d4">·</text>
+<text x="113.5 122 130.5 139 147.5" y="315" fill="#ea580c">Space</text>
+<text x="164.5 173 181.5 190" y="315" fill="#737373">mark</text>
+<text x="207" y="315" fill="#d4d4d4">·</text>
+<text x="224 232.5 241 249.5 258" y="315" fill="#ea580c">Enter</text>
+<text x="275 283.5 292 300.5" y="315" fill="#737373">done</text>
+<text x="317.5" y="315" fill="#d4d4d4">·</text>
+<text x="334.5 343 351.5" y="315" fill="#ea580c">Esc</text>
+<text x="368.5 377 385.5 394" y="315" fill="#737373">back</text>
+<text x="20 28.5 37 45.5 62.5 71 79.5 88 96.5 105 113.5 122 130.5 139 147.5" y="335" fill="#737373">kumo0.1.2612300</text>
+<text x="164.5" y="335" fill="#d4d4d4">·</text>
+<text x="181.5 190 198.5 207 215.5 224 232.5" y="335" fill="#7c3aed">MacBook</text>
+<text x="249.5" y="335" fill="#d4d4d4">·</text>
+<text x="266.5 283.5 292 300.5 309 317.5" y="335" fill="#d97706">4files</text>
+<text x="334.5" y="335" fill="#d4d4d4">·</text>
+<text x="351.5 360 368.5 377 394 402.5 411 419.5 436.5 445 453.5 462 479 487.5 496" y="335" fill="#737373">lastsyncjustnow</text>
+</g>
+</svg>
