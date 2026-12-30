@@ -29,7 +29,7 @@ use crate::git::parse::redact_remote_url;
 use crate::ops::files::FileState;
 use crate::sync::{Choice, ConflictKind, MIN_PASSPHRASE_CHARS, RepoStatus, SyncOutcome};
 use crate::tui::Event;
-use crate::tui::input::{Edit, Pasted, SecretInput, TextInput, is_modified_char};
+use crate::tui::input::{Edit, Pasted, SecretInput, TextInput, is_modified_char_or_enter};
 use crate::tui::wording::{
     APPLY_QUESTION, REMOVE_QUESTION, SYNC_QUESTION, SYNCING, THEMES, choice_label, masked,
     secret_paste_cut, text_paste_cut, theme_label,
@@ -818,7 +818,7 @@ impl App {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.quit();
         }
-        if is_modified_char(key) && !self.typing() {
+        if is_modified_char_or_enter(key) && !self.typing() {
             return None;
         }
         let (screen, effect) = match self.take_screen() {

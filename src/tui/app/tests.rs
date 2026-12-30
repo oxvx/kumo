@@ -642,6 +642,41 @@ fn letters_with_option_or_ctrl_choose_nothing() {
 }
 
 #[test]
+fn enter_with_option_or_ctrl_agrees_to_nothing() {
+    for modifiers in [KeyModifiers::ALT, KeyModifiers::CONTROL] {
+        let enter = || Event::Key(KeyEvent::new(KeyCode::Enter, modifiers));
+
+        let mut app = opened();
+        assert!(app.update(enter()).is_none());
+        assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)));
+
+        let mut app = asking(Question::Confirm(SyncPlan::default()));
+        assert!(app.update(enter()).is_none());
+        assert!(matches!(app.screen(), Screen::Ask(Ask::Confirm)));
+
+        let mut app = asking(Question::Passphrase { retry: false });
+        typed(&mut app, "p");
+        assert!(app.update(enter()).is_none());
+        assert!(matches!(
+            app.screen(),
+            Screen::Ask(Ask::Passphrase { input }) if !input.is_empty()
+        ));
+
+        let mut app = listing(file_rows());
+        pressed(&mut app, [ch(' '), enter()]);
+        assert!(matches!(app.screen(), Screen::Files(_)));
+        pressed(&mut app, [key(KeyCode::Enter), enter()]);
+        assert!(matches!(app.screen(), Screen::ConfirmFiles(_)));
+
+        let mut app = testing::listing_tracked_env(Encryption::File);
+        choose_to_convert(&mut app, [ch('j'), ch('j')]);
+        let inspection = testing::env_inspection(Encryption::File);
+        pressed(&mut app, [done(Outcome::Inspected(inspection)), enter()]);
+        assert!(matches!(app.screen(), Screen::ConfirmConvert(..)));
+    }
+}
+
+#[test]
 fn ctrl_u_clears_the_field_being_typed_in() {
     let mut app = testing::app("Mac");
     app.start();

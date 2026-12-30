@@ -33,9 +33,10 @@ fn accepts(c: char) -> bool {
     !c.is_control()
 }
 
-/// Whether `key` is a character pressed with Ctrl or Option.
-pub(crate) fn is_modified_char(key: KeyEvent) -> bool {
-    matches!(key.code, KeyCode::Char(_))
+/// Whether `key` is a character or Enter pressed with Ctrl or Option. Esc and Enter, or Esc and a
+/// character other than `[` and `O`, are also that key with Option when they are read together.
+pub(crate) fn is_modified_char_or_enter(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(_) | KeyCode::Enter)
         && key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
@@ -73,12 +74,14 @@ impl TextInput {
     pub(crate) fn handle(&mut self, key: KeyEvent) -> Edit {
         let len = self.text.chars().count();
         match key.code {
-            KeyCode::Enter => return Edit::Submit,
+            KeyCode::Enter if !is_modified_char_or_enter(key) => return Edit::Submit,
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.text.clear();
                 self.cursor = 0;
             }
-            KeyCode::Char(c) if !is_modified_char(key) && accepts(c) && self.room() > 0 => {
+            KeyCode::Char(c)
+                if !is_modified_char_or_enter(key) && accepts(c) && self.room() > 0 =>
+            {
                 let at = self.byte_index(self.cursor);
                 self.text.insert(at, c);
                 self.cursor += 1;
@@ -182,9 +185,9 @@ impl SecretInput {
 
     pub(crate) fn handle(&mut self, key: KeyEvent) -> Edit {
         match key.code {
-            KeyCode::Enter => return Edit::Submit,
+            KeyCode::Enter if !is_modified_char_or_enter(key) => return Edit::Submit,
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => self.clear(),
-            KeyCode::Char(c) if !is_modified_char(key) && accepts(c) && self.fits(c) => {
+            KeyCode::Char(c) if !is_modified_char_or_enter(key) && accepts(c) && self.fits(c) => {
                 self.text.push(c);
             }
             KeyCode::Backspace if !self.text.is_empty() => {
@@ -259,14 +262,16 @@ mod tests {
     }
 
     #[test]
-    fn letters_with_option_or_ctrl_are_not_typed() {
+    fn letters_and_enter_with_option_or_ctrl_are_ignored() {
         let mut text = TextInput::new("a");
         let mut secret = SecretInput::default();
         secret.paste("a");
         for modifiers in [KeyModifiers::ALT, KeyModifiers::CONTROL] {
-            let b = KeyEvent::new(KeyCode::Char('b'), modifiers);
-            assert_eq!(text.handle(b), Edit::Ignored);
-            assert_eq!(secret.handle(b), Edit::Ignored);
+            for code in [KeyCode::Char('b'), KeyCode::Enter] {
+                let pressed = KeyEvent::new(code, modifiers);
+                assert_eq!(text.handle(pressed), Edit::Ignored, "{pressed:?}");
+                assert_eq!(secret.handle(pressed), Edit::Ignored, "{pressed:?}");
+            }
         }
         for typed in [
             KeyEvent::new(KeyCode::Char('å'), KeyModifiers::NONE),
