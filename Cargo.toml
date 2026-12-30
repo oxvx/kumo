@@ -3,6 +3,9 @@ name = "kumo"
 version = "0.1.2612280"
 edition = "2024"
 rust-version = "1.89"
+description = "Syncs dotfiles between Macs, encrypted, through your own private git repository"
+license = "MIT"
+repository = "https://github.com/oxvx/kumo"
 publish = false
 
 [features]
