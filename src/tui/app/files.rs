@@ -6,7 +6,7 @@ use crate::data::syntax::{Secrets, Syntax};
 use crate::fs::home::HomePath;
 use crate::ops::files::{Changes, FileRow, FileState, Group, NewFile, Scan, Variable, Variables};
 use crate::sync::safety::Commented;
-use crate::tui::input::TextInput;
+use crate::tui::input::{Pasted, TextInput};
 
 /// Lines of the list the Files screen shows at most, with the add-path line.
 pub(crate) const LIST_LINES: u16 = 12;
@@ -525,9 +525,15 @@ impl FileList {
         self.path_field.as_ref()
     }
 
-    /// The field a path is being typed in, for editing.
-    pub(crate) fn path_field_mut(&mut self) -> Option<&mut TextInput> {
-        self.path_field.as_mut()
+    /// Pastes `text` into the path field, when it is open. A whole path, one that starts with `~/`
+    /// or `/`, replaces the `~/` of a field that holds nothing else.
+    pub(crate) fn paste_path(&mut self, text: &str) -> Option<Pasted> {
+        let field = self.path_field.as_mut()?;
+        let path = text.trim_start_matches(char::is_control);
+        if field.text() == "~/" && (path.starts_with("~/") || path.starts_with('/')) {
+            *field = TextInput::default();
+        }
+        Some(field.paste(text))
     }
 
     /// Paths typed in that the list shows too.

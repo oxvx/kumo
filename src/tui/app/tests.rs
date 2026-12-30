@@ -1193,6 +1193,25 @@ fn esc_closes_the_path_field_then_leaves_the_list() {
 }
 
 #[test]
+fn a_whole_path_pasted_replaces_a_path_field_that_holds_only_the_home_prefix() {
+    for (typed_before, pasted, field) in [
+        ("", "~/.a\n", "~/.a"),
+        ("", "\n\t~/.a", "~/.a"),
+        ("", "/x/.a", "/x/.a"),
+        ("", "~x", "~/~x"),
+        ("dir", "/.a", "~/dir/.a"),
+    ] {
+        let mut app = listing(file_rows());
+        app.update(ch('G'));
+        app.update(key(KeyCode::Enter));
+        typed(&mut app, typed_before);
+        app.update(paste(pasted));
+        assert_eq!(files_list(&app).path_field().unwrap().text(), field);
+        assert_eq!(app.take_notes(), []);
+    }
+}
+
+#[test]
 fn a_paste_goes_into_the_path_field_only_while_it_is_open() {
     let mut app = listing(file_rows());
     app.update(paste(" "));

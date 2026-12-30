@@ -882,8 +882,8 @@ impl App {
             Screen::NameMachine(input) | Screen::Rename(input) => {
                 (input.paste(text), text_paste_cut)
             }
-            Screen::Files(list) if idle => match list.path_field_mut() {
-                Some(field) => (field.paste(text), text_paste_cut),
+            Screen::Files(list) if idle => match list.paste_path(text) {
+                Some(pasted) => (pasted, text_paste_cut),
                 None => return,
             },
             Screen::Ask(Ask::Passphrase { input }) => (input.paste(text), secret_paste_cut),
