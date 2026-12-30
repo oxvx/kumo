@@ -1,0 +1,103 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - name: Get the commit of the tag
+        run: |
+          git init --quiet .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet origin "$GITHUB_SHA" +refs/heads/main:refs/remotes/origin/main
+          git checkout --quiet --detach "$GITHUB_SHA"
+
+      - name: Install the version of Rust in rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Check the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')
+          today=$(TZ=Asia/Seoul date +%y%m%d)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but Cargo.toml has $version"
+            exit 1
+          fi
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.${today}[0-9]$ ]]; then
+            echo "::error::$version is not a version of today, $today in Korea"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::the commit of the tag is not on main"
+            exit 1
+          fi
+          released=$(gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName')
+          if [ -n "$released" ]; then
+            highest=$(sort -V <<< "$released" | tail -n 1)
+            if [ "$highest" = "v$version" ] ||
+              [ "$(printf '%s\n' "$highest" "v$version" | sort -V | tail -n 1)" != "v$version" ]; then
+              echo "::error::v$version is not higher than the released $highest"
+              exit 1
+            fi
+          fi
+
+      - run: cargo test --locked
+
+      - name: Build and pack kumo for both CPUs
+        run: |
+          mkdir dist
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$target"
+            folder=target/$target/release
+            shown=$("$folder/kumo" --version)
+            if [ "$shown" != "kumo ${GITHUB_REF_NAME#v}" ]; then
+              echo "::error::the program for $target shows the version $shown"
+              exit 1
+            fi
+            file=kumo-$target.tar.gz
+            # Without the extended attributes, which tar would add as the hidden file ._kumo.
+            COPYFILE_DISABLE=1 /usr/bin/tar --no-xattrs --uid 0 --gid 0 --uname '' --gname '' \
+              -czf "dist/$file" -C "$folder" kumo
+            packed=$(python3 -m tarfile -l "dist/$file" | tr -d ' ')
+            if [ "$packed" != kumo ]; then
+              echo "::error::$file does not hold only kumo: $packed"
+              exit 1
+            fi
+            (cd dist && shasum -a 256 "$file" > "$file.sha256")
+          done
+          codesign --verify --verbose target/aarch64-apple-darwin/release/kumo
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "$GITHUB_REF_NAME" --generate-notes dist/*
+          gh release view "$GITHUB_REF_NAME" --json assets \
+            --jq '.assets[] | select(.name | endswith(".tar.gz")) | .digest + "  " + .name' \
+            | sort -k 2 > digests
+          cat dist/*.sha256 | sort -k 2 | while read -r line; do echo "sha256:$line"; done > expected
+          diff expected digests
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
