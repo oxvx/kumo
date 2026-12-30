@@ -295,6 +295,7 @@ impl Git {
             "--no-tags",
             "--origin=origin",
             "--no-recurse-submodules",
+            "--template=",
             "--no-checkout",
             "--",
             url,

@@ -1365,11 +1365,9 @@ fn a_merge_that_fails_the_checks_is_undone_and_named_as_the_merge() {
     )
     .unwrap();
     std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(
-        w.b.repo().join(".git/info/attributes"),
-        "kumo.toml merge=grow\n",
-    )
-    .unwrap();
+    let info = w.b.repo().join(".git/info");
+    std::fs::create_dir(&info).unwrap();
+    std::fs::write(info.join("attributes"), "kumo.toml merge=grow\n").unwrap();
     let command = format!("{} %A %B", driver.display());
     w.b.run_git(&["config", "merge.grow.driver", &command]);
     let check = expect_unchanged(&w.b, &w.remote);

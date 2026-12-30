@@ -539,6 +539,20 @@ fn clone_failure_is_a_git_error_and_leaves_no_directory() {
 }
 
 #[test]
+fn a_clone_takes_nothing_from_the_template_of_the_user() {
+    let remote = Remote::new();
+    let mut a = Machine::new("Test A");
+    a.write_home("template/info/attributes", b"* text eol=lf\n", 0o644);
+    let template = a.home().join("template");
+    a.add_git_config("init.templateDir", template.to_str().unwrap());
+    let git = a.clone_remote(&remote);
+
+    let commit = commit_file(&a, &git, "a", b"1\r\n", "A1");
+    git.push().unwrap();
+    assert_eq!(remote.show(&commit, "a"), b"1\r\n");
+}
+
+#[test]
 fn repository_settings_cannot_sign_hook_or_change_merges() {
     let remote = Remote::new();
     let p = shared(&remote);
