@@ -706,14 +706,29 @@ mod tests {
         let (events_tx, events) = mpsc::channel();
         let worker = spawn(env, KdfParams::default(), events_tx);
 
-        for agree in [false, true] {
+        // A git child process of another test can hold a just-released lock briefly.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let start_first_run = || loop {
             worker.send(Job::FirstRun {
                 url: remote.to_str().unwrap().to_owned(),
                 machine_name: "Test A".parse().unwrap(),
                 theme: Appearance::Light,
             });
-            match question(&events) {
-                Question::RemoveFiles(files) => assert_eq!(files, ["README"]),
+            let Event::Worker(event) = events.recv().unwrap() else {
+                panic!("expected an event of the worker");
+            };
+            match *event {
+                FromWorker::Done(Done {
+                    outcome: Outcome::Failed(Error::Locked { .. }),
+                    ..
+                }) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+                event => return event,
+            }
+        };
+
+        for agree in [false, true] {
+            match start_first_run() {
+                FromWorker::Ask(Question::RemoveFiles(files)) => assert_eq!(files, ["README"]),
                 other => panic!("expected the files, got {other:?}"),
             }
             worker.answer(Answer::RemoveFiles(agree));
