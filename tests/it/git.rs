@@ -553,7 +553,7 @@ fn a_clone_takes_nothing_from_the_template_of_the_user() {
 }
 
 #[test]
-fn repository_settings_cannot_sign_hook_or_change_merges() {
+fn repository_settings_do_not_change_commits_merges_or_pushes() {
     let remote = Remote::new();
     let p = shared(&remote);
     let hooks = p.a.home().join("hooks");
@@ -571,6 +571,7 @@ fn repository_settings_cannot_sign_hook_or_change_merges() {
         ("merge.verifySignatures", "true"),
         ("commit.cleanup", "strip"),
         ("push.gpgSign", "true"),
+        ("push.recurseSubmodules", "only"),
     ] {
         p.a.run_git(&["config", key, value]);
     }
@@ -590,6 +591,7 @@ fn repository_settings_cannot_sign_hook_or_change_merges() {
         MergeOutcome::Merged
     );
     p.a_git.push().unwrap();
+    assert_eq!(remote.branch_tip("main"), p.a_git.head().unwrap().unwrap());
 }
 
 fn read(m: &Machine, rel: &str) -> Vec<u8> {

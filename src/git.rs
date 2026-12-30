@@ -691,8 +691,15 @@ impl Git {
     /// [`Error::PushRefused`] when `origin` reports `[remote rejected]`, as a hook or a branch
     /// protection does.
     pub fn push(&self) -> Result<()> {
-        let args = ["push", "--porcelain", "--no-signed", "-u", "origin", "HEAD"];
-        let out = self.network_output(&args)?;
+        let out = self.network_output(&[
+            "push",
+            "--porcelain",
+            "--no-signed",
+            "--recurse-submodules=no",
+            "-u",
+            "origin",
+            "HEAD",
+        ])?;
         if out.status.success() {
             Ok(())
         } else if parse::push_rejected(&out.stdout) {
