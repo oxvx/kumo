@@ -115,6 +115,7 @@ mod tests {
     use std::fs::File;
     use std::io::ErrorKind;
     use std::os::unix::fs::symlink;
+    use std::path::Path;
 
     use super::*;
     use crate::fs::{file_mode, names};
@@ -250,6 +251,25 @@ mod tests {
         expected.sort();
         assert_eq!(names(&paths.tmp), expected);
         assert_eq!(names(&outside), ["f"]);
+    }
+
+    #[test]
+    fn every_path_outside_the_data_repository_has_a_known_name() {
+        let Paths {
+            root,
+            repo,
+            config,
+            lock,
+            backups,
+            update,
+            tmp,
+            state,
+            merge,
+        } = Paths::new(Path::new("/h"));
+        for path in [config, lock, backups, update, tmp, state, merge] {
+            let known = NAMES.iter().any(|name| path == root.join(name));
+            assert!(known || path.starts_with(&repo), "{path:?}");
+        }
     }
 
     #[test]
