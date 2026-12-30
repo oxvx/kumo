@@ -19,7 +19,7 @@ pub fn set_theme(ctx: &Ctx, theme: Appearance) -> Result<()> {
     update(ctx.paths(), |config| config.theme = Some(theme))
 }
 
-/// The theme saved in the `config.toml` of `env`, read without the lock.
+/// The theme saved in the `config.toml` of `env`, read without taking the lock.
 /// `None` when the file is missing, unreadable or invalid; `Ctx::open` reports those errors.
 pub fn stored_theme(env: &Env) -> Option<Appearance> {
     Config::load(&env.paths().config).ok().flatten()?.theme

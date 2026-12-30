@@ -11,6 +11,7 @@ use crate::env::{Env, Paths};
 use crate::fs::lock::Lock;
 use crate::fs::{PendingDir, atomic, root};
 use crate::git::{CommitId, Git, ItemMode, TreeItem, parse};
+use crate::ops::settings::stored_theme;
 use crate::ops::visibility::{self, Visibility};
 use crate::proc::Running;
 use crate::state::State;
@@ -148,13 +149,9 @@ pub fn name_machine(env: &Env, machine_name: MachineName) -> Result<()> {
     let paths = env.paths();
     ensure_data_repo(&paths.repo)?;
     let _lock = Lock::acquire(&paths.lock)?;
-    let theme = Config::load(&paths.config)
-        .ok()
-        .flatten()
-        .and_then(|config| config.theme);
     Config {
         machine: machine_name,
-        theme,
+        theme: stored_theme(env),
     }
     .save(&paths)
 }
