@@ -10,6 +10,8 @@ use tempfile::TempDir;
 
 const SCRIPT: &str = include_str!("../../install.sh");
 
+const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
 /// Answers each URL below `releases/` with the file of that path in the folder it is in, and fails
 /// as `curl -f` does when there is none.
 const CURL: &str = r#"#!/bin/sh
@@ -78,24 +80,28 @@ impl Fake {
         }
     }
 
-    /// Runs `script` as `curl … | sh -s -- <args>` does, with the folders of `path` in the PATH
-    /// after that of the `curl`.
-    fn run_script(&self, script: &str, args: &[&str], path: &str) -> Output {
+    /// The command that runs `script` as `curl … | sh -s -- <args>` does, with the folders of
+    /// `path` in the PATH after that of the `curl`.
+    fn command(&self, script: &str, args: &[&str], path: &str) -> Command {
         let script_file = self.path("script");
         std::fs::write(&script_file, script).unwrap();
         let path = format!("{}:{path}", self.path("web").display());
-        Command::new("/bin/sh")
+        let mut command = Command::new("/bin/sh");
+        command
             .args(["-s", "--"])
             .args(args)
             .env("HOME", self.path("home"))
             .env("PATH", path)
-            .stdin(Stdio::from(std::fs::File::open(script_file).unwrap()))
-            .output()
-            .unwrap()
+            .stdin(Stdio::from(std::fs::File::open(script_file).unwrap()));
+        command
+    }
+
+    fn run_script(&self, script: &str, args: &[&str], path: &str) -> Output {
+        self.command(script, args, path).output().unwrap()
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.run_script(SCRIPT, args, "/usr/bin:/bin:/usr/sbin:/sbin")
+        self.run_script(SCRIPT, args, SYSTEM_PATH)
     }
 
     /// The names in `~/.local/bin`.
@@ -191,17 +197,35 @@ fn a_release_that_does_not_match_or_run_is_not_installed() {
 }
 
 #[test]
+fn a_home_that_is_not_an_absolute_path_is_refused() {
+    let fake = Fake::new();
+    for home in [None, Some(""), Some("home")] {
+        let mut command = fake.command(SCRIPT, &[], SYSTEM_PATH);
+        command.current_dir(fake.dir.path()).env_remove("HOME");
+        if let Some(home) = home {
+            command.env("HOME", home);
+        }
+        let out = command.output().unwrap();
+        assert!(!out.status.success(), "{home:?}");
+        assert_eq!(
+            text(&out.stderr),
+            "install.sh: HOME must be an absolute path\n"
+        );
+        assert!(!fake.path("home/.local").exists(), "{home:?}");
+    }
+}
+
+#[test]
 fn the_path_is_checked() {
     let fake = Fake::new();
-    let system = "/usr/bin:/bin:/usr/sbin:/sbin";
     let bin = fake.path("home/.local/bin");
-    let out = fake.run_script(SCRIPT, &[], &format!("{}:{system}", bin.display()));
+    let out = fake.run_script(SCRIPT, &[], &format!("{}:{SYSTEM_PATH}", bin.display()));
     let said = text(&out.stdout);
     assert!(!said.contains("PATH"), "{said}");
 
     fake.write_executable("other/kumo", "#!/bin/sh\n");
     let path = format!(
-        "{}:{}:{system}",
+        "{}:{}:{SYSTEM_PATH}",
         fake.path("other").display(),
         bin.display()
     );
@@ -219,7 +243,7 @@ fn a_script_cut_short_installs_nothing() {
     let whole = SCRIPT.trim_end().len();
     let last_line = SCRIPT.rfind("{ main \"$@\"; }").unwrap();
     for cut in (0..last_line).step_by(97).chain(last_line..whole) {
-        fake.run_script(&SCRIPT[..cut], &[], "/usr/bin:/bin:/usr/sbin:/sbin");
+        fake.run_script(&SCRIPT[..cut], &[], SYSTEM_PATH);
         assert!(
             !fake.path("home/.local").exists(),
             "cut at {cut} of {whole}"

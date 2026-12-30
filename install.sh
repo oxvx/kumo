@@ -37,7 +37,10 @@ main() {
         cpu=x86_64
     fi
     archive=kumo-$cpu-apple-darwin.tar.gz
-    [ -n "${HOME-}" ] || die "HOME is not set"
+    case ${HOME-} in
+        /*) ;;
+        *) die "HOME must be an absolute path" ;;
+    esac
     bin=$HOME/.local/bin
 
     mkdir -p "$bin"
