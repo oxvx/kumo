@@ -59,14 +59,14 @@ const SSH_COMMAND: &str = "ssh -o BatchMode=yes -o ConnectTimeout=300 -o ServerA
                            -o ServerAliveCountMax=4";
 
 /// `-c` options on every command: no commit signing, rerere, hook files, filesystem monitor, global
-/// attributes file or line-ending conversion, symlinks checked out as plain files, and objects
-/// received by a fetch or a clone checked as `git fsck` does, which refuses trees with duplicate
-/// names, unsorted items or items whose mode does not match their object.
+/// attributes file, line-ending conversion or order file for diffs, symlinks checked out as plain
+/// files, and objects received by a fetch or a clone checked as `git fsck` does, which refuses
+/// trees with duplicate names, unsorted items or items whose mode does not match their object.
 /// `core.fsmonitor` is empty rather than `false`: git before 2.36 reads the value as a hook path.
 /// `fetch.fsckObjects` is set as well as `transfer.fsckObjects`, which it overrides.
 /// An HTTP connection that has been idle for 30 seconds is probed every 5 seconds, and fails when
 /// the other machine answers none of the probes. git before 2.50 ignores both settings.
-const FIXED_CONFIG: [&str; 22] = [
+const FIXED_CONFIG: [&str; 24] = [
     "-c",
     "commit.gpgsign=false",
     "-c",
@@ -81,6 +81,8 @@ const FIXED_CONFIG: [&str; 22] = [
     "core.attributesFile=/dev/null",
     "-c",
     "core.autocrlf=false",
+    "-c",
+    "diff.orderFile=/dev/null",
     "-c",
     "transfer.fsckObjects=true",
     "-c",
@@ -479,7 +481,7 @@ impl Git {
 
     /// Commits what is staged. `None` when nothing is staged.
     pub fn commit(&self, message: &str) -> Result<Option<CommitId>> {
-        let staged = self.output(&["diff", "--cached", "--quiet"])?;
+        let staged = self.output(&["diff", "--cached", "--quiet", "--no-ext-diff"])?;
         let nothing_staged = exit_zero_or_one("diff", &staged)?;
         if nothing_staged {
             return Ok(None);
@@ -1018,6 +1020,8 @@ mod tests {
                 "core.attributesFile=/dev/null",
                 "-c",
                 "core.autocrlf=false",
+                "-c",
+                "diff.orderFile=/dev/null",
                 "-c",
                 "transfer.fsckObjects=true",
                 "-c",

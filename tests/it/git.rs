@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -8,6 +9,7 @@ use kumo::git::{
     CommitId, Divergence, Fetched, Git, ItemKind, ItemMode, MAX_BLOB_BYTES, MergeOutcome, ObjectId,
 };
 use kumo::proc::Running;
+use tempfile::TempDir;
 
 use crate::support::{Machine, Remote, run_git, write_script};
 
@@ -572,6 +574,10 @@ fn repository_settings_do_not_change_commits_merges_or_pushes() {
         ("commit.cleanup", "strip"),
         ("push.gpgSign", "true"),
         ("push.recurseSubmodules", "only"),
+        // git before 2.46 ignores `diff.trustExitCode`.
+        ("diff.external", "true"),
+        ("diff.trustExitCode", "true"),
+        ("diff.orderFile", "/nonexistent"),
     ] {
         p.a.run_git(&["config", key, value]);
     }
@@ -1093,6 +1099,22 @@ fn a_path_only_the_second_parent_of_a_merge_had_is_found_in_history() {
     m.run_git(&["merge", "--quiet", "--no-ff", "-m", "Merge", "side"]);
     assert!(git.path_in_history("entries/x.toml").unwrap());
     assert!(!git.path_in_history("entries/never.toml").unwrap());
+}
+
+/// The environment for a `git` in `dir` that exits 0 when its arguments have `option`, else 128.
+fn git_requiring(dir: &TempDir, option: &str) -> [(OsString, OsString); 1] {
+    write_script(
+        &dir.path().join("git"),
+        &format!("#!/bin/sh\ncase \" $* \" in *' {option} '*) exit 0 ;; esac\nexit 128\n"),
+    );
+    [("PATH".into(), dir.path().into())]
+}
+
+#[test]
+fn staged_changes_are_looked_for_without_the_diff_tool_of_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = Git::new(dir.path(), &git_requiring(&dir, "--no-ext-diff"));
+    assert!(git.commit("Nothing").unwrap().is_none());
 }
 
 /// A `git` that prints its arguments shows that the configuration of a repository in the current
