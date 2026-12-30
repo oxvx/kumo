@@ -64,7 +64,7 @@ fn invalid(reason: &'static str, from: Source) -> Error {
     Error::InvalidRepoLayout { reason, from }
 }
 
-/// Reads `commit`, a commit of this Mac, as [`read_checked`] does.
+/// Reads `commit`, a commit of this machine, as [`read_checked`] does.
 pub(crate) fn read_commit(git: &Git, commit: &CommitId) -> Result<CommitView> {
     read_checked(git, commit, Source::ThisMac)
 }

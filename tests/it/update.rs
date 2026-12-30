@@ -279,8 +279,8 @@ fn each_request_stays_on_https_and_gives_up_on_a_stalled_download() {
     );
 }
 
-/// The `curl` of macOS, with a proxy on this Mac that nothing listens at, so that no request leaves
-/// it.
+/// The `curl` of macOS, with a proxy on this machine that nothing listens at, so that no request
+/// leaves it.
 #[test]
 fn the_curl_of_macos_accepts_the_options() {
     let mut fake = Fake::new();

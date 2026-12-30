@@ -11,7 +11,7 @@ use crate::tui::wording::{
 /// The description of a conflict question: what choosing the other side does to the home file.
 const REPLACE_BACKS_UP: &str = "r backs up this Mac's file if it replaces it.";
 
-/// [`REPLACE_BACKS_UP`] for a file this Mac syncs for the first time.
+/// [`REPLACE_BACKS_UP`] for a file this machine syncs for the first time.
 const FIRST_SYNC_BACKS_UP: &str = "First sync of this file on this Mac; r backs up its content.";
 
 pub(super) fn page(ask: &Ask, theme: &Theme) -> Page {

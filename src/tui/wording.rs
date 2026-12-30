@@ -28,7 +28,7 @@ pub(crate) const MINE_LABEL: &str = "this Mac";
 pub(crate) const REMOTE_LABEL: &str = "the remote";
 
 /// The side [`Choice::Theirs`] keeps in a [`ConflictKind::Home`] conflict: the content the merge
-/// gives, which may come from this Mac or the remote.
+/// gives, which may come from this machine or the remote.
 pub(crate) const SYNCED_LABEL: &str = "the synced version";
 
 /// The side `choice` keeps in a conflict of `kind`: [`MINE_LABEL`] for [`Choice::Mine`];

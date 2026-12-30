@@ -1,4 +1,4 @@
-//! Settings, the new name of this Mac and the theme pickers.
+//! Settings, the new name of this machine and the theme pickers.
 
 use std::path::Path;
 

@@ -136,12 +136,12 @@ const REMOTE_LAYOUT_HINT: &str = undo_on_the_remote!("The remote has files kumo 
 /// The hint for a commit from the remote past the limits of the data repository.
 const REMOTE_LIMIT_HINT: &str = undo_on_the_remote!("The remote holds more than kumo can sync.");
 
-/// The hint for a commit of this Mac that fails the checks of the data repository.
+/// The hint for a commit of this machine that fails the checks of the data repository.
 const LOCAL_LAYOUT_HINT: &str = "Find the commit with git -C ~/.kumo/repo log, then undo it with \
                                  git -C ~/.kumo/repo revert <commit>.";
 
 /// The hint for an entry, store or `kumo.toml` that does not read back, whether the commit that
-/// changed it is on this Mac or came from the remote.
+/// changed it is on this machine or came from the remote.
 const CORRUPT_HINT: &str = "Find the commit that changed it with git log, in ~/.kumo/repo or in a \
                             clone of the remote, then git revert it and push.";
 
@@ -405,10 +405,10 @@ impl Report {
 }
 
 /// The counts and paths of `plan` when it moves, resolves, merges or tracks again any file, with a
-/// note on each forgotten file edited on this Mac, the resolved, the merged and then the entries
-/// tracked again following the other paths, then its warnings, then the commits it pushes and
-/// pulls when there are any, or [`EMPTY_REMOTE`] when the remote has no branches, then a hint when
-/// any entry is forgotten.
+/// note on each forgotten file edited on this machine, the resolved, the merged and then the
+/// entries tracked again following the other paths, then its warnings, then the commits it pushes
+/// and pulls when there are any, or [`EMPTY_REMOTE`] when the remote has no branches, then a hint
+/// when any entry is forgotten.
 pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
     let mut notes = Vec::new();
     let [send, receive, forget] = unresolved(plan);
@@ -996,15 +996,15 @@ fn hint(error: &Error) -> Option<&'static str> {
 }
 
 /// Whether `file`, the file of an [`Error::Parse`], is one of the data repository, not a setting of
-/// this Mac.
+/// this machine.
 fn in_data_repo(file: &str) -> bool {
     KUMO_PATHS
         .iter()
         .any(|top| Path::new(file).starts_with(top))
 }
 
-/// Whether git's `stderr` names a lock file on this Mac that already exists. Lines that start with
-/// `remote:` are about files of the remote and do not count.
+/// Whether git's `stderr` names a lock file on this machine that already exists. Lines that start
+/// with `remote:` are about files of the remote and do not count.
 fn names_a_lock_file(stderr: &str) -> bool {
     stderr
         .lines()

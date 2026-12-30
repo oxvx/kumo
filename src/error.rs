@@ -236,7 +236,7 @@ pub enum Error {
     #[error("the data repository's branch or commit changed during this operation; try again")]
     HeadMoved,
 
-    /// `add_again` are the paths of the entries this Mac added under its own key.
+    /// `add_again` are the paths of the entries this machine added under its own key.
     #[error("this Mac and the remote changed the sealed key differently")]
     SealedKeyConflict { add_again: Vec<String> },
 
@@ -323,7 +323,7 @@ pub enum Error {
 /// The commit in which a check of the data repository's layout or limits failed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
-    /// `HEAD` of the data repository on this Mac.
+    /// `HEAD` of the data repository on this machine.
     ThisMac,
     /// A commit fetched from the remote.
     Remote,
@@ -333,7 +333,7 @@ pub enum Source {
     Change,
     /// The merge a sync made, which it has undone.
     Merge,
-    /// The merge base of a sync: a commit that this Mac and the remote share.
+    /// The merge base of a sync: a commit that this machine and the remote share.
     MergeBase,
 }
 

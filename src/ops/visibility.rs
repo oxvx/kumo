@@ -29,7 +29,7 @@ const SAME_PATH_HOSTS: [&str; 4] = ["github.com", "gitlab.com", "bitbucket.org",
 /// Who can read a remote.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Visibility {
-    /// The server asks for credentials, or the remote is a path on this Mac.
+    /// The server asks for credentials, or the remote is a path on this machine.
     NotPublic,
     /// The server sends the repository to anyone who can reach it.
     Public,
@@ -90,7 +90,7 @@ fn starts_as_refs(body: &[u8]) -> bool {
 /// What to ask about a remote URL.
 #[derive(PartialEq, Eq, Debug)]
 enum Target {
-    /// Nothing: a path on this Mac.
+    /// Nothing: a path on this machine.
     Local,
     /// This HTTPS URL, which has no user information.
     Https(String),
@@ -328,7 +328,7 @@ mod tests {
         }
     }
 
-    /// The `curl` of macOS, with a proxy on this Mac that nothing listens at, so that no request
+    /// The macOS `curl`, with a proxy on this machine that nothing listens at, so that no request
     /// leaves it. `curl` reads every option before it connects, and ends with 2 at a wrong one.
     #[test]
     fn the_curl_of_macos_accepts_the_options() {

@@ -52,7 +52,7 @@ pub fn tracked_entries(ctx: &Ctx) -> Result<BTreeMap<EntryId, Entry>> {
     Ok(tracked_at(git, git.head()?.as_ref())?.entries)
 }
 
-/// What a commit of this Mac holds, as [`tracked_at`] read it.
+/// What a commit of this machine holds, as [`tracked_at`] read it.
 #[derive(Debug, Default)]
 pub(crate) struct Tracked {
     pub sealed_key: Option<SealedKey>,
@@ -75,7 +75,7 @@ pub(crate) fn tracked_at(git: &Git, commit: Option<&CommitId>) -> Result<Tracked
     })
 }
 
-/// One entry of a commit of this Mac, as [`tracked_entry_at`] read it.
+/// One entry of a commit of this machine, as [`tracked_entry_at`] read it.
 #[derive(Debug)]
 pub(crate) struct TrackedEntry {
     pub entry: Entry,

@@ -109,7 +109,7 @@ enum Task {
     /// Changes the encryption of one tracked file of the list, which comes back when the user
     /// cancels or the change fails.
     Convert(Box<FileList>),
-    /// Saves the new name of this Mac.
+    /// Saves the new name of this machine.
     Rename(MachineName),
     /// Saves the theme already in use; `previous` is used again when the save fails.
     SetTheme {
@@ -321,10 +321,10 @@ pub(crate) enum Screen {
     ChooseValues(Box<Converting>),
     /// Asks whether to change the encryption of the tracked file read to this encryption.
     ConfirmConvert(Box<Converting>, Encryption),
-    /// The settings of this Mac, with the cursor on this item. Keys other than Ctrl-C are ignored
-    /// while a setting is saved.
+    /// The settings of this machine, with the cursor on this item. Keys other than Ctrl-C are
+    /// ignored while a setting is saved.
     Settings(SettingsItem),
-    /// The new name of this Mac being typed.
+    /// The new name of this machine being typed.
     Rename(TextInput),
     /// The theme picker of Settings, with the cursor on this theme.
     SettingsTheme(Appearance),

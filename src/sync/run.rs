@@ -970,7 +970,7 @@ fn merge_sealed_keys(
 
 /// [`Error::SealedKeyConflict`] naming, in order, the paths of the entries of `head` that
 /// `upstream` does not have, or none when they cannot be read. A merge base without a sealed key
-/// has no entries, so these are every entry this Mac added.
+/// has no entries, so these are every entry this machine added.
 fn diverged_keys(git: &Git, head: &EntryTree, upstream: &EntryTree) -> Error {
     let ids: Vec<EntryId> = head
         .keys()

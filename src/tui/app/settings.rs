@@ -1,4 +1,4 @@
-//! The Settings screen: renaming this Mac and changing the theme.
+//! The Settings screen: renaming this machine and changing the theme.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 

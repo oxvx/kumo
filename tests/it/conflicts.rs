@@ -473,7 +473,7 @@ fn cloned_before_a_change() -> (World, Machine, Ctx) {
     (w, c, c_ctx)
 }
 
-/// Answers the passphrase question, keeps `~/.bashrc` and `~/.zshrc` of this Mac and confirms.
+/// Answers the passphrase question, keeps `~/.bashrc` and `~/.zshrc` of this machine and confirms.
 fn keep_both() -> [Answer; 4] {
     [
         pass(),

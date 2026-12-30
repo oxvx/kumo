@@ -39,7 +39,7 @@ const CURL_OPTIONS: [&str; 11] = [
     "30",
 ];
 
-/// A release that has an archive for this Mac.
+/// A release that has an archive for this machine.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct Release {
     pub(super) version: Version,
@@ -74,7 +74,7 @@ pub(super) fn latest(env: &Env, running: &Running) -> Result<Release> {
 }
 
 impl Release {
-    /// Downloads the archive for this Mac and checks its SHA-256.
+    /// Downloads the archive for this machine and checks its SHA-256.
     pub(super) fn archive(&self, env: &Env, running: &Running) -> Result<Vec<u8>> {
         let request = Request {
             url: &format!("{DOWNLOAD_URL}/v{}/{ARCHIVE}", self.version),
