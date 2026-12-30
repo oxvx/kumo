@@ -436,6 +436,12 @@ impl App {
         &self.status
     }
 
+    /// Whether the user is setting up kumo: on the screens of the first run and while its job runs.
+    pub(crate) fn in_first_run(&self) -> bool {
+        matches!(self.screen, Screen::FirstRunTheme(_) | Screen::FirstRun(_))
+            || matches!(self.task, Some(Task::FirstRun(_)))
+    }
+
     /// This machine's name, once a job has opened the data repository.
     pub(crate) fn machine_name(&self) -> Option<&MachineName> {
         match &self.status {

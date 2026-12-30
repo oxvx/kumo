@@ -177,7 +177,7 @@ fn draw(frame: &mut Frame, app: &App, now: SystemTime, theme: &Theme) -> Option<
     };
     frame.render_widget(Paragraph::new(keys_text), keys);
     let cursor = page.render(frame, content, theme);
-    let status_text = status_line(app.status_read(), app.update_available(), now, theme);
+    let status_text = status_line(app, now, theme);
     let status_text = cut(status_text, usize::from(status.width));
     frame.render_widget(Paragraph::new(status_text), status);
     cursor
@@ -398,17 +398,21 @@ fn offset(base: u16, by: usize) -> u16 {
     base.saturating_add(cells(by))
 }
 
-/// `kumo <version> · <machine> · <n> files · last sync <when> · <n> commits not pushed`, or
-/// `status unavailable` when it could not be read, or `not set up`. With `update`, `update
-/// available` follows the version.
-fn status_line(status: &StatusRead, update: bool, now: SystemTime, theme: &Theme) -> Line<'static> {
+/// `kumo <version> · <machine> · <n> files · last sync <when> · <n> commits not pushed`. In place
+/// of the parts after the version: `status unavailable` when the status could not be read,
+/// `not set up` during the first run, or `data repository not open`. When a newer version is
+/// known, `update available` follows the version.
+fn status_line(app: &App, now: SystemTime, theme: &Theme) -> Line<'static> {
     let mut parts = vec![Span::styled(format!("kumo {VERSION}"), theme.text)];
-    if update {
+    if app.update_available() {
         parts.push(Span::styled("update available", theme.pending));
     }
-    match status {
+    match app.status_read() {
         StatusRead::Unread { .. } => parts.push(Span::styled("status unavailable", theme.text)),
-        StatusRead::NotOpen => parts.push(Span::styled("not set up", theme.text)),
+        StatusRead::NotOpen if app.in_first_run() => {
+            parts.push(Span::styled("not set up", theme.text));
+        }
+        StatusRead::NotOpen => parts.push(Span::styled("data repository not open", theme.text)),
         StatusRead::Read(status) => {
             parts.extend([
                 Span::styled(status.machine_name.to_string(), theme.value),

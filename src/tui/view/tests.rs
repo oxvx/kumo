@@ -128,8 +128,6 @@ fn the_menu_shows_the_selected_description_and_the_status_line() {
 
     press(&mut app, KeyCode::Right);
     assert_eq!(rendered(&app)[4], MenuItem::Files.description());
-    let status = rendered(&on_menu(None)).swap_remove(6);
-    assert_eq!(status, format!("kumo {VERSION} · not set up"));
 
     let mut unread = on_menu(Some(status_of_work_mac()));
     unread.update(testing::done_status_unread(Outcome::Synced(
@@ -1394,6 +1392,44 @@ fn drawn_as(cell: Style, expected: Style) -> bool {
     color(cell.fg) == color(expected.fg)
         && color(cell.bg) == color(expected.bg)
         && cell.add_modifier == expected.add_modifier
+}
+
+#[test]
+fn only_the_first_run_shows_not_set_up() {
+    let shows_status = |app: &App, status: &str| {
+        let lines = text(drawn_rows(app, live_rows(app.screen())).backend().buffer());
+        let line = format!("kumo {VERSION} · {status}");
+        assert!(lines.contains(&line), "{lines:#?}");
+    };
+    let mut app = picking_theme();
+    shows_status(&app, "not set up");
+    press(&mut app, KeyCode::Enter);
+    shows_status(&app, "not set up");
+    app.update(testing::paste("/tmp/remote.git"));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.screen(), Screen::Busy(_)));
+    shows_status(&app, "not set up");
+    let files = vec!["README.md".to_owned()];
+    app.update(Event::from(FromWorker::Ask(Question::RemoveFiles(files))));
+    assert!(matches!(app.screen(), Screen::Ask(_)));
+    shows_status(&app, "not set up");
+
+    let mut app = testing::app("Mac");
+    app.start();
+    shows_status(&app, "data repository not open");
+    let locked = Error::Locked {
+        path: "/h/.kumo/lock".into(),
+    };
+    app.update(done(Outcome::Failed(locked), None));
+    assert!(matches!(app.screen(), Screen::Stopped { .. }));
+    shows_status(&app, "data repository not open");
+    press(&mut app, KeyCode::Char('r'));
+    assert!(matches!(app.screen(), Screen::Busy(_)));
+    shows_status(&app, "data repository not open");
+    app.update(done(Outcome::Failed(Error::MachineNotSet), None));
+    assert!(matches!(app.screen(), Screen::NameMachine(_)));
+    shows_status(&app, "data repository not open");
 }
 
 #[test]
