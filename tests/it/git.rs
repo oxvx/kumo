@@ -578,6 +578,9 @@ fn repository_settings_do_not_change_commits_merges_or_pushes() {
         ("diff.external", "true"),
         ("diff.trustExitCode", "true"),
         ("diff.orderFile", "/nonexistent"),
+        // git before 2.54 ignores hooks in the configuration.
+        ("hook.refuse.event", "pre-push"),
+        ("hook.refuse.command", "false"),
     ] {
         p.a.run_git(&["config", key, value]);
     }
@@ -1115,6 +1118,13 @@ fn staged_changes_are_looked_for_without_the_diff_tool_of_the_user() {
     let dir = tempfile::tempdir().unwrap();
     let git = Git::new(dir.path(), &git_requiring(&dir, "--no-ext-diff"));
     assert!(git.commit("Nothing").unwrap().is_none());
+}
+
+#[test]
+fn a_push_skips_the_pre_push_hooks_of_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = Git::new(dir.path(), &git_requiring(&dir, "--no-verify"));
+    git.push().unwrap();
 }
 
 /// A `git` that prints its arguments shows that the configuration of a repository in the current

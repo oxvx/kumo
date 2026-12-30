@@ -66,13 +66,22 @@ const SSH_COMMAND: &str = "ssh -o BatchMode=yes -o ConnectTimeout=300 -o ServerA
 /// `fetch.fsckObjects` is set as well as `transfer.fsckObjects`, which it overrides.
 /// An HTTP connection that has been idle for 30 seconds is probed every 5 seconds, and fails when
 /// the other machine answers none of the probes. git before 2.50 ignores both settings.
-const FIXED_CONFIG: [&str; 24] = [
+/// `core.hooksPath` turns off hook files only. The `hook.<event>.enabled` settings turn off the
+/// hooks in the configuration whose failure fails a command and that `--no-verify` does not skip.
+/// git before 2.55 ignores them, and git 2.54 runs those hooks.
+const FIXED_CONFIG: [&str; 30] = [
     "-c",
     "commit.gpgsign=false",
     "-c",
     "rerere.enabled=false",
     "-c",
     "core.hooksPath=/dev/null",
+    "-c",
+    "hook.prepare-commit-msg.enabled=false",
+    "-c",
+    "hook.reference-transaction.enabled=false",
+    "-c",
+    "hook.post-checkout.enabled=false",
     "-c",
     "core.symlinks=false",
     "-c",
@@ -696,6 +705,7 @@ impl Git {
             "--porcelain",
             "--no-signed",
             "--recurse-submodules=no",
+            "--no-verify",
             "-u",
             "origin",
             "HEAD",
@@ -1012,6 +1022,12 @@ mod tests {
                 "rerere.enabled=false",
                 "-c",
                 "core.hooksPath=/dev/null",
+                "-c",
+                "hook.prepare-commit-msg.enabled=false",
+                "-c",
+                "hook.reference-transaction.enabled=false",
+                "-c",
+                "hook.post-checkout.enabled=false",
                 "-c",
                 "core.symlinks=false",
                 "-c",
