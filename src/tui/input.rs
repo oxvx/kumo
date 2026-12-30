@@ -33,6 +33,14 @@ fn accepts(c: char) -> bool {
     !c.is_control()
 }
 
+/// Whether `key` is a character pressed with Ctrl or Option.
+pub(crate) fn is_modified_char(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(_))
+        && key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
 /// A line of text and a cursor, counted in characters.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) struct TextInput {
@@ -63,15 +71,14 @@ impl TextInput {
     }
 
     pub(crate) fn handle(&mut self, key: KeyEvent) -> Edit {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let len = self.text.chars().count();
         match key.code {
             KeyCode::Enter => return Edit::Submit,
-            KeyCode::Char('u') if ctrl => {
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.text.clear();
                 self.cursor = 0;
             }
-            KeyCode::Char(c) if !ctrl && accepts(c) && self.room() > 0 => {
+            KeyCode::Char(c) if !is_modified_char(key) && accepts(c) && self.room() > 0 => {
                 let at = self.byte_index(self.cursor);
                 self.text.insert(at, c);
                 self.cursor += 1;
@@ -174,11 +181,12 @@ impl SecretInput {
     }
 
     pub(crate) fn handle(&mut self, key: KeyEvent) -> Edit {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Enter => return Edit::Submit,
-            KeyCode::Char('u') if ctrl => self.clear(),
-            KeyCode::Char(c) if !ctrl && accepts(c) && self.fits(c) => self.text.push(c),
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => self.clear(),
+            KeyCode::Char(c) if !is_modified_char(key) && accepts(c) && self.fits(c) => {
+                self.text.push(c);
+            }
             KeyCode::Backspace if !self.text.is_empty() => {
                 self.text.pop();
             }
@@ -248,6 +256,27 @@ mod tests {
         assert_eq!(input.handle(key(KeyCode::Tab)), Edit::Ignored);
         assert_eq!(input.handle(key(KeyCode::Enter)), Edit::Submit);
         assert_eq!(input.text(), "");
+    }
+
+    #[test]
+    fn letters_with_option_or_ctrl_are_not_typed() {
+        let mut text = TextInput::new("a");
+        let mut secret = SecretInput::default();
+        secret.paste("a");
+        for modifiers in [KeyModifiers::ALT, KeyModifiers::CONTROL] {
+            let b = KeyEvent::new(KeyCode::Char('b'), modifiers);
+            assert_eq!(text.handle(b), Edit::Ignored);
+            assert_eq!(secret.handle(b), Edit::Ignored);
+        }
+        for typed in [
+            KeyEvent::new(KeyCode::Char('å'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT),
+        ] {
+            assert_eq!(text.handle(typed), Edit::Changed);
+            assert_eq!(secret.handle(typed), Edit::Changed);
+        }
+        assert_eq!(text.text(), "aåA");
+        assert_eq!(*secret.text, "aåA");
     }
 
     #[test]

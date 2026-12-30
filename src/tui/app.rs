@@ -29,7 +29,7 @@ use crate::git::parse::redact_remote_url;
 use crate::ops::files::FileState;
 use crate::sync::{Choice, ConflictKind, MIN_PASSPHRASE_CHARS, RepoStatus, SyncOutcome};
 use crate::tui::Event;
-use crate::tui::input::{Edit, Pasted, SecretInput, TextInput};
+use crate::tui::input::{Edit, Pasted, SecretInput, TextInput, is_modified_char};
 use crate::tui::wording::{
     APPLY_QUESTION, REMOVE_QUESTION, SYNC_QUESTION, SYNCING, THEMES, choice_label, masked,
     secret_paste_cut, text_paste_cut, theme_label,
@@ -813,6 +813,9 @@ impl App {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.quit();
         }
+        if is_modified_char(key) && !self.typing() {
+            return None;
+        }
         let (screen, effect) = match self.take_screen() {
             Screen::Busy(label) => (Screen::Busy(label), None),
             Screen::Ask(ask) => self.on_ask_key(ask, key),
@@ -854,6 +857,18 @@ impl App {
         };
         self.screen = screen;
         effect
+    }
+
+    /// Whether the screen has an open text or passphrase field.
+    fn typing(&self) -> bool {
+        match &self.screen {
+            Screen::FirstRun(_)
+            | Screen::NameMachine(_)
+            | Screen::Rename(_)
+            | Screen::Ask(Ask::Passphrase { .. } | Ask::NewPassphrase { .. }) => true,
+            Screen::Files(list) => list.path_field().is_some(),
+            _ => false,
+        }
     }
 
     /// Pastes `text` into the field being typed in: a field of the first-run form, the machine

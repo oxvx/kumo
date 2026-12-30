@@ -6,7 +6,7 @@ use crate::ops::files::{Group, Refusal};
 use crate::sync::{ConflictKind, SyncOutcome, SyncPlan};
 use crate::tui::input::{MAX_TEXT_CHARS, SECRET_BYTES};
 use crate::tui::testing::{
-    self, addable, ch, ctrl, file_row, file_rows, key, listing, paste, tracked_id,
+    self, addable, alt, ch, ctrl, file_row, file_rows, key, listing, paste, tracked_id,
 };
 use crate::tui::theme;
 use crate::tui::wording::{CONVERT_QUESTION, REMOVE_QUESTION, THEMES};
@@ -616,6 +616,71 @@ fn the_menu_moves_and_chooses() {
     assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
     assert_eq!(app.take_notes(), []);
     assert!(matches!(app.update(ch('q')), Some(Effect::Quit)));
+}
+
+#[test]
+fn letters_with_option_or_ctrl_choose_nothing() {
+    for with_modifier in [alt, ctrl] {
+        let mut app = opened();
+        for c in ['s', 'f', 'o', 'u', 'q', 'l'] {
+            assert!(app.update(with_modifier(c)).is_none(), "{c}");
+            assert!(matches!(app.screen(), Screen::Menu(MenuItem::Sync)), "{c}");
+        }
+        app.update(Event::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT)));
+        assert!(matches!(app.screen(), Screen::Menu(MenuItem::Files)));
+
+        let mut app = asking(Question::Confirm(SyncPlan::default()));
+        assert!(app.update(with_modifier('y')).is_none());
+        assert!(matches!(app.screen(), Screen::Ask(Ask::Confirm)));
+
+        let mut app = listing(file_rows());
+        app.update(with_modifier('G'));
+        app.update(with_modifier(' '));
+        assert_eq!(files_list(&app).cursor(), 0);
+        assert!(!files_list(&app).any_marked());
+    }
+}
+
+#[test]
+fn ctrl_u_clears_the_field_being_typed_in() {
+    let mut app = testing::app("Mac");
+    app.start();
+    picked_theme(&mut app);
+    typed(&mut app, "/tmp/remote.git");
+    app.update(ctrl('u'));
+    assert!(first_run_form(&app).url.is_empty());
+
+    let mut app = naming();
+    typed(&mut app, "Mac");
+    app.update(ctrl('u'));
+    assert!(name_input(&app).is_empty());
+
+    let mut app = in_settings();
+    app.update(key(KeyCode::Enter));
+    assert!(!name_input(&app).is_empty());
+    app.update(ctrl('u'));
+    assert!(name_input(&app).is_empty());
+
+    let mut app = listing(file_rows());
+    app.update(ch('G'));
+    app.update(key(KeyCode::Enter));
+    app.update(ctrl('u'));
+    assert!(files_list(&app).path_field().unwrap().is_empty());
+
+    for question in [
+        Question::Passphrase { retry: false },
+        Question::NewPassphrase,
+    ] {
+        let mut app = asking(question);
+        typed(&mut app, "ab");
+        app.update(ctrl('u'));
+        let Screen::Ask(Ask::Passphrase { input } | Ask::NewPassphrase { first: input, .. }) =
+            app.screen()
+        else {
+            panic!("{:?}", app.screen());
+        };
+        assert!(input.is_empty());
+    }
 }
 
 fn files_list(app: &App) -> &FileList {

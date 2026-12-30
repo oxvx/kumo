@@ -28,6 +28,10 @@ pub(crate) fn ctrl(c: char) -> Event {
     Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
 }
 
+pub(crate) fn alt(c: char) -> Event {
+    Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT))
+}
+
 /// `text` pasted in the terminal.
 pub(crate) fn paste(text: &str) -> Event {
     Event::Paste(Zeroizing::new(text.to_owned()))
