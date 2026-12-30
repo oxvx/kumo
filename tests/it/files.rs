@@ -572,7 +572,7 @@ enum Item {
     File,
     /// A directory with a file inside, since git does not track an empty one.
     Dir,
-    /// A symlink, committed with a store file of the same id.
+    /// A symlink to a file that does not exist.
     Link,
     /// An executable file.
     Executable,

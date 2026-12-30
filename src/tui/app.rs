@@ -311,9 +311,8 @@ pub(crate) enum Screen {
     FirstRun(FirstRunForm),
     NameMachine(TextInput),
     Menu(MenuItem),
-    /// The files to mark. Keys other than Ctrl-C are ignored while the files are read again,
-    /// except the Esc [`App::on_files_key`] keeps while the files are listed again after a failed
-    /// apply, read or change ([`Reread::AfterFailure`]).
+    /// The files to mark. Keys other than Ctrl-C are ignored while the files are read again; for
+    /// Esc, see [`Reread::AfterFailure`].
     Files(Box<FileList>),
     /// Asks whether to apply the marked files.
     ConfirmFiles(Box<FileList>),
@@ -335,8 +334,8 @@ pub(crate) enum Screen {
     Stopped {
         update: bool,
     },
-    /// Asks whether to update to this version, before the menu is first shown. Enter and the keys
-    /// that start a job on the menu are ignored, except `u`.
+    /// Asks whether to update to this version, before the menu is first shown. Keys other than
+    /// `u`, `l`, `x`, Esc and Ctrl-C are ignored.
     UpdateOffer(Version),
 }
 
@@ -431,7 +430,7 @@ impl App {
         }
     }
 
-    /// The status as the last job that opened the data repository read it.
+    /// The status after the last job that had the data repository open.
     pub(crate) fn status_read(&self) -> &StatusRead {
         &self.status
     }
@@ -595,7 +594,7 @@ impl App {
         }
     }
 
-    /// The screen after opening, setting up or syncing the data repository.
+    /// The screen after opening, setting up or syncing the data repository, or saving a setting.
     fn on_repo_done(&mut self, task: Task, outcome: Outcome) -> Screen {
         match (task, outcome) {
             (Task::Open | Task::NameMachine, Outcome::NoDataRepo) => {
@@ -728,7 +727,7 @@ impl App {
     }
 
     /// The screen after listing or applying the files or changing the encryption of one, and what
-    /// to do next: a failed apply or change lists the files again, unless kumo is quitting.
+    /// to do next: a failed apply, read or change lists the files again, unless kumo is quitting.
     fn on_files_done(&mut self, task: Task, outcome: Outcome) -> (Screen, Option<Effect>) {
         match (task, outcome) {
             (Task::OpenFiles, Outcome::Files(rows)) => {
@@ -949,9 +948,7 @@ impl App {
 
     /// Moves, marks and applies on the list, or edits the path field or uses the panel while one
     /// is open. A typed path already in the list gets the cursor; another one is looked up first.
-    /// Keys are ignored while the files are listed again, except Esc while the files are listed
-    /// again after a failed apply, read or change ([`Reread::AfterFailure`]), which is applied once
-    /// the listing ends.
+    /// Keys are ignored while the files are read again; for Esc, see [`Reread::AfterFailure`].
     fn on_files_key(&mut self, mut list: Box<FileList>, key: KeyEvent) -> (Screen, Option<Effect>) {
         if let Some(Task::ReadFiles(Reread::AfterFailure { esc_pressed })) = &mut self.task
             && key.code == KeyCode::Esc
@@ -1059,7 +1056,7 @@ impl App {
     }
 
     /// Points the cursor at the item at `path` and marks it when it can be added, noting what was
-    /// found. A path that cannot be added is no longer looked up.
+    /// found. A path that is neither addable nor tracked is not looked up again.
     fn show_typed_path(&mut self, list: &mut FileList, path: &HomePath) {
         let Some(at) = list.position(path) else {
             return;

@@ -51,8 +51,8 @@ fn draw_app(terminal: &mut Terminal<TestBackend>, app: &App) {
         .unwrap();
 }
 
-/// An inline test terminal `width` cells wide and `extra_rows` rows taller than the live area, which
-/// starts on its top row.
+/// An inline test terminal `width` cells wide and `extra_rows` rows taller than the live area,
+/// which starts on its top row.
 fn inline_terminal(width: u16, extra_rows: u16) -> Terminal<TestBackend> {
     let options = TerminalOptions {
         viewport: Viewport::Inline(LIVE_ROWS),

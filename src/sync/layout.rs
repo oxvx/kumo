@@ -165,7 +165,7 @@ fn blob_size(item: &TreeItem) -> Result<u64> {
     item.size.ok_or(Error::GitOutput { command: "ls-tree" })
 }
 
-/// Reads one blob, which must be a blob object.
+/// Reads the blob `object`.
 fn read_blob(git: &Git, object: &ObjectId) -> Result<Vec<u8>> {
     let [bytes]: [Vec<u8>; 1] = git
         .read_blobs(std::slice::from_ref(object))?

@@ -2,9 +2,8 @@
 //!
 //! Every command removes the variables that would point git at another repository or change how
 //! pathspecs match, turns off terminal prompts, runs ssh in batch mode so that a key passphrase or
-//! host key question fails instead of waiting, then applies `Env::git_env`. It also turns off
-//! commit signing, rerere, hooks, the filesystem monitor, `core.autocrlf` and the global attributes
-//! file, checks symlinks out as plain files, and ends connections whose other end is gone.
+//! host key question fails instead of waiting, then applies `Env::git_env`. It also sets the
+//! options of [`FIXED_CONFIG`] and ends connections whose other end is gone.
 //!
 //! The network commands (clone, ls-remote, fetch and push) run under a [`Running`]. Once it is
 //! stopped, each of them that does not succeed fails with [`Error::Quitting`], and so does each
@@ -59,15 +58,14 @@ const PATHSPEC_ENV_VARS: [&str; 4] = [
 const SSH_COMMAND: &str = "ssh -o BatchMode=yes -o ConnectTimeout=300 -o ServerAliveInterval=15 \
                            -o ServerAliveCountMax=4";
 
-/// `-c` options on every command: no commit signing, rerere, hooks, filesystem monitor, global
+/// `-c` options on every command: no commit signing, rerere, hook files, filesystem monitor, global
 /// attributes file or line-ending conversion, symlinks checked out as plain files, and objects
 /// received by a fetch or a clone checked as `git fsck` does, which refuses trees with duplicate
 /// names, unsorted items or items whose mode does not match their object.
 /// `core.fsmonitor` is empty rather than `false`: git before 2.36 reads the value as a hook path.
 /// `fetch.fsckObjects` is set as well as `transfer.fsckObjects`, which it overrides.
 /// An HTTP connection that has been idle for 30 seconds is probed every 5 seconds, and fails when
-/// the other machine answers none of the probes; a server that is only slow to reply still answers
-/// them. git before 2.50 ignores both settings.
+/// the other machine answers none of the probes. git before 2.50 ignores both settings.
 const FIXED_CONFIG: [&str; 22] = [
     "-c",
     "commit.gpgsign=false",

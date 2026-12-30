@@ -30,7 +30,7 @@ fn add_first(m: &Machine, ctx: &Ctx, session: &mut Session, rel: &str) -> EntryI
         .unwrap()
 }
 
-/// What the store of `id` decodes to with its committed entry and `PASSPHRASE`.
+/// What the store of `id` in the work tree decodes to with its entry and `PASSPHRASE`.
 fn decode_store(m: &Machine, id: EntryId) -> Vec<u8> {
     let manifest = Manifest::load(&m.repo().join("kumo.toml")).unwrap();
     let data_key = manifest

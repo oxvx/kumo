@@ -78,8 +78,8 @@ fn judge_answer(answer: &Answer) -> Visibility {
     }
 }
 
-/// Whether `body` starts with a line of git's protocol that begins such an answer: a length of 4
-/// hex digits, then the service or the version.
+/// Whether `body` starts as a git server's answer to [`refs_url`] does: a length of 4 hex digits,
+/// then the service or the version.
 fn starts_as_refs(body: &[u8]) -> bool {
     body.split_at_checked(4).is_some_and(|(length, line)| {
         length.iter().all(u8::is_ascii_hexdigit)
@@ -98,8 +98,8 @@ enum Target {
     Unknown,
 }
 
-/// Reads `url` as git does: `<scheme>://…`, `<user>@<host>:<path>` with no `/` before the `:`, or
-/// a path.
+/// Reads `url` as git does: `<scheme>://…`, `[<user>@]<host>:<path>` with no `/` before the `:`,
+/// or a path.
 fn target(url: &str) -> Target {
     let https = if let Some((scheme, rest)) = url.split_once("://") {
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -135,9 +135,9 @@ fn ssh_refs_url(authority: &str, path: &str) -> Option<String> {
 }
 
 /// The URL that git reads first when it fetches from the repository at `path` of `host`, which may
-/// have a port; on [`SAME_PATH_HOSTS`], the one for the path with `.git`. `None` when either has a
-/// character that a URL does not hold as it is, or that ends the path or gives user information,
-/// and on [`SAME_PATH_HOSTS`] when the path is not [`is_plain`].
+/// have a port; on [`SAME_PATH_HOSTS`], the one for the path with `.git`. `None` when either is
+/// empty or has a character that a URL does not hold as it is, or that ends the path or gives user
+/// information, and on [`SAME_PATH_HOSTS`] when the path is not [`is_plain`].
 fn refs_url(host: &str, path: &str) -> Option<String> {
     let typed = path;
     let path = path.trim_end_matches('/');

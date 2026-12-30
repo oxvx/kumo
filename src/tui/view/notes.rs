@@ -168,8 +168,8 @@ pub(crate) fn print_notes<B: Backend + Clone>(
     clear_live_rows(terminal)?;
     let top = terminal.get_frame().area().y;
     let below = write_rows(terminal.backend_mut(), rows, top, size)?;
-    // Already blank, but the end-to-end tests take the row last cleared from as the top of the live
-    // area.
+    // The last clear in the output must start at the top row of the live area, even though the rows
+    // from there down are already blank.
     clear_from(terminal, Position::new(0, below))?;
     start_live_rows(terminal, live_rows)
 }

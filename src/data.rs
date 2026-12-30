@@ -13,7 +13,7 @@ pub const ATTRIBUTES_FILE: &str = ".gitattributes";
 pub const ATTRIBUTES_CONTENTS: &str = "store/* binary\n";
 pub const ENTRIES_DIR: &str = "entries";
 pub const STORE_DIR: &str = "store";
-/// The top-level paths kumo writes in the work tree, apart from temporary files.
+/// The top-level paths kumo writes in the work tree.
 pub const KUMO_PATHS: [&str; 4] = [MANIFEST_FILE, ATTRIBUTES_FILE, ENTRIES_DIR, STORE_DIR];
 
 /// Most entries a commit may have.

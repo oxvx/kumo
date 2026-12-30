@@ -237,8 +237,8 @@ impl Item {
     /// Takes over from `before`, the item at the same path in the list before a refresh: its mark
     /// while the file is still tracked or still addable and, while it stays addable, its
     /// encryption. A values encryption is kept only while the file still offers each of its
-    /// variables without an open end; otherwise the file gets file encryption. Returns the variables
-    /// the file now offers when the values encryption of a marked file was replaced.
+    /// variables without an open end; otherwise the file gets file encryption. Returns the
+    /// variables the file now offers when the values encryption of a marked file was replaced.
     fn carry_over(&mut self, before: &Item) -> Option<Variables> {
         let (tracked, addable) = match (&before.row.state, &self.row.state) {
             (FileState::Tracked { .. }, FileState::Tracked { .. }) => (true, false),
@@ -285,8 +285,8 @@ impl Item {
         unencrypted_secrets(variables, secrets)
     }
 
-    /// The commented-out values to warn about when the file is added with values encryption, without
-    /// the names of [`Self::unencrypted_secrets`]. Empty under any other encryption.
+    /// The commented-out values to warn about when the file is added with values encryption,
+    /// without the names of [`Self::unencrypted_secrets`]. Empty under any other encryption.
     pub(crate) fn commented_secrets(&self) -> Commented {
         match (&self.encryption, &self.row.state) {
             (Encryption::Values(secrets), FileState::Addable(scan)) => scan

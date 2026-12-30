@@ -34,8 +34,8 @@ pub struct Converted {
 }
 
 /// Reads and decodes entry `id`'s store at `HEAD`, to offer its variables and warn before it is
-/// stored without encryption. Never reads the home file. [`Error::NotTracked`] when `HEAD` has no
-/// entry `id`. `None` when the user cancels.
+/// stored without encryption. [`Error::NotTracked`] when `HEAD` has no entry `id`. `None` when the
+/// user cancels.
 pub fn inspect(
     ctx: &Ctx,
     session: &mut Session,
@@ -61,15 +61,15 @@ pub fn inspect(
     }))
 }
 
-/// Re-encodes entry `id`'s store at `HEAD` with `to`, in one local commit. Never reads the home
-/// file, and keeps the hash recorded for the entry.
-/// [`Error::NotTracked`] when `HEAD` has no entry `id`, [`Error::NothingToCommit`] when its
-/// encryption is already `to`, and [`Error::EntryFileTooLarge`] when the new entry file would be
-/// larger than [`crate::data::MAX_TEXT_BYTES`]; all before any question. After the passphrase
-/// question, the new store must be at most [`crate::git::MAX_BLOB_BYTES`] and the stores after the
-/// commit must add up to at most [`crate::data::MAX_STORE_BYTES`], then [`RepoWrite::begin`]
+/// Re-encodes entry `id`'s store at `HEAD` with `to`, in one local commit, and keeps the hash
+/// recorded for the entry. `None` when the user cancels.
+///
+/// Before any question: [`Error::NotTracked`] when `HEAD` has no entry `id`,
+/// [`Error::NothingToCommit`] when its encryption is already `to`, and
+/// [`Error::EntryFileTooLarge`]. After the passphrase question and before the data repository
+/// changes, the sizes of the new store and of all stores are checked, and [`RepoWrite::begin`]
 /// refuses a git operation started meanwhile and, with [`Error::HeadMoved`], a `HEAD` moved
-/// meanwhile, before the data repository changes. `None` when the user cancels.
+/// meanwhile.
 pub fn convert(
     ctx: &Ctx,
     session: &mut Session,

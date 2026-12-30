@@ -36,7 +36,7 @@ pub(crate) struct Theme {
     pub(crate) text: Style,
     /// Rules and separators.
     pub(crate) rule: Style,
-    /// Lines of the Files list that cannot be marked.
+    /// Lines that cannot be marked or chosen.
     pub(crate) dimmed: Style,
     /// Values the user gave or chose: paths, the machine name, typed answers.
     pub(crate) value: Style,
@@ -158,8 +158,8 @@ pub(crate) const LIGHT: Theme = Theme {
     warning: Style::new().fg(LIGHT_GOLD),
 };
 
-/// For any terminal: its default colors, its six normal accent colors and text modifiers. A
-/// colored style is never bold, and text is never yellow: yellow is only a background.
+/// For any terminal: its default colors, its normal accent colors and text modifiers. A colored
+/// style is never bold, and text is never yellow: yellow is only a background.
 pub(crate) const TERMINAL: Theme = Theme {
     cloud: Style::new().bg(Color::Yellow),
     name: Style::new().add_modifier(Modifier::BOLD),

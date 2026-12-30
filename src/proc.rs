@@ -199,8 +199,8 @@ const EXIT_POLL: Duration = Duration::from_millis(5);
 /// What was read of a stream: its first bytes, and whether there were more.
 type Kept = io::Result<(Vec<u8>, bool)>;
 
-/// Reads `stream` to its end on another thread, which sends the first `limit` bytes and whether
-/// more followed as soon as either is known.
+/// Reads `stream` to its end on another thread, which sends its first `limit` bytes and whether
+/// more followed as soon as both are known.
 fn read_in_background(
     stream: Option<impl Read + Send + 'static>,
     limit: u64,
@@ -376,7 +376,8 @@ mod tests {
         let pid_file = dir.path().join("pid");
         // SIGTTIN to the whole group, as the terminal sends when a process of a background group
         // reads from it. SIGTERM alone ends a stopped process that has no handler for it. The
-        // process the handler starts ends only if the first SIGCONT comes before the second SIGTERM.
+        // process the handler starts ends only if the first SIGCONT comes before the second
+        // SIGTERM.
         let script = format!(
             "trap 'trap - TERM; sleep 30 & exit 1' TERM; echo $$ > '{}'; kill -TTIN 0; sleep 30",
             pid_file.display()

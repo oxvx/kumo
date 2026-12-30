@@ -1,5 +1,5 @@
-//! Commits to the data repository that do not change home files, and the messages of every
-//! commit kumo makes.
+//! Writing and committing files of the data repository, and the messages of every commit kumo
+//! makes.
 
 use crate::config::MachineName;
 use crate::crypto::StoreKeys;

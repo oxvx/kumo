@@ -29,7 +29,6 @@ enum Cli {
 #[derive(PartialEq, Eq, Debug)]
 struct UnknownArg(String);
 
-/// Writes the argument escaped with `str::escape_debug`.
 impl fmt::Display for UnknownArg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "unknown argument '{}'", self.0.escape_debug())

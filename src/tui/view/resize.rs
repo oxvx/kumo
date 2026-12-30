@@ -43,7 +43,8 @@ impl<B: Backend> HeldSize<B> {
     }
 }
 
-/// Passes everything but `size` and reading a cursor that was set on to the inner backend.
+/// Passes every call to the inner backend, except `size` and reading a cursor position that was
+/// set.
 impl<B: Backend> Backend for HeldSize<B> {
     type Error = B::Error;
 

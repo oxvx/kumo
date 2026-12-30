@@ -85,10 +85,10 @@ pub enum Exit {
 }
 
 /// Runs kumo in the terminal until the user quits or updates it. `kdf` is used only to create a new
-/// data key, and `hostname` is offered as the name of this machine. `in_terminal_app` is whether the
-/// terminal is Terminal.app. Fails before touching anything when stdin or stdout is not a terminal.
-/// Checks for a new version on another thread, which runs until its check or the process ends; the
-/// next run uses what it found.
+/// data key, and `hostname` is offered as the name of this machine. `in_terminal_app` is whether
+/// the terminal is Terminal.app. Fails before touching anything when stdin or stdout is not a
+/// terminal. Checks for a new version on another thread, which runs until its check or the process
+/// ends; the next run uses what it found.
 pub fn run(env: &Env, kdf: KdfParams, hostname: &str, in_terminal_app: bool) -> io::Result<Exit> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("stdin and stdout must be a terminal"));

@@ -291,8 +291,7 @@ pub enum SyncOutcome {
     NonEntryConflict,
 }
 
-/// Everything an operation needs that does not change during a run. Holding a `Ctx` means holding
-/// the lock on `~/.kumo`.
+/// Everything an operation needs. Holding a `Ctx` means holding the lock on `~/.kumo`.
 #[derive(Debug)]
 pub struct Ctx {
     env: Env,

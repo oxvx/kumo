@@ -32,27 +32,24 @@ use crate::{Error, Result, Source};
 
 /// Syncs the data repository with `origin`, and the home files with the data repository.
 ///
-/// Once [`StartingHead::read`] has succeeded, the backup folders under
-/// [`Paths::backups`](crate::env::Paths::backups) more than 30 days old are deleted, even when the
-/// sync then changes nothing else. Every entry is judged, and every conflicting entry is merged
-/// line by line or its version to keep asked for, before anything else changes; cancelling any
-/// question changes nothing else. Nothing is asked when already up to date. Confirmation is asked
-/// when there is anything to send, receive, forget, resolve, merge or track again, when the merge
-/// weakens the encryption of an entry, when it pushes or pulls a commit, or when the remote has no
-/// branches; a remote that has only other branches stops the sync
-/// ([`Error::RemoteBranchMissing`]). The plan to confirm also names the home files to send that
-/// leave secrets readable on the remote that `HEAD` did not ([`exposure::exposed`]); a store at
-/// `HEAD` read for that comparison that does not decode stops the sync. Each home file a write
-/// replaces is first copied to this sync's backup folder; a failed copy fails the write. When every
-/// home file is applied without error, [`State::base_commit`] moves to `HEAD`. An error after the
-/// first copy comes with the backups made ([`SyncFailure::backups`]). A home file to send that its
-/// entry's encryption cannot encode is refused as soon as the send is decided, before any later
-/// question. The home files to send are encoded before the confirmation, and refused there
-/// when an entry file or a store would be too large, or the commit of the sends or the merge would
-/// pass the limits on entries and stores. Until the last question is answered, old backup folders
-/// are deleted and only undoing a merge an earlier run left unfinished and fetching change the data
-/// repository; then [`StartingHead::clean`] refuses a git operation started meanwhile and, with
-/// [`Error::HeadMoved`], a `HEAD` moved meanwhile, before anything else changes.
+/// Every entry is judged, and every conflicting entry is merged line by line or its version to
+/// keep asked for, before the confirmation, which is asked when [`SyncPlan::needs_confirmation`].
+/// Until the last question is answered, the sync only undoes a merge an earlier run left
+/// unfinished, deletes backup folders more than 30 days old and fetches the remote. Then
+/// [`StartingHead::clean`] refuses a git operation started meanwhile and, with
+/// [`Error::HeadMoved`], a `HEAD` moved meanwhile.
+///
+/// A remote that has only other branches stops the sync ([`Error::RemoteBranchMissing`]). A home
+/// file to send that its entry's encryption cannot encode is refused before any later question; an
+/// entry file, a store or a commit past its limit is refused before the confirmation. A store at
+/// `HEAD` that does not decode when the plan looks for exposed secrets ([`exposure::exposed`])
+/// stops the sync.
+///
+/// Each home file a write replaces is first copied to this sync's backup folder; a failed copy
+/// fails the write, and an error after the first copy comes with the backups made
+/// ([`SyncFailure::backups`]). When every home file is applied without error,
+/// [`State::base_commit`] moves to `HEAD`; the commit of the sent home files may move it earlier
+/// ([`State::advance_base`]).
 pub fn run_sync(
     ctx: &Ctx,
     session: &mut Session,

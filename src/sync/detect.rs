@@ -56,8 +56,8 @@ pub(crate) fn predict_merge(
     Prediction { tree, conflict_ids }
 }
 
-/// `prediction.tree` with, for each of its conflicts, the entry of the side `choices` keeps; nothing
-/// for a side without the entry. `None` when a conflict has no choice.
+/// `prediction.tree` with, for each of its conflicts, the entry of the side `choices` keeps;
+/// nothing for a side without the entry. `None` when a conflict has no choice.
 pub(crate) fn expected_tree(
     prediction: &Prediction,
     head: &EntryTree,
@@ -156,7 +156,8 @@ pub(crate) enum Decision {
     WriteHome,
     /// Commit the home file and push it.
     Send,
-    /// The home file and the predicted content both changed.
+    /// The home file differs from the predicted content, and neither can replace the other without
+    /// asking.
     Conflict,
 }
 

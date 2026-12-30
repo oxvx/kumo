@@ -27,7 +27,7 @@ pub(crate) const CLONE_PREFIX: &str = "init-";
 /// The files of an update are in a folder named `<UPDATE_PREFIX><16 hex>`.
 pub(crate) const UPDATE_PREFIX: &str = "update-";
 
-/// How old an item written without the lock must be to be removed: more than writing it takes.
+/// The age at which an item other than a clone is removed. Must be longer than writing one takes.
 const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Whether this machine is set up: something is at [`Paths::repo`]. [`Error::LocalNotADataRepo`]

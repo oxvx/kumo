@@ -36,7 +36,7 @@ pub enum Appearance {
     Dark,
     /// Fixed colors for a light terminal background.
     Light,
-    /// The terminal's own default colors, its six normal accent colors and text modifiers.
+    /// The terminal's own default colors, its normal accent colors and text modifiers.
     Terminal,
 }
 

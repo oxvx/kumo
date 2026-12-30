@@ -149,8 +149,8 @@ fn description(item: SettingsItem) -> &'static str {
 }
 
 /// A title, then a row for each theme: its label in `theme`, then a sample drawn in its own theme.
-/// `now` ends the row of the theme saved for this Mac. The description says what the theme under
-/// `cursor` is for.
+/// `now` ends the row of the theme in use. The description says what the theme under `cursor` is
+/// for.
 fn theme_page(
     cursor: Appearance,
     now: Option<Appearance>,

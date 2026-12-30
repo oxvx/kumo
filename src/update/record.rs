@@ -1,4 +1,5 @@
-//! What the last check for a new version found: `~/.kumo/update.json`.
+//! What the last check for a new version found, and the version the user skipped:
+//! `~/.kumo/update.json`.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};

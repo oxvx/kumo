@@ -95,9 +95,9 @@ pub fn newer(env: &Env) -> Option<Newer> {
     Record::load(env).newer(Version::current())
 }
 
-/// Records the latest release when the last check is a day old. A check that fails is recorded too,
-/// without a version. Checks nothing when the result cannot be recorded because `~/.kumo` is not a
-/// folder of kumo.
+/// Records the latest release when the last check is a day old. A check that fails is recorded too
+/// and keeps the version found before; one that `running` stopped is not recorded. Checks nothing
+/// when the result cannot be recorded because `~/.kumo` is not a folder of kumo.
 pub fn check_if_due(env: &Env, running: &Running) {
     if root::is_set_up(&env.paths()).is_err() || !Record::load(env).is_due(env.now()) {
         return;

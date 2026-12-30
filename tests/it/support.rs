@@ -787,8 +787,8 @@ impl UserGit {
         String::from_utf8(run_git(&self.repo, &self.env, args)).unwrap()
     }
 
-    /// The status, the index with its conflict stages, `HEAD`, `main`, `kumo.toml`, and the files git
-    /// keeps in `.git` while an operation is stopped halfway.
+    /// The status, the index with its conflict stages, `HEAD`, `main`, `kumo.toml`, and the files
+    /// git keeps in `.git` while an operation is stopped halfway.
     pub fn snapshot(&self) -> RepoSnapshot {
         let git_dir = self.repo.join(".git");
         let operation_files = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "rebase-merge/head-name"]
@@ -1062,7 +1062,7 @@ impl Machine {
     }
 
     /// [`first_run`] against the remote at `url` with this machine's name, [`test_kdf`] and no
-    /// theme, answered with `answers`, that `running` stops.
+    /// theme, answered with `answers`. `running` can stop it.
     pub fn answered_first_run(
         &self,
         url: &str,

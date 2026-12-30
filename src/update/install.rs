@@ -14,7 +14,6 @@ use crate::{Error, Result};
 /// The name of the program in the archive of a release.
 const PROGRAM: &str = "kumo";
 
-/// The `tar` of macOS, which has the options kumo gives.
 const TAR: &str = "/usr/bin/tar";
 
 const UNPACK_LIMITS: Limits = Limits {
@@ -41,8 +40,9 @@ pub enum Updated {
 /// file it points to is replaced.
 ///
 /// The archive must have the SHA-256 GitHub gives for it, and its program must run and name the
-/// version of the release. Nothing is downloaded when the folder of the program cannot be written.
-/// When this fails, the program is as it was before, unless only syncing its folder failed.
+/// version of the release. The archive is not downloaded when the folder of the program cannot be
+/// written. When this fails, the program is as it was before, unless only syncing its folder
+/// failed.
 pub fn install_latest(env: &Env, running: &Running) -> Result<Updated> {
     let release = release::latest(env, running)?;
     let _ = record::checked(env, Some(release.version));

@@ -7,7 +7,8 @@ use crate::crypto::kdf::{KdfParams, Salt, derive_kek};
 use crate::crypto::{DataKey, KeyId, TAG_LEN, random, siv_decrypt, siv_encrypt};
 use crate::{Error, Result};
 
-/// Prefix of the sealed plaintext. A passphrase is correct when decryption succeeds and this matches.
+/// Prefix of the sealed plaintext. A passphrase is correct when decryption succeeds and this
+/// matches.
 const MAGIC: &[u8; 7] = b"kumo-v1";
 
 const PLAINTEXT_LEN: usize = MAGIC.len() + 32;

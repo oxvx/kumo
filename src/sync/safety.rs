@@ -389,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_names_are_judged_by_the_table() {
+    fn names_with_secret_words_look_secret() {
         let secret = [
             "GITHUB_TOKEN",
             "github_token",

@@ -45,7 +45,8 @@ const SSH_HINT: &str = "kumo cannot ask for an SSH key passphrase or confirm a h
 const LOCK_HINT: &str = "Check that no other git command is running in ~/.kumo/repo, delete the \
                          .lock file named above, then try again.";
 
-/// The hint for a clone, fetch or push that failed for another reason.
+/// The hint for a clone, ls-remote, fetch or push that failed for a reason no other hint covers,
+/// worded for a sync; [`Report::from_first_run_error`] replaces it.
 const NETWORK_HINT: &str = "Check your network and the remote, then sync again. To change the \
                             URL: git -C ~/.kumo/repo remote set-url origin <url>";
 
@@ -279,7 +280,7 @@ impl Report {
         report
     }
 
-    /// [`Report::from_error`] for a failed sync, with the folder of the home files it replaced.
+    /// [`Report::from_error`] for a failed sync, with the folder it backed up home files in.
     pub(crate) fn from_sync_failure(failure: &SyncFailure) -> Self {
         let mut report = Self::from_error(&failure.error);
         report
@@ -406,7 +407,8 @@ impl Report {
 /// The counts and paths of `plan` when it moves, resolves, merges or tracks again any file, with a
 /// note on each forgotten file edited on this Mac, the resolved, the merged and then the entries
 /// tracked again following the other paths, then its warnings, then the commits it pushes and
-/// pulls when there are any, or [`EMPTY_REMOTE`] when the remote has no branches.
+/// pulls when there are any, or [`EMPTY_REMOTE`] when the remote has no branches, then a hint when
+/// any entry is forgotten.
 pub(super) fn plan_notes(plan: &SyncPlan) -> Vec<Note> {
     let mut notes = Vec::new();
     let [send, receive, forget] = unresolved(plan);
@@ -604,12 +606,11 @@ pub(super) fn changes_notes(items: &[Item]) -> Vec<Note> {
     notes
 }
 
-/// The line for changing the encryption of `inspection`'s file to `to`, then the warnings, then
-/// hints: that earlier commits keep the file as stored before when `to` encrypts more, and to sync
-/// the other Macs first. The warnings are for what `to` leaves not encrypted that its encryption
-/// encrypted, for values of names that look like secrets, and for commented-out values. For a
-/// change to no encryption they are those for secrets in the file, or one that the file will not
-/// be encrypted when it has none. Each name is warned about at most once.
+/// The line for changing the encryption of `inspection`'s file to `to`, then warnings, then hints:
+/// that earlier commits keep the file as stored before when `to` encrypts more, and to sync the
+/// other machines first. The warnings are those of [`weakened_warnings`], then, when `to` is
+/// values encryption, those for what `to` leaves not encrypted: a private key, names that look like
+/// secrets and commented-out values. Each name is warned about at most once.
 pub(super) fn convert_notes(inspection: &Inspection, to: &Encryption) -> Vec<Note> {
     let Inspection {
         path,

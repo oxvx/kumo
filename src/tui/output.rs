@@ -31,9 +31,9 @@ impl<W: Write> Output<W> {
         }
     }
 
-    /// Writes what was kept, if anything, as one synchronized update, which a terminal that supports
-    /// it shows at once. Some terminals answer nothing during an update, so nothing kept may ask
-    /// the terminal for an answer.
+    /// Writes what was kept, if anything, as one synchronized update, which a terminal that
+    /// supports it shows at once. Some terminals answer nothing during an update, so nothing kept
+    /// may ask the terminal for an answer.
     pub(super) fn send(&self) -> io::Result<()> {
         let kept = self.kept.take();
         if kept.is_empty() {

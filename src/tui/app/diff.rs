@@ -631,8 +631,8 @@ mod tests {
     }
 
     /// Checks that `lines`, for versions `old` and `new` of a conflict of `kind` with the same
-    /// text, is the remark naming the sides and a remark saying they are the same, or naming the
-    /// side whose one version there is an empty file.
+    /// text, is the remark naming the sides and a remark saying they are the same or, when one side
+    /// removed the entry, that the other is an empty file.
     fn check_identical(
         lines: &[DiffLine],
         kind: ConflictKind,

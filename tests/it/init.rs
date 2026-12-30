@@ -427,7 +427,8 @@ fn every_file_a_host_adds_to_a_new_repository_can_be_removed() {
     );
 }
 
-/// Repositories that have more than the files of a new one, now or earlier.
+/// Repositories that differ from a new one in their files, now or earlier, or in their branches or
+/// tags.
 #[test]
 fn a_repository_with_other_files_is_refused_without_a_question() {
     let remote_with = |change: &dyn Fn(&Remote)| {

@@ -1080,7 +1080,7 @@ fn a_remote_with_other_attributes_is_refused() {
     let cases: [fn(&Path); 6] = [
         |work| std::fs::remove_file(work.join(".gitattributes")).unwrap(),
         |work| std::fs::write(work.join(".gitattributes"), "* filter=lfs\n").unwrap(),
-        // As long as the file kumo writes, so it is read and compared.
+        // The same length as the file kumo writes, so only its contents differ.
         |work| std::fs::write(work.join(".gitattributes"), "store/* BINARY\n").unwrap(),
         |work| std::fs::write(work.join(".gitattributes"), "store/* binary\r\n").unwrap(),
         |work| {
@@ -1282,8 +1282,8 @@ fn a_user_config_that_skips_the_checks_of_a_fetch_is_overridden() {
     );
 }
 
-/// A new tree object with one file. git sends a tree that a commit names as a file only when
-/// nothing names it as a tree.
+/// A new tree object that no other tree lists, with one file. git sends a tree listed with the mode
+/// of a file only when no item lists it as a tree.
 fn lone_tree(remote: &Remote) -> String {
     let blob = remote.write_blob(b"lone\n");
     remote.write_tree(&[RawTreeItem::new("100644", &blob, "x")])

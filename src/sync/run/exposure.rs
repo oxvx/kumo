@@ -19,8 +19,8 @@ use crate::sync::safety::{self, SecretWarning};
 use crate::sync::{Exposed, Weakened};
 
 /// The entries of `kept` whose encryption is weaker than one of their baselines among
-/// `head_entries`, the entries at `HEAD`, or among `conflicting_entries`, the upstream's versions of
-/// the repository conflicts, in the order of their paths.
+/// `head_entries`, the entries at `HEAD`, or among `conflicting_entries`, the upstream's versions
+/// of the repository conflicts, in the order of their paths.
 pub(super) fn weakened(
     head_entries: &BTreeMap<EntryId, Entry>,
     conflicting_entries: &BTreeMap<EntryId, Entry>,

@@ -304,20 +304,18 @@ fn file_state(
 }
 
 /// Stops tracking `changes.untrack`, then adds `changes.add`, in one local commit; the home files
-/// of the entries no longer tracked stay.
+/// of the entries no longer tracked stay. `None` when the user cancels.
 ///
-/// The entries are read from `HEAD`, like [`list_files`]. The home files to add are read and
-/// checked against the entries that stay, against each other and against their encryption before
-/// any question, and so are the number of entries after the commit, against
-/// [`crate::data::MAX_ENTRIES`], and the size of each new entry file, against
-/// [`crate::data::MAX_TEXT_BYTES`]; each new store, against [`crate::git::MAX_BLOB_BYTES`], and
-/// the total size of the stores after the commit, against [`crate::data::MAX_STORE_BYTES`], are
-/// checked once they are encoded, before the data repository changes. The passphrase is asked only when a file is added. The first data key is created
-/// only when the remote has none: [`Error::RemoteHasDataKey`] otherwise. A new data key is kept in
-/// `session` only once the commit and the state are saved. Until the last question is answered,
-/// only undoing a merge an earlier run left unfinished and fetching change the data repository;
-/// then [`RepoWrite::begin`] refuses a git operation started meanwhile and, with
-/// [`Error::HeadMoved`], a `HEAD` moved meanwhile. `None` when the user cancels.
+/// The entries are read from `HEAD`, like [`list_files`]. The home files to add, the number of
+/// entries and the size of each new entry file are checked before any question; the size of each
+/// new store and of all stores, once they are encoded, before the data repository changes.
+///
+/// The passphrase is asked only when a file is added. The first data key is created only when the
+/// remote has none ([`Error::RemoteHasDataKey`] otherwise), and is kept in `session` only once the
+/// commit and the state are saved. Until the last question is answered, only undoing a merge an
+/// earlier run left unfinished and fetching change the data repository; then [`RepoWrite::begin`]
+/// refuses a git operation started meanwhile and, with [`Error::HeadMoved`], a `HEAD` moved
+/// meanwhile.
 pub fn apply(
     ctx: &Ctx,
     session: &mut Session,

@@ -203,7 +203,7 @@ mod tests {
         ))
     }
 
-    /// `content` under a header and a valid MAC, as an attacker without the keys cannot make.
+    /// `content` under a header and a valid MAC.
     fn with_header_and_mac(entry: &Entry, keys: &StoreKeys, content: &[u8]) -> Vec<u8> {
         let body = add_mac(keys, &entry_context(id(), entry), content);
         [header(&entry.encryption).as_slice(), &body].concat()

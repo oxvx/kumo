@@ -278,7 +278,8 @@ fn an_operation_in_progress_or_a_detached_head_is_refused() {
 }
 
 /// A sent `from a`, and B started merging it over a commit of its own without finishing. The
-/// marker names `marked` when given, else nothing is written to it.
+/// marker holds the commit being merged when `marked` is `MERGE_HEAD`, else the text `marked`;
+/// without `marked` there is no marker.
 fn unfinished_merge(w: &World, marked: Option<&str>) -> String {
     w.a.write_home(".zshrc", b"from a\n", 0o600);
     sync_confirming(&w.a_ctx);

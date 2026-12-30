@@ -52,7 +52,7 @@ pub struct Paths {
     pub lock: PathBuf,
     /// The folders that hold the home files each sync replaced.
     pub backups: PathBuf,
-    /// What the last check for a new version found.
+    /// What the last check for a new version found, and the version the user skipped.
     pub update: PathBuf,
     /// The folder of temporary files and folders.
     pub tmp: PathBuf,

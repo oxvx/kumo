@@ -1,6 +1,6 @@
 //! Key types, content hashes and the primitives shared by the sealed key and store encryption.
 //!
-//! Every function here takes associated data as plain bytes; callers decide what it binds to.
+//! Associated data is passed as plain bytes; callers decide what it binds to.
 
 pub(crate) mod file;
 pub mod kdf;
@@ -35,7 +35,7 @@ const FILE_INFO: &[u8] = b"kumo-v1 file";
 const VALUES_INFO: &[u8] = b"kumo-v1 values";
 const MAC_INFO: &[u8] = b"kumo-v1 mac";
 
-/// The random key that encrypts every store in a data repository.
+/// The random key that the [`StoreKeys`] of a data repository are derived from.
 pub struct DataKey(Zeroizing<[u8; 32]>);
 
 impl DataKey {

@@ -160,10 +160,10 @@ impl WorkerHandle {
         let _ = self.thread.join();
     }
 
-    /// Stops the command [`WorkerHandle::uses_network`] tells of and lets the worker start no
-    /// other, closes the channels, then waits up to `limit` for the worker to end, discarding what
-    /// it sends to `events`.
-    /// Local git commands are not stopped; the worker ends when its current job does.
+    /// Stops the command that [`WorkerHandle::uses_network`] reports and keeps the worker from
+    /// starting another such command, closes the channels, then waits up to `limit` for the worker
+    /// to end, discarding what it sends to `events`. Local git commands are not stopped; the worker
+    /// ends when its current job does.
     pub(crate) fn stop(self, events: &Receiver<Event>, limit: Duration) {
         self.running.stop();
         drop(self.jobs);
@@ -427,7 +427,7 @@ mod tests {
     use crate::sync::ConflictKind;
     use crate::tui::testing;
 
-    /// Prompts on another thread, and this thread's ends of their channels.
+    /// Prompts, and the other ends of their channels.
     fn prompts() -> (ChannelPrompts, Receiver<Event>, Sender<Answer>) {
         let (events, event_receiver) = mpsc::channel();
         let (answers, answer_receiver) = mpsc::channel();

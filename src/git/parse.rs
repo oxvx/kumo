@@ -679,7 +679,7 @@ mod tests {
         prop::collection::vec(line, 0..=MAX_STDERR_LINES).prop_map(|lines| lines.join("\n"))
     }
 
-    /// Up to 30 lines of [`stderr_line`].
+    /// Up to 29 lines of [`stderr_line`].
     fn stderr_text() -> impl Strategy<Value = String> {
         prop::collection::vec(stderr_line(), 0..30).prop_map(|lines| lines.join("\n"))
     }
